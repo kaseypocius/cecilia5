@@ -36,7 +36,8 @@ def _read_cycle(source, start, length):
     return sums / counts
 
 
-def _read_bank(path, offset, frame_size):
+def read_bank(path, offset, frame_size):
+    """Read the first channel of a file into a bank of harmonic spectra."""
     with AudioReader(path) as source:
         start = max(0, round(offset * source.info.sample_rate))
         available = source.info.frames - start
@@ -70,7 +71,7 @@ def load_wavetable(module):
     for name in slots[module.bank_value]:
         path, offset = module.getFileinSource(name)
         if path:
-            banks.append(_read_bank(path, offset, sizes[name]))
+            banks.append(read_bank(path, offset, sizes[name]))
     return np.concatenate(banks) if banks else None
 
 
@@ -106,12 +107,13 @@ class WavetableBank:
             self.matrices.append((count, NewMatrix(self.width, self.rows, (periodic / peak).tolist())))
 
     def read(self, phase, position, frequency):
-        from .audio import Clip, Interp, MatrixPointer
+        from .audio import Clip, Interp, MatrixPointer, Sig
 
         # A phase just under one reaches the guard sample. Position one
         # reaches the final frame without wrapping back to the first.
-        x = phase * (TABLE_SIZE / self.width)
-        y = position * ((self.rows - 1) / self.rows)
+        # Sig retains the upstream graph, including any modulator matrices.
+        x = Sig(phase, mul=TABLE_SIZE / self.width)
+        y = Sig(position, mul=(self.rows - 1) / self.rows)
         _, matrix = self.matrices[0]
         signal = MatrixPointer(matrix, x, y)
         for count, matrix in self.matrices[1:]:

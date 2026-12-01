@@ -127,6 +127,55 @@ def check_import_and_replay(folder):
     assert np.linalg.norm(audio[:, 0] - audio[:, 3]) > .01
 
 
+def check_modulator_files(folder):
+    import numpy as np
+    from Resources.AudioFileIO import AudioWriter
+    from Resources.OfflineRender import apply_sound_to_snapshot
+    from Resources.Session import read_session, write_session
+    from Resources.Wavetable import FRAME_SIZES
+
+    snap = setup_snapshot()
+    for slot, size, harmonics in (('pitchtable', 128, (2, 3)), ('amptable', 256, (3, 4))):
+        path = folder / (slot + '.wav')
+        phase = np.arange(size) * (2 * np.pi / size)
+        waves = np.concatenate([np.sin(harmonic * phase) for harmonic in harmonics])
+        with AudioWriter(path, 44100, 1, len(waves)) as stream:
+            stream.write(waves[:, None])
+        snap = apply_sound_to_snapshot(snap, str(path), slot)
+
+    settings = snap['modules'][0]['settings']
+    popups, sliders, graph = (settings[key] for key in ('userTogglePopups', 'userSliders', 'userGraph'))
+    popups.update(pitchwave=10, ampwave=10, pitchframesize=FRAME_SIZES.index('128'),
+                  ampframesize=FRAME_SIZES.index('256'))
+    sliders['ampfreq'] = [80, 0]
+    for name, first, last in (('pitchmodposition', 0, 1), ('ampmodposition', 1, 0)):
+        sliders[name] = [first, 1]
+        graph[name] = {'data': [[0, first], [.4, first], [.6, last], [1, last]], 'curved': False}
+
+    def check_sidebands(audio, first, last):
+        for start, expected, other in ((4800, first, last), (31200, last, first)):
+            segment = audio[start:start + 12000, 0]
+            spectrum = abs(np.fft.rfft(segment * np.hanning(len(segment))))
+            assert spectrum[expected // 4] > 45
+            assert spectrum[other // 4] < .05 * spectrum[expected // 4]
+
+    popups.update(pitchmode=3, ampmode=0)
+    check_sidebands(compare_playback(snap, folder, 'pitch_file'), 600, 700)
+    popups.update(pitchmode=0, ampmode=2)
+    check_sidebands(compare_playback(snap, folder, 'amp_file'), 720, 640)
+
+    popups.update(pitchmode=2, ampmode=3, cyclemode=1, polynum=2)
+    session_path = folder / 'modulator_files.c5chain'
+    write_session(session_path, snap)
+    reopened = read_session(session_path, str(MODULE.parents[1]))
+    inputs = reopened['modules'][0]['settings']['userInputs']
+    for slot in ('pitchtable', 'amptable'):
+        assert inputs[slot]['path'] == str(folder / (slot + '.wav'))
+    before = compare_playback(snap, folder, 'both_modulator_files')
+    after = compare_playback(reopened, folder, 'reopened_modulator_files')
+    np.testing.assert_array_equal(before, after)
+
+
 def check_live_edits(folder):
     import numpy as np
     from check_spectral_audio import live_render, load_samples
@@ -160,7 +209,8 @@ def probe(mode):
         with patch('os.path.expanduser', side_effect=lambda path: directory if path == '~' else expanduser(path)):
             from Resources import CeciliaLib
         assert MODULE.name in CeciliaLib.buildFileTree()[2]['Synthesis']
-        checks = {'modes': check_modes, 'replay': check_import_and_replay, 'edits': check_live_edits}
+        checks = {'modes': check_modes, 'replay': check_import_and_replay, 'edits': check_live_edits,
+                  'modulator_files': check_modulator_files}
         checks[mode](Path(directory))
 
 
@@ -178,12 +228,15 @@ class UltimateWavetableTests(unittest.TestCase):
     def test_imported_polyphonic_patch_replays_live_and_offline(self):
         self.run_probe('replay')
 
+    def test_independent_modulator_files_and_scan_automation(self):
+        self.run_probe('modulator_files')
+
     def test_live_pitch_ratio_and_filter_changes(self):
         self.run_probe('edits')
 
 
 if __name__ == '__main__':
-    if len(sys.argv) == 2 and sys.argv[1] in ('modes', 'replay', 'edits'):
+    if len(sys.argv) == 2 and sys.argv[1] in ('modes', 'replay', 'edits', 'modulator_files'):
         probe(sys.argv[1])
     else:
         unittest.main()

@@ -5,7 +5,7 @@ FILTER_TYPES = ["Off", "Lowpass", "Highpass", "Bandpass", "Bandstop", "Allpass"]
 LFO_TYPES = {"Saw Up": 0, "Saw Down": 1, "Square": 2, "Triangle": 3,
              "Pulse": 4, "Bipolar Pulse": 5, "Sample and Hold": 6}
 LFO_WAVES = ["Sine", *LFO_TYPES, "Drawn"]
-MOD_WAVES = [*LFO_WAVES, "Wavetable"]
+MOD_WAVES = [*LFO_WAVES, "Wavetable", "Wavetable File"]
 OVERSAMPLE = 4
 
 
@@ -31,8 +31,12 @@ class Module(BaseModule):
     actual wavetable signal delayed by one DSP block. Amplitude Mode offers
     AM, ring modulation and separate upper and lower sidebands. Pitch and
     amplitude modulators have independent shapes and speeds. Drawn reads
-    the Modulator Wave graph. Wavetable reads the same bank at Mod Wave
-    Position. The oscillator stage runs at four times the session rate.
+    the Modulator Wave graph. Wavetable reads the carrier bank at Mod Wave
+    Position. For FM, Cross FM or Phase Mod, set Pitch Wave to Wavetable
+    File to use Pitch Mod Table. Set Amplitude Wave to Wavetable File to
+    use Amp Mod Table. Each file has its own frame size and automatable
+    position. An empty slot uses the carrier bank. The oscillator stage
+    runs at four times the session rate.
 
     Sliders
 
@@ -101,7 +105,7 @@ class Module(BaseModule):
         transposition = CentsToTranspo(self.transpose + self.jitter(self.pitchjitter))
         pitch = Clip(self.frequency * transposition * self.pitch_choice * self.polyphony_spread,
                      min=1, max=0.43 * self.sr)
-        scan = self.modulator(self.scanwave_value, self.scanrate, self.modsharp, self.modposition)
+        scan = self.modulator(self.scanwave_value, self.scanrate, self.modsharp)
         position = Clip(self.position + self.scandepth * scan + self.jitter(self.positionjitter), min=0, max=1)
         pitch_index = Clip(self.pitchindex * self.modenv * (1 + self.jitter(self.indexjitter)), min=0, max=12)
         pitch_ratio = Clip(self.pitchratio * (1 + self.jitter(self.ratiojitter)), min=.001, max=24)
@@ -111,17 +115,15 @@ class Module(BaseModule):
         self.server.beginResamplingBlock(OVERSAMPLE)
         try:
             sharpness = Resample(self.modsharp)
-            mod_position = Resample(self.modposition)
             carrier = self.build_carrier(
                 Resample(pitch), Resample(position), Resample(pitch_ratio), Resample(pitch_index),
-                Resample(self.crossreturn), Resample(self.width), sharpness, mod_position)
-            voice = self.modulate_amplitude(carrier, Resample(amp_rate), Resample(amp_depth),
-                                             sharpness, mod_position)
+                Resample(self.crossreturn), Resample(self.width), sharpness)
+            voice = self.modulate_amplitude(carrier, Resample(amp_rate), Resample(amp_depth), sharpness)
         finally:
             self.server.endResamplingBlock()
         dry = DCBlock(Resample(voice, mode=32))
 
-        filter_lfo = self.modulator(self.filterwave_value, self.filterrate, self.modsharp, self.modposition)
+        filter_lfo = self.modulator(self.filterwave_value, self.filterrate, self.modsharp)
         sweep = CentsToTranspo(1200 * self.filtersweep * filter_lfo)
         cutoff = Clip(self.cutoff * self.filter_choice * sweep * (1 + self.jitter(self.cutoffjitter)),
                       min=20, max=0.46 * self.sr)
@@ -151,16 +153,27 @@ class Module(BaseModule):
     def jitter(self, depth):
         return Randi(min=[-1.0] * self.number_of_voices, max=1.0, freq=self.jitterrate, mul=depth)
 
-    def modulator(self, wave, frequency, sharpness, position):
+    def modulator(self, wave, frequency, sharpness):
         if wave == "Sine":
             return Sine(frequency)
         if wave == "Drawn":
             return Pointer2(self.modwave, Phasor(frequency), interp=4)
-        if wave == "Wavetable":
-            return self.bank_tables.read(Phasor(frequency), position, Abs(frequency))
         return LFO(frequency, sharp=sharpness, type=LFO_TYPES[wave])
 
-    def build_carrier(self, pitch, position, ratio, index, cross_return, width, sharpness, mod_position):
+    def voice_modulator(self, wave, frequency, sharpness, slot, frame_size, file_position):
+        bank = self.bank_tables
+        if wave == "Wavetable":
+            position = self.modposition
+        elif wave == "Wavetable File":
+            path, offset = self.getFileinSource(slot)
+            if path:
+                bank = Wavetable.WavetableBank(Wavetable.read_bank(path, offset, frame_size), self.sr)
+            position = file_position
+        else:
+            return self.modulator(wave, frequency, sharpness)
+        return bank.read(Phasor(frequency), Resample(position), Abs(frequency))
+
+    def build_carrier(self, pitch, position, ratio, index, cross_return, width, sharpness):
         mode = self.pitchmode_value
         limit = 0.43 * OVERSAMPLE * self.sr
         rate = Clip(pitch * ratio, min=.001, max=limit)
@@ -174,12 +187,14 @@ class Module(BaseModule):
             mod_frequency = rate
             if mode == "Cross FM":
                 mod_frequency = Clip(rate + self.return_signal * pitch * cross_return, min=-limit, max=limit)
-            modulation = self.modulator(self.pitchwave_value, mod_frequency, sharpness, mod_position)
+            modulation = self.voice_modulator(self.pitchwave_value, mod_frequency, sharpness,
+                                              "pitchtable", self.pitchframesize_value, self.pitchmodposition)
             bandwidth = pitch + index * (Abs(mod_frequency) if mode == "Cross FM" else rate)
             if mode == "Phase Mod":
-                phase = Wrap(Phasor(pitch) + modulation * (index / math.tau))
+                phase = Wrap(Sig(modulation, mul=index / math.tau, add=Phasor(pitch)))
             else:
-                phase = Phasor(Clip(pitch + modulation * rate * index, min=-limit, max=limit))
+                frequency = Sig(Sig(modulation, mul=rate), mul=index, add=pitch)
+                phase = Phasor(Clip(frequency, min=-limit, max=limit))
         elif mode == "Hard Sync":
             sync_ratio = 1 + (rate / pitch - 1) * Clip(index, min=0, max=1)
             phase = Wrap(Phasor(pitch) * sync_ratio)
@@ -192,10 +207,12 @@ class Module(BaseModule):
 
         cycle = self.cyclemode_value
         if cycle == "Pulse Width":
-            phase = 0.5 * (Min(phase, comp=width) / width + Max(phase - width, comp=0) / (1 - width))
+            first_half = Div(Min(phase, comp=width), width)
+            second_half = Div(Max(Sub(phase, width), comp=0), 1 - width)
+            phase = Sig(Sig(first_half, add=second_half), mul=0.5)
             bandwidth = bandwidth * 0.5 / Min(width, comp=1 - width)
         elif cycle == "Pulsar":
-            window_phase = Clip(phase / width, min=0, max=0.999999)
+            window_phase = Clip(Div(phase, width), min=0, max=0.999999)
             window = Pointer2(self.pulseenv, window_phase, interp=4,
                               mul=Compare(phase, comp=width, mode="<"))
             phase = window_phase
@@ -208,23 +225,27 @@ class Module(BaseModule):
             self.return_signal.value = Clip(carrier, min=-1, max=1)
         return carrier
 
-    def modulate_amplitude(self, carrier, rate, depth, sharpness, position):
+    def modulate_amplitude(self, carrier, rate, depth, sharpness):
         mode = self.ampmode_value
         if mode == "Off":
             return carrier
         rate = Clip(rate, min=.001, max=0.43 * OVERSAMPLE * self.sr)
-        modulator = self.modulator(self.ampwave_value, rate, sharpness, position)
+        modulator = self.voice_modulator(self.ampwave_value, rate, sharpness,
+                                         "amptable", self.ampframesize_value, self.ampmodposition)
         if mode == "AM":
-            modulated = Sig(carrier, mul=0.5 + 0.5 * modulator)
-        elif mode == "Ring Mod":
-            modulated = Sig(carrier, mul=modulator)
-        else:
-            quadrature_carrier = Hilbert(carrier)
-            quadrature_modulator = Hilbert(modulator)
-            real = quadrature_carrier['real'] * quadrature_modulator['real']
-            imag = quadrature_carrier['imag'] * quadrature_modulator['imag']
-            modulated = real - imag if mode == "Upper Sideband" else real + imag
-        return Interp(carrier, modulated, depth)
+            modulator = Sig(modulator, mul=0.5, add=0.5)
+        if mode in ("AM", "Ring Mod"):
+            return Interp(carrier, Sig(carrier, mul=modulator), depth)
+
+        quadrature_carrier = Hilbert(carrier)
+        quadrature_modulator = Hilbert(modulator)
+        real = quadrature_carrier['real'] * quadrature_modulator['real']
+        imag = quadrature_carrier['imag'] * quadrature_modulator['imag']
+        modulated = real - imag if mode == "Upper Sideband" else real + imag
+        output = Interp(carrier, modulated, depth)
+        # Keep the parent filters with their quadrature streams.
+        output.quadrature = (quadrature_carrier, quadrature_modulator)
+        return output
 
     def filtertype(self, index, value):
         self.filter.type = max(0, index - 1)
@@ -248,6 +269,8 @@ class Module(BaseModule):
 Interface = [
     cfilein(name="tablea", label="Wavetable A", optional=True),
     cfilein(name="tableb", label="Wavetable B", optional=True),
+    cfilein(name="pitchtable", label="Pitch Mod Table", optional=True),
+    cfilein(name="amptable", label="Amp Mod Table", optional=True),
     cgraph(name="env", label="Overall Amplitude", func=[(0, 1), (1, 1)], col="blue1"),
     cgraph(name="modenv", label="Modulation Depth", func=[(0, 1), (1, 1)], col="orange1"),
     cgraph(name="modwave", label="Modulator Wave", min=-1, max=1, table=True, size=1024,
@@ -270,6 +293,8 @@ Interface = [
     cslider(name="ampdepth", label="Amp Depth", min=0, max=1, init=.7, half=True, col="red1"),
     cslider(name="modposition", label="Mod Wave Position", min=0, max=1, init=.33, half=True, col="purple2"),
     cslider(name="modsharp", label="Mod Sharpness", min=0, max=1, init=.5, half=True, col="purple2"),
+    cslider(name="pitchmodposition", label="Pitch Mod Position", min=0, max=1, init=0, half=True, col="orange1"),
+    cslider(name="ampmodposition", label="Amp Mod Position", min=0, max=1, init=0, half=True, col="red1"),
     cslider(name="positionjitter", label="Position Jitter", min=0, max=.5, init=0, half=True, col="purple1"),
     cslider(name="ratiojitter", label="Ratio Jitter", min=0, max=.99, init=0, half=True, col="orange2"),
     cslider(name="indexjitter", label="Index Jitter", min=0, max=1, init=0, half=True, col="orange2"),
@@ -292,8 +317,12 @@ Interface = [
     cpopup(name="framesizeb", label="B Frame Size", value=Wavetable.FRAME_SIZES, init="2048", rate="i"),
     cpopup(name="pitchmode", label="Pitch Mode", value=PITCH_MODES, init="Off", rate="i"),
     cpopup(name="pitchwave", label="Pitch Wave", value=MOD_WAVES, init="Sine", rate="i"),
+    cpopup(name="pitchframesize", label="Pitch Frame Size", value=Wavetable.FRAME_SIZES, init="2048", rate="i",
+           help="Samples per cycle in Pitch Mod Table. Choose Single Cycle to use the whole file as one cycle."),
     cpopup(name="ampmode", label="Amplitude Mode", value=AMPLITUDE_MODES, init="Off", rate="i"),
     cpopup(name="ampwave", label="Amplitude Wave", value=MOD_WAVES, init="Sine", rate="i"),
+    cpopup(name="ampframesize", label="Amp Frame Size", value=Wavetable.FRAME_SIZES, init="2048", rate="i",
+           help="Samples per cycle in Amp Mod Table. Choose Single Cycle to use the whole file as one cycle."),
     cpopup(name="ampratesource", label="Amp Rate Source", value=["Hz", "Ratio"], init="Hz", rate="i"),
     cpopup(name="scanwave", label="Scan Wave", value=LFO_WAVES, init="Sine", rate="i"),
     cpopup(name="cyclemode", label="Cycle Mode", value=CYCLE_MODES, init="Continuous", rate="i"),
