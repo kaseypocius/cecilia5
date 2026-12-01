@@ -1,0 +1,83 @@
+from math import tau
+
+
+# Center frequencies for the A, E, I, O and U vowel anchors.
+FORMANTS = [
+    ((700, 460, 270, 450, 300), 75, 1.00),
+    ((1100, 1900, 2300, 800, 850), 100, 0.72),
+    ((2450, 2600, 3000, 2500, 2200), 135, 0.34),
+    ((3500, 3400, 3400, 3300, 3200), 180, 0.15),
+]
+
+
+class Module(BaseModule):
+    """
+    "Phase-aligned formant synthesis"
+
+    Description
+
+    Generates voiced tones by placing four spectral peaks over the harmonics
+    of a shared oscillator. The vowel and formant controls shape the timbre
+    while Frequency sets the fundamental independently.
+
+    Sliders
+
+        # Frequency :
+            Fundamental pitch in Hz.
+        # Vowel Morph :
+            Interpolates between A, E, I, O and U at positions 0 through 4.
+        # Formant Shift :
+            Multiplier for the center frequency of each spectral peak.
+        # Bandwidth :
+            Multiplier for the width of the spectral peaks.
+
+    Graph Only
+
+        # Overall Amplitude :
+            Amplitude curve over the performance duration.
+    """
+
+    def __init__(self):
+        super().__init__()
+        frequency = Sig([self.frequency * ratio for ratio in self.polyphony_spread])
+        phase = Phasor(frequency, mul=tau)
+        pulse_shape = Cos(phase, add=-1)
+        table_size = 1025
+        # Pointer uses a cyclic table. Map the final vowel to its last sample.
+        vowel = self.vowel * ((table_size - 1) / (4 * table_size))
+
+        bands = []
+        self.formant_centers = []
+        for centers, width, level in FORMANTS:
+            table = LinTable(list(zip(range(0, table_size, 256), centers)), size=table_size)
+            target = Clip(Pointer(table, vowel, mul=self.formantshift), min=20, max=0.35 * self.sr)
+            center = Max(target, comp=frequency)
+            # Keep the lookup table owner alive after the arithmetic below.
+            self.formant_centers.append(center)
+            relative_center = center / frequency
+            harmonic = Floor(relative_center)
+
+            # PAF uses adjacent harmonics sharing one phase, so a formant can
+            # move continuously through the harmonic series.
+            lower = Cos(phase * harmonic)
+            upper = Cos(phase * (harmonic + 1))
+            carrier = Interp(lower, upper, relative_center - harmonic)
+            relative_width = width * self.bandwidth / frequency
+            envelope = Exp(pulse_shape * relative_width * relative_width)
+            bands.append(carrier * envelope * level)
+
+        mono = DCBlock(Mix(bands, voices=1), mul=0.14 * self.polyphony_scaling * self.env)
+        self.out = Sig([mono] * self.nchnls)
+
+
+Interface = [
+    cgraph(name="env", label="Overall Amplitude", func=[(0, 1), (1, 1)], col="blue"),
+    cslider(name="frequency", label="Frequency", min=40, max=1000, init=140,
+            rel="log", unit="Hz", col="blue"),
+    cslider(name="vowel", label="Vowel Morph", min=0, max=4, init=0, col="green"),
+    cslider(name="formantshift", label="Formant Shift", min=0.5, max=2.2, init=1,
+            rel="log", col="orange"),
+    cslider(name="bandwidth", label="Bandwidth", min=0.25, max=3, init=1,
+            rel="log", col="blue"),
+    cpoly(),
+]

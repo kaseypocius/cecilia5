@@ -1,0 +1,73 @@
+from math import cos, hypot, pi, sin, tau
+
+
+TERRAINS = {
+    "Ridges": lambda x, y: sin(x + 1.7 * sin(y)),
+    "Crosshatch": lambda x, y: 0.55 * sin(2 * x + y) + 0.45 * cos(x - 3 * y),
+    "Ripples": lambda x, y: cos(1.6 * hypot(x - pi, y - pi) + 0.65 * sin(x + y)),
+}
+
+
+class Module(BaseModule):
+    """
+    "Two-dimensional wave terrain synthesis"
+
+    Description
+
+    Reads the height of a generated surface along an orbit. Two oscillators
+    determine the X and Y coordinates. The orbit shape and its path through
+    the terrain shape the spectrum and motion of the sound.
+
+    Sliders
+
+        # Frequency :
+            Rate of motion along the X axis in Hz.
+        # Orbit Ratio :
+            Rate along the Y axis relative to the X axis. Low ratios produce
+            slow timbral motion.
+        # X Radius :
+            Distance the orbit travels to either side of the center on X.
+        # Y Radius :
+            Distance the orbit travels to either side of the center on Y.
+
+    Graph Only
+
+        # Overall Amplitude :
+            Amplitude curve over the performance duration.
+
+    Popups & Toggles
+
+        # Terrain :
+            Selects the surface to scan at initialization.
+    """
+
+    def __init__(self):
+        super().__init__()
+        size = 128
+        coordinates = [tau * point / size for point in range(size)]
+        surface = TERRAINS[self.terrain_value]
+        terrain = NewMatrix(size, size, [[surface(x, y) for x in coordinates] for y in coordinates])
+
+        pitch = Clip(Sig([self.frequency * ratio for ratio in self.polyphony_spread]),
+                     min=1, max=0.12 * self.sr)
+        y_rate = Clip(pitch * self.orbitratio, min=0.01, max=0.12 * self.sr)
+        x = Sine(pitch, mul=self.xradius, add=0.5)
+        y = Sine(y_rate, phase=0.25, mul=self.yradius, add=0.5)
+        scan = MatrixPointer(terrain, x, y)
+        mono = DCBlock(Mix(scan, voices=1), mul=0.20 * self.polyphony_scaling * self.env)
+        self.out = Sig([mono] * self.nchnls)
+
+
+Interface = [
+    cgraph(name="env", label="Overall Amplitude", func=[(0, 1), (1, 1)], col="blue"),
+    cslider(name="frequency", label="Frequency", min=20, max=1600, init=110,
+            rel="log", unit="Hz", col="blue"),
+    cslider(name="orbitratio", label="Orbit Ratio", min=0.002, max=4, init=0.0125,
+            rel="log", col="green"),
+    cslider(name="xradius", label="X Radius", min=0, max=0.49, init=0.36,
+            half=True, col="orange"),
+    cslider(name="yradius", label="Y Radius", min=0, max=0.49, init=0.28,
+            half=True, col="orange"),
+    cpopup(name="terrain", label="Terrain", value=list(TERRAINS), init="Ridges", rate="i"),
+    cpoly(),
+]

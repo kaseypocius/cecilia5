@@ -1,0 +1,70 @@
+def bandlimited_saw(phase, step):
+    # The quadratic PolyBLEP correction spans one sample on either side of
+    # the phase wrap. Away from the wrap both terms are zero.
+    after = 1 - Clip(phase / step, min=0, max=1)
+    before = Clip((phase - 1) / step, min=-1, max=0) + 1
+    return 2 * phase - 1 + after * after - before * before
+
+
+class Module(BaseModule):
+    """
+    "Saw and pulse subtractive synthesis"
+
+    Description
+
+    Blends a saw with a variable-width pulse and adds a sine an octave below.
+    A resonant low-pass filter shapes the combined signal.
+
+    Sliders
+
+        # Frequency :
+            Fundamental pitch in Hz.
+        # Saw / Pulse :
+            Blends from the sawtooth at 0 to the pulse at 1.
+        # Pulse Width :
+            Fraction of each cycle spent at the high level. At 0.5 the pulse
+            is a square wave.
+        # Sub Level :
+            Level of the sine one octave below the fundamental.
+        # Cutoff :
+            Cutoff frequency of the low-pass filter.
+        # Resonance :
+            Emphasis around the filter cutoff.
+
+    Graph Only
+
+        # Overall Amplitude :
+            Amplitude curve over the performance duration.
+    """
+
+    def __init__(self):
+        super().__init__()
+        frequency = Clip(Sig([self.frequency * ratio for ratio in self.polyphony_spread]),
+                         min=1, max=0.20 * self.sr)
+        phase = Phasor(frequency)
+        step = frequency / self.sr
+        saw = bandlimited_saw(phase, step)
+        shifted_saw = bandlimited_saw(Wrap(phase - self.pulsewidth), step)
+        # Subtracting two phase-offset saws produces a pulse with zero mean.
+        pulse = shifted_saw - saw
+        oscillators = Interp(saw, pulse, self.oscbalance) + Sine(frequency * 0.5, mul=self.sublevel)
+        cutoff = Clip(self.cutoff, min=20, max=0.46 * self.sr)
+        filtered = MoogLP(oscillators, freq=cutoff, res=self.resonance)
+        mono = Mix(filtered, voices=1, mul=0.22 * self.polyphony_scaling * self.env)
+        self.out = Sig([mono] * self.nchnls)
+
+
+Interface = [
+    cgraph(name="env", label="Overall Amplitude", func=[(0, 1), (1, 1)], col="blue"),
+    cslider(name="frequency", label="Frequency", min=20, max=4000, init=110,
+            rel="log", unit="Hz", col="blue"),
+    cslider(name="oscbalance", label="Saw / Pulse", min=0, max=1, init=0.35, col="green"),
+    cslider(name="pulsewidth", label="Pulse Width", min=0.05, max=0.95, init=0.35,
+            half=True, col="orange"),
+    cslider(name="sublevel", label="Sub Level", min=0, max=1, init=0.25,
+            half=True, col="orange"),
+    cslider(name="cutoff", label="Cutoff", min=20, max=20000, init=1800,
+            rel="log", unit="Hz", col="blue"),
+    cslider(name="resonance", label="Resonance", min=0, max=0.95, init=0.35, col="green"),
+    cpoly(),
+]

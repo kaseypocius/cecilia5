@@ -1,0 +1,60 @@
+class Module(BaseModule):
+    """
+    "Hard-sync oscillator synthesis"
+
+    Description
+
+    A pitch oscillator resets a second oscillator at the start of every
+    cycle. Changing the Sync Ratio changes the second oscillator's shape
+    within each cycle. Four-times oversampling reduces aliasing from resets.
+
+    Sliders
+
+        # Frequency :
+            Frequency of the reset cycle in Hz.
+        # Sync Ratio :
+            Frequency of the second oscillator relative to the reset cycle.
+            The second oscillator's frequency is limited near Nyquist.
+
+    Graph Only
+
+        # Overall Amplitude :
+            Amplitude curve over the performance duration.
+
+    Popups & Toggles
+
+        # Waveform :
+            Selects a Sine, Triangle or Saw wave at initialization.
+    """
+
+    def __init__(self):
+        super().__init__()
+        frequency = Clip(Sig([self.frequency * ratio for ratio in self.polyphony_spread]),
+                         min=1, max=0.20 * self.sr)
+        slave_frequency = Clip(frequency * self.syncratio, min=1, max=0.43 * self.sr)
+        tables = {"Sine": HarmTable, "Triangle": TriangleTable, "Saw": SawTable}
+        waveform = tables[self.waveform_value](size=2048)
+
+        self.server.beginResamplingBlock(4)
+        try:
+            master = Phasor(Resample(frequency, mode=1))
+            resets = Thresh(master, threshold=0.5, dir=1)
+            slave = OscTrig(waveform, resets, freq=Resample(slave_frequency, mode=1), interp=4)
+            voices = Mix(slave, voices=1)
+        finally:
+            self.server.endResamplingBlock()
+
+        mono = DCBlock(Resample(voices, mode=32), mul=0.23 * self.polyphony_scaling * self.env)
+        self.out = Sig([mono] * self.nchnls)
+
+
+Interface = [
+    cgraph(name="env", label="Overall Amplitude", func=[(0, 1), (1, 1)], col="blue"),
+    cslider(name="frequency", label="Frequency", min=20, max=3000, init=110,
+            rel="log", unit="Hz", col="blue"),
+    cslider(name="syncratio", label="Sync Ratio", min=1, max=16, init=2.6,
+            rel="log", col="green"),
+    cpopup(name="waveform", label="Waveform", value=["Sine", "Triangle", "Saw"],
+           init="Saw", rate="i"),
+    cpoly(),
+]

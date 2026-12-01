@@ -1,0 +1,69 @@
+class Module(BaseModule):
+    """
+    "Morphing wavetable oscillator"
+
+    Description
+
+    Interpolates between built-in single-cycle waveforms at a fixed pitch.
+    The sine, triangle, square and saw frames share the same phase reference.
+    Higher pitches crossfade to versions of the tables with fewer harmonics.
+
+    Sliders
+
+        # Frequency :
+            Fundamental pitch in Hz.
+        # Position :
+            Waveform scan position. The four frames lie at 0, 1/3, 2/3 and 1.
+        # Scan Rate :
+            Speed of the sine modulation applied to Position.
+        # Scan Depth :
+            Maximum displacement from Position. At zero the scan follows
+            Position alone.
+
+    Graph Only
+
+        # Overall Amplitude :
+            Amplitude curve over the performance duration.
+    """
+
+    def __init__(self):
+        super().__init__()
+        frequencies = Clip(Sig([self.frequency * ratio for ratio in self.polyphony_spread]),
+                           min=1, max=0.46 * self.sr)
+        scan = Sine(self.scanrate, mul=self.scandepth)
+
+        partials = range(1, 25)
+        frames = [
+            [1.0],
+            [(-1) ** ((n - 1) // 2) / n ** 2 if n % 2 else 0.0 for n in partials],
+            [0.85 / n if n % 2 else 0.0 for n in partials],
+            [0.8 * (-1) ** (n + 1) / n for n in partials],
+        ]
+        position = Clip(self.position + scan, min=0, max=1) * (len(frames) - 1)
+
+        signal = Sine(frequencies)
+        for count in (6, 24):
+            tables = [HarmTable(frame[:count], size=2048) for frame in frames]
+            oscillators = [Osc(table, freq=frequencies, interp=4) for table in tables]
+            band = Selector(oscillators, voice=position)
+            band.setMode(1)
+            # Finish the fade before this bank's highest partial can alias.
+            limit = 0.46 * self.sr / count
+            blend = Clip((limit - frequencies) / (0.25 * limit), min=0, max=1)
+            signal = Interp(signal, band, blend)
+
+        mono = Mix(signal, voices=1, mul=0.20 * self.polyphony_scaling * self.env)
+        self.out = Sig([mono] * self.nchnls)
+
+
+Interface = [
+    cgraph(name="env", label="Overall Amplitude", func=[(0, 1), (1, 1)], col="blue"),
+    cslider(name="frequency", label="Frequency", min=20, max=6000, init=110,
+            rel="log", unit="Hz", col="blue"),
+    cslider(name="position", label="Position", min=0, max=1, init=0.55, col="green"),
+    cslider(name="scanrate", label="Scan Rate", min=0.02, max=12, init=0.4,
+            rel="log", unit="Hz", half=True, col="orange"),
+    cslider(name="scandepth", label="Scan Depth", min=0, max=0.5, init=0.23,
+            half=True, col="orange"),
+    cpoly(),
+]

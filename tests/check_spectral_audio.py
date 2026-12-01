@@ -92,7 +92,7 @@ def render(snap, folder, label, rate=48000, channels=2, mode='single', sampletyp
     return measured, files
 
 
-def live_render(snap, folder, label, rate=48000, channels=2):
+def live_render(snap, folder, label, rate=48000, channels=2, *, before_buffer=None):
     """Use the real live graph/start path with device-free native processing."""
     from pyo import Server, Record
     from Resources.OfflineRender import _HeadlessRenderWorker
@@ -127,7 +127,9 @@ def live_render(snap, folder, label, rate=48000, channels=2):
         recorder = Record(shell.output*shell.amp, filename=str(output), chnls=channels,
                           fileformat=0, sampletype=3, buffering=1)
         expected_frames = round(snap['output']['totalTime']*rate)
-        for _ in range((expected_frames+255)//256):
+        for index in range((expected_frames+255)//256):
+            if before_buffer is not None:
+                before_buffer(shell, chain, index)
             shell.server.process()
     finally:
         if recorder is not None:

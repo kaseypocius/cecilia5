@@ -1,0 +1,81 @@
+MATERIALS = {
+    # Each mode specifies a frequency ratio, relative gain and decay multiplier.
+    "Wood": [(1, 1, 0.75), (3.99, 0.55, 0.42), (9.16, 0.32, 0.24),
+             (13.33, 0.16, 0.14), (18.1, 0.10, 0.10)],
+    "Metal": [(1, 1, 1), (2.76, 0.66, 0.88), (5.40, 0.39, 0.66),
+              (8.93, 0.26, 0.55), (13.34, 0.14, 0.35)],
+    "Bell": [(1, 0.50, 1), (2.01, 1, 0.90), (2.38, 0.45, 0.68),
+             (2.99, 0.60, 0.57), (4.04, 0.40, 0.36)],
+}
+
+
+class Module(BaseModule):
+    """
+    "Struck modal resonator bank"
+
+    Description
+
+    An internal mallet pulse excites five resonant modes per voice. Each
+    material gives the modes different frequencies, strengths and decays.
+    Successive strikes can overlap while the resonators ring out.
+
+    Sliders
+
+        # Frequency :
+            Frequency of the lowest mode in Hz.
+        # Strike Rate :
+            Number of strikes per second.
+        # Strike Hardness :
+            Shortens the mallet pulse to excite more high frequencies.
+        # Decay :
+            Scales the ring time of the modes in seconds.
+        # Inharmonicity :
+            Blends between integer frequency ratios and the material's ratios.
+
+    Graph Only
+
+        # Overall Amplitude :
+            Amplitude curve over the performance duration.
+
+    Popups & Toggles
+
+        # Material :
+            Selects the Wood, Metal or Bell modes at initialization.
+    """
+
+    def __init__(self):
+        super().__init__()
+        pitch = Sig([self.frequency * ratio for ratio in self.polyphony_spread])
+        strikes = Metro(time=1.0 / self.strikerate).play()
+        duration = 0.0004 + 0.0026 * (1 - self.hardness)
+        # Normalize the strike's area as the pulse gets longer or shorter.
+        exciter = TrigEnv(strikes, HannTable(size=256), dur=duration,
+                          mul=2.0 / (duration * self.sr))
+
+        modes = []
+        limit = 0.48 * self.sr
+        for ratio, gain, decay in MATERIALS[self.material_value]:
+            harmonic = round(ratio)
+            frequency = pitch * (harmonic + (ratio - harmonic) * self.inharmonicity)
+            level = Clip((limit - frequency) / (0.04 * self.sr), min=0, max=1)
+            modes.append(ComplexRes(exciter, freq=Clip(frequency, min=1, max=limit),
+                                    decay=self.decay * decay, mul=gain * level))
+
+        ring = DCBlock(Mix(modes, voices=1, mul=4 * self.polyphony_scaling))
+        mono = Tanh(ring, mul=0.7 * self.env)
+        self.out = Sig([mono] * self.nchnls)
+
+
+Interface = [
+    cgraph(name="env", label="Overall Amplitude", func=[(0, 1), (1, 1)], col="blue"),
+    cslider(name="frequency", label="Frequency", min=30, max=1600, init=220,
+            rel="log", unit="Hz", col="blue"),
+    cslider(name="strikerate", label="Strike Rate", min=0.25, max=16, init=2.5,
+            rel="log", unit="Hz", col="green"),
+    cslider(name="hardness", label="Strike Hardness", min=0, max=1, init=0.7, col="orange"),
+    cslider(name="decay", label="Decay", min=0.05, max=3, init=0.75,
+            rel="log", unit="s", col="blue"),
+    cslider(name="inharmonicity", label="Inharmonicity", min=0, max=1, init=1, col="green"),
+    cpopup(name="material", label="Material", value=list(MATERIALS), init="Metal", rate="i"),
+    cpoly(),
+]
