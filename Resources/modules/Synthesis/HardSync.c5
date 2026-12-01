@@ -6,8 +6,7 @@ WAVEFORMS = ["Sine", "Triangle", "Saw", "Reverse Saw", "Square", "Pulse 25%",
              "Pulse 12.5%", "Half-Wave Sine", "Folded Sine", "Staircase"]
 
 
-def make_waveform(name):
-    size = 2048
+def make_waveform(name, size):
     standard = {"Sine": HarmTable, "Triangle": TriangleTable, "Saw": SawTable,
                 "Reverse Saw": SawTable, "Square": SquareTable}
     if name in standard:
@@ -59,6 +58,8 @@ class Module(BaseModule):
         # Waveform :
             Sets the second oscillator's waveform at initialization. Choose
             from sine, triangle, saws, square, narrow pulses and shaped sines.
+        # Waveform Size :
+            Sample resolution of the generated waveform, up to 65536.
     """
 
     def __init__(self):
@@ -66,7 +67,7 @@ class Module(BaseModule):
         frequency = Clip(Sig([self.frequency * ratio for ratio in self.polyphony_spread]),
                          min=1, max=0.20 * self.sr)
         slave_frequency = Clip(frequency * self.syncratio, min=1, max=0.43 * self.sr)
-        waveform = make_waveform(self.waveform_value)
+        waveform = make_waveform(self.waveform_value, int(self.wavesize_value))
 
         self.server.beginResamplingBlock(4)
         try:
@@ -88,5 +89,6 @@ Interface = [
     cslider(name="syncratio", label="Sync Ratio", min=1, max=16, init=2.6,
             rel="log", col="green"),
     cpopup(name="waveform", label="Waveform", value=WAVEFORMS, init="Saw", rate="i"),
+    cpopup(name="wavesize", label="Waveform Size", value=FFT_SIZES[7:], init="2048", rate="i"),
     cpoly(),
 ]

@@ -26,6 +26,9 @@ APP_VERSION = '5.5.1'
 APP_COPYRIGHT = 'belangeo, 2026'
 FILE_EXTENSION = "c5"
 
+MAX_FFT_SIZE = 65536
+FFT_SIZES = [str(1 << exponent) for exponent in range(4, MAX_FFT_SIZE.bit_length())]
+
 if sys.platform == "win32":
     FILE_ENCODING = "mbcs"
 else:

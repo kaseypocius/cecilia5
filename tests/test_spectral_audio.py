@@ -137,8 +137,15 @@ def probe(mode):
     with tempfile.TemporaryDirectory(prefix='cecilia-spectral-regression-') as directory:
         folder = Path(directory)
         os.environ['HOME'] = str(folder)
+        if mode == 'spectrum':
+            check_spectrum_peaks()
+            return
         sources = fixtures(folder/'inputs')
-        if mode == 'warpers':
+        if mode == 'windows':
+            check_large_windows(folder, sources)
+        elif mode == 'synthesis':
+            check_synthesis_windows(folder, sources)
+        elif mode == 'warpers':
             for name in ['BinWarper', 'SpectralWarper']:
                 snap = module_snapshot(ROOT/'Resources/modules/Spectral'/(name+'.c5'), sources)
                 first, files = render(snap, folder, name)
@@ -187,6 +194,129 @@ def probe(mode):
                 assert measured['master']['audible'], measured
 
 
+def check_large_windows(folder, sources):
+    import numpy as np
+    from check_spectral_audio import live_render, load_samples, module_snapshot, render
+    from Resources.AudioFileIO import AudioWriter
+
+    short = folder / 'short.wav'
+    samples = .5 * np.sin(2 * np.pi * 440 * np.arange(2400) / 48000)
+    with AudioWriter(short, 48000, 1, len(samples)) as writer:
+        writer.write(samples[:, None])
+
+    spectral = ROOT / 'Resources/modules/Spectral'
+    convolution = ROOT / 'Resources/modules/Resonators&Verbs/ConvolutionReverb.c5'
+    for path in sorted(spectral.glob('*.c5')) + [convolution]:
+        name = path.stem
+        inputs = [short] if name in ('BinWarper', 'SpectralWarper') else sources
+        snap = module_snapshot(path, inputs, seconds=4.15)
+        settings = snap['modules'][0]['settings']
+        popups, sliders = settings['userTogglePopups'], settings['userSliders']
+        first_exponent = 6 if name == 'SpectralDelay' else 4
+        choices = [str(2 ** exponent) for exponent in range(first_exponent, 17)]
+        popups['fftsize'] = choices.index('65536')
+        sliders['mix'] = [1, 0]
+        if name in ('SpectralGate', 'Vectral'):
+            sliders['gthresh'] = [-90, 0]
+        elif name == 'AddResynth':
+            sliders['inc'] = [3, 0]
+        elif name == 'BinModulator':
+            popups['routing'] = 2
+            sliders.update(amspread=[1, 0], fmspread=[1, 0])
+        elif name == 'SpectralDelay':
+            popups['overlaps'] = 0
+            sliders['maxd'] = [.1, 0]
+        elif name == 'ConvolutionReverb':
+            sliders['drywet'] = [1, 0]
+
+        def start(shell, chain, index):
+            if index == 0:
+                widget = next(w for w in chain.modules[0].interface if w['name'] == 'fftsize')
+                assert widget['value'] == choices, name
+                module = shell.runtimeModules[0]
+                analysts = [getattr(module, key) for key in ('fin', 'fin1', 'fin2') if hasattr(module, key)]
+                assert all(obj.size == 65536 for obj in analysts), name
+                if name == 'ConvolutionReverb':
+                    assert module.verb._size == 32768
+                if hasattr(module, 'delsrc'):
+                    assert module.delsrc._maxdelay >= 65536 / 48000, name
+
+        offline, files = render(snap, folder, name + '_offline')
+        live, live_files = live_render(snap, folder, name + '_live', before_buffer=start)
+        assert offline['master']['audible'] and live['master']['audible'], name
+        region = slice(4800, -4800)
+        np.testing.assert_allclose(load_samples(live_files['master'])[region],
+                                   load_samples(files['master'])[region], atol=2e-6, rtol=2e-6, err_msg=name)
+
+    snap = module_snapshot(spectral / 'CrossSynth.c5', sources, seconds=5)
+    changes = {32: '16384', 128: '32768', 256: '65536'}
+
+    def change(shell, chain, index):
+        if index in changes:
+            module = shell.runtimeModules[0]
+            module.fftsize(0, changes[index])
+            assert module.fin1.size == module.fin2.size == int(changes[index])
+
+    _, paths = live_render(snap, folder, 'resize_cross', before_buffer=change)
+    assert np.max(np.abs(load_samples(paths['master'])[192000:230400])) > 1e-4
+
+
+def check_spectrum_peaks():
+    import numpy as np
+    from pyo import Server, Sine, Spectrum
+    from Resources.Widgets import SpectrumView
+
+    server = Server(sr=48000, nchnls=1, buffersize=256, duplex=0, audio='manual').boot().start()
+    tone = Sine(1900, mul=.5)
+    spectrum = Spectrum(tone, function=lambda _: None)
+    view = SimpleNamespace(obj=spectrum, _bounds=(0, .5), GetSize=lambda: (500, 400),
+                           IsBeingDeleted=lambda: False, setImage=Mock(), Refresh=Mock(), fscaling=False)
+    view.setFrequencyBounds = lambda bounds: SpectrumView.setFrequencyBounds(view, bounds)
+    try:
+        for size in (16384, 32768, 65536):
+            SpectrumView.setFFTSize(view, size)
+            for _ in range(size // 128):
+                server.process()
+            spectrum.refreshView()
+            for logarithmic in (False, True):
+                SpectrumView.setFscaling(view, logarithmic)
+                SpectrumView.draw_peaks(view, spectrum.points, size)
+                pixels = np.asarray(view.setImage.call_args.args[0][0])
+                peak = pixels[np.argmin(pixels[:, 1])]
+                position = math.log(1900 / 20) / math.log(24000 / 20) if logarithmic else 1900 / 24000
+                assert np.ptp(pixels[:, 1]) > 100 and abs(peak[0] - position * 500) <= 1, (size, peak)
+    finally:
+        spectrum.poll(False)
+        server.stop()
+        server.shutdown()
+
+
+def check_synthesis_windows(folder, sources):
+    import numpy as np
+    from check_spectral_audio import live_render, load_samples, module_snapshot, render
+    from Resources.AudioFileIO import AudioWriter
+    from Resources.Wavetable import FRAME_SIZES, read_bank
+
+    bank = folder / 'bank.wav'
+    phase = np.arange(65536) * (2 * np.pi / 65536)
+    samples = np.concatenate([np.sin(phase), np.cos(2 * phase)])
+    with AudioWriter(bank, 48000, 1, len(samples)) as writer:
+        writer.write(samples[:, None])
+    assert FRAME_SIZES[-3:] == ['16384', '32768', '65536']
+    harmonics = read_bank(bank, 0, '65536')
+    np.testing.assert_array_equal(np.argmax(np.abs(harmonics), axis=1), [1, 2])
+
+    module = ROOT / 'Resources/modules/Synthesis/HardSync.c5'
+    snap = module_snapshot(module, sources, seconds=1)
+    snap['modules'][0]['settings']['userTogglePopups'].update(waveform=5, wavesize=5)
+    offline, files = render(snap, folder, 'sync_window')
+    live, live_files = live_render(snap, folder, 'sync_window_live')
+    assert offline['master']['audible'] and live['master']['audible']
+    region = slice(4800, -4800)
+    np.testing.assert_allclose(load_samples(live_files['master'])[region],
+                               load_samples(files['master'])[region], atol=2e-6, rtol=2e-6)
+
+
 @unittest.skipUnless(os.environ.get('CECILIA_DSP_TESTS') == '1', 'Set CECILIA_DSP_TESTS=1 for native audio')
 class SpectralNativeTests(unittest.TestCase):
     def run_probe(self, mode):
@@ -199,6 +329,15 @@ class SpectralNativeTests(unittest.TestCase):
 
     def test_mixed_branches_and_serial_buffers_are_audible(self):
         self.run_probe('graphs')
+
+    def test_maximum_windows_render_across_fft_modules(self):
+        self.run_probe('windows')
+
+    def test_new_spectrum_sizes_show_narrow_peaks(self):
+        self.run_probe('spectrum')
+
+    def test_largest_waveform_and_wavetable_transforms(self):
+        self.run_probe('synthesis')
 
 
 if __name__ == '__main__':

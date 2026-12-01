@@ -3,9 +3,10 @@
 import numpy as np
 
 from .AudioFileIO import AudioReader
+from .constants import FFT_SIZES, MAX_FFT_SIZE
 
 
-FRAME_SIZES = ["Single Cycle", "64", "128", "256", "512", "1024", "2048", "4096", "8192"]
+FRAME_SIZES = ["Single Cycle", *FFT_SIZES[2:]]
 WAVETABLE_BANK_CHOICES = ["Auto", "Built-in", "A Only", "B Only"]
 MAX_FRAMES = 512
 TABLE_SIZE = 1024
@@ -19,12 +20,12 @@ BUILTIN_PARTIALS = (
 
 
 def _read_cycle(source, start, length):
-    if length <= 8192:
+    if length <= MAX_FFT_SIZE:
         source.seek(start)
         return source.read(length)[:, 0]
 
     # Average a long single cycle into phase bins using bounded reads.
-    bins = 8192
+    bins = MAX_FFT_SIZE
     sums = np.zeros(bins)
     counts = np.zeros(bins, dtype=np.int64)
     position = 0

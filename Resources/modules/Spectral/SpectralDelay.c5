@@ -29,7 +29,7 @@ class Module(BaseModule):
     Popups & Toggles
     
         # FFT Size : 
-            Size, in samples, of the FFT
+            FFT window length in samples, up to 65536.
         # FFT Envelope : 
             Windowing shape of the FFT
         # FFT Overlaps : 
@@ -55,10 +55,14 @@ class Module(BaseModule):
         self.dtab = DataTable(size=8192)
         self.tabscl = TableScale(self.delays, self.dtab, mul=frames)
         
-        self.delsrc = Delay(self.snd, delay=self.size*self.oneOverSr)
+        self.delsrc = Delay(self.snd, delay=self.size*self.oneOverSr,
+                            maxdelay=MAX_FFT_SIZE*self.oneOverSr)
 
         self.fin = PVAnal(self.snd, size=self.size, overlaps=self.olaps, wintype=wintype)
-        self.dls = PVDelay(self.fin, self.dtab, self.feeds, maxdelay=self.maxd.get(), mode=1)
+        # Keep at least one delay frame available, even after a live resize
+        # to the largest window with a single overlap.
+        capacity = max(self.maxd.get(), MAX_FFT_SIZE*self.oneOverSr)
+        self.dls = PVDelay(self.fin, self.dtab, self.feeds, maxdelay=capacity, mode=1)
         self.fout = PVSynth(self.dls, wintype=wintype, mul=self.env)
 
         self.fade = SigTo(value=1, time=.05, init=1)
@@ -98,7 +102,7 @@ Interface = [   csampler(name="snd"),
                 cgraph(name="feeds", label="Bin Feedbacks", table=True, size=8192, func=[(0,0.25),(1,0.25)], col="orange"),
                 cslider(name="maxd", label="Max delay", min=0.1, max=20, init=5, rel="lin", unit="secs", up=True),
                 cslider(name="mix", label="Dry / Wet", min=0, max=1, init=1, rel="lin", unit="x", col="blue"),
-                cpopup(name="fftsize", label="FFT Size", init="1024", value=["64", "128", "256", "512", "1024", "2048", "4096", "8192"], col="red"),
+                cpopup(name="fftsize", label="FFT Size", init="1024", value=FFT_SIZES[2:], col="red"),
                 cpopup(name="wtype", label="FFT Envelope", init="Hanning", col="red", value=["Rectangular", "Hamming", "Hanning", "Bartlett",
                             "Blackman 3", "Blackman 4", "Blackman 7", "Tuckey", "Sine"]),
                 cpopup(name="overlaps", label="FFT Overlaps", init="4", value=["1", "2", "4", "8", "16"]),

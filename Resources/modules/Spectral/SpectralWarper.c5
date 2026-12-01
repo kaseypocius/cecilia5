@@ -24,7 +24,7 @@ class Module(BaseModule):
     Popups & Toggles
 
         # FFT Size : 
-            Size, in samples, of the FFT
+            FFT window length in samples, up to 65536.
         # FFT Envelope : 
             Windowing shape of the FFT
         # FFT Overlaps : 
@@ -51,7 +51,8 @@ class Module(BaseModule):
         self.fin = PVAnal(self.snd, size=size, overlaps=olaps, wintype=wintype)
         # Prevent off-by-one buffer overrun at the end of the sound on large files
         self.pos_safe = Clip(self.pos, 0.0, 0.9999)
-        self.buf = PVBuffer(self.fin, self.pos_safe, CentsToTranspo(self.pitch), length=snddur)
+        length = max(snddur, size / (olaps * self.sr))
+        self.buf = PVBuffer(self.fin, self.pos_safe, CentsToTranspo(self.pitch), length=length)
         delay = CeciliaLib.moduleOwner().state.get('_analysis_delay', 0)
         if delay:
             self.buf.play(delay=delay)
@@ -68,7 +69,7 @@ Interface = [   csampler(name="snd"),
                 cgraph(name="env", label="Overall Amplitude", func=[(0,1),(1,1)], col="blue"),
                 cslider(name="pos", label="Position", min=0, max=1, init=0, func=[(0,0), (1,1)], rel="lin", unit="x", col="green"),
                 cslider(name="pitch", label="Transposition", min=-2400, max=2400, init=0, rel="lin", unit="cts", col="blue"),
-                cpopup(name="fftsize", label="FFT Size", init="1024", rate="i", value=["16", "32", "64", "128", "256", "512", "1024", "2048", "4096", "8192"], col="red"),
+                cpopup(name="fftsize", label="FFT Size", init="1024", rate="i", value=FFT_SIZES, col="red"),
                 cpopup(name="wtype", label="FFT Envelope", init="Hanning", col="red", value=["Rectangular", "Hamming", "Hanning", "Bartlett",
                             "Blackman 3", "Blackman 4", "Blackman 7", "Tuckey", "Sine"]),
                 cpopup(name="overlaps", label="FFT Overlaps", rate="i", init="4", col="red", value=["1", "2", "4", "8", "16"]),

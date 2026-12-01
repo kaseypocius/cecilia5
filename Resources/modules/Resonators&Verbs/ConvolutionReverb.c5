@@ -20,6 +20,9 @@ class Module(BaseModule):
 
     Popups & Toggles
 
+        # FFT Size :
+            FFT window length in samples. The convolution uses a window
+            at least twice the audio buffer size.
         # Polyphony Voices : 
             Number of voices played simultaneously (polyphony), 
             only available at initialization time
@@ -32,7 +35,8 @@ class Module(BaseModule):
         BaseModule.__init__(self)
         self.snd = self.addSampler("snd")
         self.table = self.addFilein("impulse")
-        self.verb = CvlVerb(self.snd, self.table.path, bal=self.drywet, mul=self.env)
+        partition = max(int(self.fftsize_value) // 2, self.server.getBufferSize())
+        self.verb = CvlVerb(self.snd, self.table.path, size=partition, bal=self.drywet, mul=self.env)
         self.out = Mix(self.verb, voices=self.nchnls)
         
 Interface = [
@@ -40,6 +44,7 @@ Interface = [
             cfilein(name="impulse", label="Impulse response"),
             cgraph(name="env"),
             cslider(name="drywet", label="Mix dry/wet", min=0, max=1, init=0.5, col="blue"),
+            cpopup(name="fftsize", label="FFT Size", init="2048", value=FFT_SIZES, rate="i", col="red"),
             cpoly()
 ]
 

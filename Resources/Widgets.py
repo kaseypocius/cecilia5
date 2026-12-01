@@ -17,6 +17,7 @@ along with Cecilia 5.  If not, see <http://www.gnu.org/licenses/>.
 
 import wx, math, os, random, webbrowser
 import wx.richtext as rt
+import numpy as np
 from pyo import PyoGuiSpectrum, rescale
 from pyo.lib._wxwidgets import ControlSlider as _PyoControlSlider, HRangeSlider
 from .constants import *
@@ -4658,6 +4659,102 @@ class Knob(wx.Panel):
         if self.outFunction is not None:
             self.outFunction(self.tempval)
 
+class SpectrumView(PyoGuiSpectrum):
+    def __init__(self, parent):
+        super().__init__(parent=parent, mscaling=1)
+        self._bounds = (0.0, 0.5)
+
+    def setAnalyzer(self, obj):
+        super().setAnalyzer(obj)
+        rate = obj.getServer().getSamplingRate()
+        self._bounds = (self.lowfreq / rate, min(0.5, self.highfreq / rate))
+        self.setFFTSize(obj.size)
+
+    def setFFTSize(self, size):
+        obj = self.obj
+        obj.poll(False)
+        try:
+            if obj.size != size:
+                obj.size = size
+            width, height = self.GetSize()
+            obj.setHeight(max(1, height))
+            if size > 8192:
+                # Read the FFT bins before reducing them to screen pixels.
+                # The last bins lack all neighbors used by pyo's smoothing.
+                bins = size // 2 - 4
+                obj.setWidth(bins)
+                obj.setLowbound(0.0)
+                obj.setHighbound(bins / size)
+                obj.setFscaling(False)
+                obj.polltime(max(0.05, size / (2 * obj.getServer().getSamplingRate())))
+            else:
+                obj.setWidth(max(1, width))
+                obj.setFscaling(self.fscaling)
+                obj.polltime(0.05)
+            self.setFrequencyBounds(self._bounds)
+        finally:
+            obj.poll(True)
+
+    def setFrequencyBounds(self, bounds):
+        self._bounds = bounds
+        if self.obj is None:
+            return
+        if self.obj.size > 8192:
+            rate = self.obj.getServer().getSamplingRate()
+            self.lowfreq, self.highfreq = (bound * rate for bound in bounds)
+        else:
+            self.setLowFreq(self.obj.setLowbound(bounds[0]))
+            self.setHighFreq(self.obj.setHighbound(bounds[1]))
+        self.Refresh()
+
+    def OnSize(self, event):
+        if self.obj is not None and self.obj.size > 8192:
+            self.obj.setHeight(max(1, self.GetSize().height))
+            self.Refresh()
+        else:
+            super().OnSize(event)
+
+    def setFscaling(self, scaling):
+        if self.obj is not None and self.obj.size > 8192:
+            self.fscaling = scaling
+        else:
+            super().setFscaling(scaling)
+
+    def update(self, points):
+        if self.obj.size > 8192:
+            wx.CallAfter(self.draw_peaks, points, self.obj.size)
+        else:
+            super().update(points)
+
+    def draw_peaks(self, points, size):
+        if not self or self.IsBeingDeleted() or self.obj.size != size:
+            return
+        width, height = self.GetSize()
+        if width < 1 or height < 1:
+            return
+        bins = len(points[0]) - 2
+        low, high = self.lowfreq, self.highfreq
+        rate = self.obj.getServer().getSamplingRate()
+        frequencies = np.arange(bins) * (rate / size)
+        if self.fscaling:
+            low = max(low, 20)
+        visible = (frequencies >= low) & (frequencies < high)
+        frequencies = frequencies[visible]
+        if self.fscaling and frequencies.size:
+            frequencies = np.log(frequencies)
+            low, high = math.log(low), math.log(high)
+        pixels = np.floor((frequencies - low) * width / max(high - low, 1e-9)).astype(int)
+        pixels = np.clip(pixels, 0, width - 1)
+        image = []
+        for channel in points:
+            heights = np.fromiter((point[1] for point in channel[1:-1]), dtype=int, count=bins)
+            # Smaller y coordinates represent stronger magnitudes.
+            peaks = np.full(width, height, dtype=int)
+            np.minimum.at(peaks, pixels, heights[visible])
+            image.append([(0, height), *enumerate(peaks.tolist()), (width, height)])
+        self.setImage(image)
+
+
 class SpectrumFrame(wx.Frame):
     def __init__(self, parent, title="Frequency Spectrum", pos=(50, 50), size=(600, 400)):
         wx.Frame.__init__(self, parent, -1, title, pos, size, style=wx.DEFAULT_FRAME_STYLE & ~wx.CLOSE_BOX | wx.FRAME_FLOAT_ON_PARENT)
@@ -4697,9 +4794,8 @@ class SpectrumFrame(wx.Frame):
         self.specWin.Bind(wx.EVT_CHOICE, self.specWinType)
         toolbox.Add(self.specWin, 1, wx.TOP|wx.LEFT, 4)
 
-        sizechoices = ["64", "128", "256", "512", "1024", "2048", "4096", "8192"]
-        self.specSize = wx.Choice(self.panel, -1, choices=sizechoices)
-        self.specSize.SetSelection(4)
+        self.specSize = wx.Choice(self.panel, -1, choices=FFT_SIZES[2:])
+        self.specSize.SetStringSelection("1024")
         self.specSize.Bind(wx.EVT_CHOICE, self.specSetSize)
         toolbox.Add(self.specSize, 1, wx.TOP|wx.LEFT, 4)
 
@@ -4709,7 +4805,7 @@ class SpectrumFrame(wx.Frame):
 
         sizer.Add(toolbox, 0, wx.EXPAND)
 
-        self.spectrum = PyoGuiSpectrum(parent=self.panel, mscaling=1)
+        self.spectrum = SpectrumView(self.panel)
         self.zoomH = HRangeSlider(self.panel, minvalue=0, maxvalue=0.5,
                                   valtype='float', function=self.specZoom)
         sizer.Add(self.spectrum, 1, wx.LEFT | wx.TOP | wx.EXPAND, 5)
@@ -4719,6 +4815,7 @@ class SpectrumFrame(wx.Frame):
 
     def setAnalyzer(self, obj):
         self.spectrum.setAnalyzer(obj)
+        self.specSize.SetStringSelection(str(obj.size))
 
     def specFreqScale(self, evt):
         self.spectrum.setFscaling(evt.GetInt())
@@ -4730,11 +4827,10 @@ class SpectrumFrame(wx.Frame):
         self.spectrum.obj.wintype = evt.GetInt()
 
     def specSetSize(self, evt):
-        self.spectrum.obj.size = 1 << (evt.GetInt() + 6)
+        self.spectrum.setFFTSize(int(evt.GetString()))
 
     def specZoom(self, values):
-        self.spectrum.setLowFreq(self.spectrum.obj.setLowbound(values[0]))
-        self.spectrum.setHighFreq(self.spectrum.obj.setHighbound(values[1]))
+        self.spectrum.setFrequencyBounds(values)
 
     def specSetAmp(self, value):
         value = rescale(value, ymin=0.0625, ymax=16, ylog=True)

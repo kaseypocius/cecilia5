@@ -24,7 +24,7 @@ class Module(BaseModule):
     Popups & Toggles
 
         # FFT Size : 
-            Size, in samples, of the FFT
+            FFT window length in samples, up to 65536.
         # FFT Envelope : 
             Windowing shape of the FFT
         # FFT Overlaps : 
@@ -46,7 +46,8 @@ class Module(BaseModule):
         wintype = self.wtype_index
         self.oneOverSr = 1.0 / self.sr
 
-        self.delsrc = Delay(self.snd, delay=size*self.oneOverSr)
+        self.delsrc = Delay(self.snd, delay=size*self.oneOverSr,
+                            maxdelay=MAX_FFT_SIZE*self.oneOverSr)
 
         self.fin = PVAnal(self.snd, size=size, overlaps=olaps, wintype=wintype)
         self.tr1 = PVTranspose(self.fin, transpo=CentsToTranspo(self.transpo1))
@@ -83,7 +84,7 @@ Interface = [   csampler(name="snd"),
                 cslider(name="transpo1", label="Transpo 1", min=-2400, max=2400, init=-200, rel="lin", unit="cts", col="green1"),
                 cslider(name="transpo2", label="Transpo 2", min=-2400, max=2400, init=300, rel="lin", unit="cts", col="green2"),
                 cslider(name="mix", label="Dry / Wet", min=0, max=1, init=0.5, rel="lin", unit="x", col="blue"),
-                cpopup(name="fftsize", label="FFT Size", init="1024", value=["16", "32", "64", "128", "256", "512", "1024", "2048", "4096", "8192"], col="red"),
+                cpopup(name="fftsize", label="FFT Size", init="1024", value=FFT_SIZES, col="red"),
                 cpopup(name="wtype", label="FFT Envelope", init="Hanning", col="red", value=["Rectangular", "Hamming", "Hanning", "Bartlett",
                             "Blackman 3", "Blackman 4", "Blackman 7", "Tuckey", "Sine"]),
                 cpopup(name="overlaps", label="FFT Overlaps", init="4", col="red", value=["1", "2", "4", "8", "16"]),

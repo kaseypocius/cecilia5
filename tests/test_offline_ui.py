@@ -3,13 +3,14 @@ import sys
 import time
 import shutil
 import tempfile
+from pathlib import Path
 import numpy as np
 
 # Use /tmp as HOME so test never touches user's real ~/.cecilia5
 TEST_HOME = tempfile.mkdtemp(prefix="cecilia_ui_home_")
 os.environ["HOME"] = TEST_HOME
 
-sys.path.insert(0, "/Users/kasey/Downloads/cecilia5-master")
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import wx
 from pyo import sndinfo
