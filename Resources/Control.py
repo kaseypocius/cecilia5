@@ -300,7 +300,8 @@ class CECControl(scrolled.ScrolledPanel):
 
         for w in range(len(widgets)):
             if widgets[w]['type'] == 'cfilein':
-                cFileIn = Cfilein(self.inputPanel, label=widgets[w].get('label', ''), name=widgets[w]['name'])
+                cFileIn = Cfilein(self.inputPanel, label=widgets[w].get('label', ''), name=widgets[w]['name'],
+                                  optional=widgets[w].get('optional', False))
                 self.cfileinList.append(cFileIn)
             elif widgets[w]['type'] == 'csampler':
                 cSampler = CSampler(self.inputPanel, label=widgets[w].get('label', ''), name=widgets[w]['name'])
@@ -885,13 +886,18 @@ class CInputBase(wx.Panel):
         return self.samplerFrame
 
 class Cfilein(CInputBase):
-    def __init__(self, parent, id=-1, label='', size=(-1, -1), style=wx.BORDER_NONE, name=''):
+    def __init__(self, parent, id=-1, label='', size=(-1, -1), style=wx.BORDER_NONE, name='', optional=False):
         CInputBase.__init__(self, parent, id, label=label, size=size, style=style, name=name)
-        CeciliaLib.getVar("userInputs")[self.name]['type'] = 'cfilein'
+        info = CeciliaLib.getVar("userInputs")[self.name]
+        info['type'] = 'cfilein'
+        self.optional = optional
+        if optional:
+            info['optional'] = True
+            self.modebutton.Hide()
 
     def processMode(self):
-        if self.mode in [1, 3]:
-            self.mode = (self.mode + 1) % 4
+        if self.optional or self.mode in [1, 3]:
+            self.mode = 0 if self.optional else (self.mode + 1) % 4
             self.modebutton.setValue(self.mode)
             CeciliaLib.getVar("userInputs")[self.name]['mode'] = self.mode
         if self.mode == 0:

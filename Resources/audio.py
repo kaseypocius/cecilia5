@@ -869,6 +869,11 @@ class BaseModule:
         return delay_buffer_seconds(maximum, values, self.sr)
 
     ###### Public methods ######
+    def getFileinSource(self, name):
+        """Return a file input's path and starting offset in seconds without loading its audio."""
+        info = CeciliaLib.getVar('userInputs').get(name, {})
+        return info.get('path') or '', float(info.get('off' + name, 0.0) or 0.0)
+
     def addFilein(self, name):
         """
         Creates a SndTable object from the name of a cfilein widget.

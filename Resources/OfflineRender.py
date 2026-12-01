@@ -1120,6 +1120,8 @@ class _HeadlessRenderWorker:
                 info = user_inputs_cfg.setdefault(name, {"type": wtype, "mode": 0, "path": "", "off" + name: 0.0})
                 info.setdefault("type", wtype)
                 info.setdefault("off" + name, 0.0)
+                if w.get("optional"):
+                    info.update(optional=True, mode=0)
                 mock_in = _MockInputWidget(name, wtype, info)
                 cfilein_list.append(mock_in)
                 if wtype == "csampler":

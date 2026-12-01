@@ -1,4 +1,4 @@
-"""Native offline and real-time regressions for the six input-free synths."""
+"""Native offline and real-time regressions for the synthesis modules."""
 import ast
 import importlib.util
 import os
@@ -58,7 +58,7 @@ def check_replay(name, folder):
 
     snap = snapshot(SYNTHESIS / (name + '.c5'), None)
     settings = snap['modules'][0]['settings']
-    assert not settings['userInputs'], settings['userInputs']
+    assert all(slot.get('optional') for slot in settings['userInputs'].values()), settings['userInputs']
     params, control, target = CONTROL_CASES[name]
     settings['userSliders'].update({key: [value, 0, None, 1] for key, value in params.items()})
     automate(snap, control, [(0, params[control]), (1, target)], curved=True)
@@ -181,6 +181,132 @@ def check_controls(name, folder):
     check_timbre(name, samples, rate)
 
 
+def render_live_pair(snap, folder, label):
+    import numpy as np
+    from check_spectral_audio import live_render, load_samples, render
+
+    _, paths = render(snap, folder, label)
+    _, live_paths = live_render(snap, folder, label + '_live')
+    audio = load_samples(paths['master'])
+    live = load_samples(live_paths['master'])
+    interior = slice(4800, -4800)
+    np.testing.assert_allclose(live[interior], audio[interior], atol=2e-6, rtol=0)
+    return audio
+
+
+def check_sync_waveforms(name, folder):
+    import numpy as np
+    from check_all_modules import snapshot
+
+    snap = snapshot(SYNTHESIS / (name + '.c5'), None)
+    snap['output'].update(totalTime=.6, nchnls=2)
+    settings = snap['modules'][0]['settings']
+    settings['userSliders'].update(frequency=[200, 0], syncratio=[2.6, 0])
+    sounds = []
+    for index in range(10):
+        settings['userTogglePopups']['waveform'] = index
+        audio = render_live_pair(snap, folder, f'waveform_{index}')
+        samples = audio[4800:-4800, 0]
+        assert .02 < np.max(np.abs(samples)) < 1, index
+        for previous in sounds:
+            assert np.linalg.norm(samples - previous) > .1, index
+        sounds.append(samples)
+
+
+def check_custom_tables(name, folder):
+    import copy
+    import numpy as np
+    from check_all_modules import snapshot
+    from check_spectral_audio import load_samples, render
+    from Resources.AudioFileIO import AudioWriter
+    from Resources.OfflineRender import apply_sound_to_snapshot
+    from Resources.OfflineRenderDialog import OfflineRenderDialog
+    from Resources.Session import read_session, write_session
+
+    snap = snapshot(SYNTHESIS / (name + '.c5'), None)
+    snap['output'].update(totalTime=4.0, nchnls=2)
+    validate = OfflineRenderDialog._validate_snapshot_inputs
+    assert validate(None, snap) is None  # A fresh module can use the factory bank.
+    missing = copy.deepcopy(snap)
+    missing['modules'][0]['settings']['userInputs']['tableb']['path'] = str(folder / 'missing.wav')
+    assert "'tableb'" in validate(None, missing)
+
+    a_path, b_path = folder / 'packed.wav', folder / 'single.wav'
+    phase = np.arange(256) * (2 * np.pi / 256)
+    frames = np.r_[np.sin(4 * phase), np.sin(phase), np.sin(2 * phase), np.zeros(11)]
+    other_channel = np.r_[np.tile(np.sin(5 * phase), 3), np.zeros(11)]
+    with AudioWriter(a_path, 48000, 2, len(frames)) as writer:
+        writer.write(np.column_stack((frames, other_channel)))
+    phase = np.arange(1024) * (2 * np.pi / 1024)
+    with AudioWriter(b_path, 44100, 1, len(phase)) as writer:
+        writer.write(np.cos(3 * phase)[:, None])
+
+    snap = apply_sound_to_snapshot(snap, str(a_path), 'tablea')
+    snap = apply_sound_to_snapshot(snap, str(b_path), 'tableb')
+    settings = snap['modules'][0]['settings']
+    settings['userInputs']['tablea']['offtablea'] = 256 / 48000
+    settings['userTogglePopups'].update(framesizea=3, framesizeb=0)  # 256 and Single Cycle
+    settings['userSliders'].update(frequency=[200, 0], position=[0, 0], scandepth=[0, 0])
+    automate(snap, 'position', [(0, 0), (.24, 0), (.26, .25), (.49, .25), (.51, .5),
+                                 (.74, .5), (.76, 1), (1, 1)], curved=False)
+    session_path = folder / 'tables.c5chain'
+    write_session(session_path, snap)
+    snap = read_session(session_path, str(SYNTHESIS.parent))
+    assert validate(None, snap) is None
+
+    audio = render_live_pair(snap, folder, 'imported')
+    _, paths = render(snap, folder, 'imported_chunks', mode='chunks')
+    np.testing.assert_allclose(load_samples(paths['master']), audio, atol=2e-6, rtol=0)
+    for start, expected in ((.2, [1, 0, 0]), (1.2, [.5, .5, 0]),
+                            (2.2, [0, 1, 0]), (3.2, [0, 0, 1])):
+        samples = audio[round(start * 48000):round((start + .5) * 48000), 0]
+        spectrum = np.abs(np.fft.rfft(samples))
+        harmonics = spectrum[[100, 200, 300]]
+        assert max(harmonics) > 100
+        np.testing.assert_allclose(harmonics / harmonics.sum(), expected, atol=.005, rtol=0)
+        # The source offset skips the fourth harmonic. The fifth is on channel 2.
+        assert max(spectrum[400], spectrum[500]) < .005 * max(harmonics)
+
+    # A single loaded cycle fills the entire scan, including Position 1.
+    settings = snap['modules'][0]['settings']
+    settings['userInputs']['tablea']['path'] = ''
+    assert validate(None, snap) is None
+    snap['output']['totalTime'] = 1.2
+    audio = render_live_pair(snap, folder, 'single_cycle')
+    spectrum = np.abs(np.fft.rfft(audio[14400:38400, 0]))
+    assert spectrum[300] > 100 and max(spectrum[100], spectrum[200]) < .005 * spectrum[300]
+
+
+def check_modal_morph(name, folder):
+    import numpy as np
+    from check_all_modules import snapshot
+
+    snap = snapshot(SYNTHESIS / (name + '.c5'), None)
+    snap['output'].update(totalTime=3.0, nchnls=2)
+    settings = snap['modules'][0]['settings']
+    sliders = settings['userSliders']
+    sliders.update(frequency=[200, 0], material=[0, 0], texture=[0, 0],
+                   strikerate=[3, 0], decay=[.6, 0])
+    automate(snap, 'material', [(0, 0), (.30, 0), (.34, .5), (.63, .5), (.67, 1), (1, 1)], curved=False)
+    audio = render_live_pair(snap, folder, 'materials')
+    for start, expected in ((.35, 798), (1.35, 600), (2.35, 402)):
+        samples = audio[round(start * 48000):round((start + .5) * 48000), 0]
+        spectrum = np.abs(np.fft.rfft(samples * np.hanning(len(samples))))
+        magnitudes = {hz: max(spectrum[hz // 2 - 1:hz // 2 + 2]) for hz in (402, 600, 798)}
+        assert magnitudes[expected] > 3 * max(value for hz, value in magnitudes.items() if hz != expected)
+
+    settings['userGraph'].clear()
+    sliders.update(material=[.3, 0], strikerate=[2, 0], decay=[.06, 0])
+    automate(snap, 'texture', [(0, 0), (.30, 0), (.33, 1), (.63, 1), (.66, 2), (1, 2)], curved=False)
+    audio = render_live_pair(snap, folder, 'textures')
+    for start in (.5, 1.5, 2.5):
+        attack = audio[round(start * 48000):round((start + .05) * 48000)]
+        assert np.max(np.abs(attack)) > .002
+    gaps = [np.linalg.norm(audio[round(start * 48000):round((start + .12) * 48000)])
+            for start in (.75, 1.75, 2.75)]
+    assert gaps[2] > 10 * max(gaps[:2])
+
+
 def probe(mode, name):
     sys.path.insert(0, str(ROOT))
     with tempfile.TemporaryDirectory(prefix='cecilia-synthesis-test-') as directory:
@@ -189,7 +315,8 @@ def probe(mode, name):
         with patch('os.path.expanduser', side_effect=lambda path: directory if path == '~' else expanduser(path)):
             from Resources import CeciliaLib
         assert name + '.c5' in CeciliaLib.buildFileTree()[2]['Synthesis']
-        {'replay': check_replay, 'controls': check_controls}[mode](name, folder)
+        {'replay': check_replay, 'controls': check_controls, 'waveforms': check_sync_waveforms,
+         'tables': check_custom_tables, 'modal': check_modal_morph}[mode](name, folder)
 
 
 @unittest.skipUnless(AVAILABLE, 'Requires CECILIA_DSP_TESTS=1, numpy, pyo and wx')
@@ -208,6 +335,15 @@ class SynthesisAudioTests(unittest.TestCase):
         for name in CONTROL_CASES:
             with self.subTest(module=name):
                 self.run_probe('controls', name)
+
+    def test_hard_sync_waveforms(self):
+        self.run_probe('waveforms', 'HardSync')
+
+    def test_wavetable_import_scan_and_session_round_trip(self):
+        self.run_probe('tables', 'WavetableMorph')
+
+    def test_modal_material_and_texture_morphs(self):
+        self.run_probe('modal', 'ModalMorph')
 
 
 if __name__ == '__main__':

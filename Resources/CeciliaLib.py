@@ -341,7 +341,10 @@ def startCeciliaSound(timer=True, rec=False):
             for key, info in getVar('userInputs').items():
                 if instance.id not in session.source_ids and key == instance.primary_input:
                     continue
-                if info.get('mode', 0) == 0 and not os.path.isfile(info.get('path', '')):
+                path = info.get('path') or ''
+                if info.get('optional') and not path:
+                    continue
+                if info.get('mode', 0) == 0 and not os.path.isfile(path):
                     widget = getControlPanel().getCfileinFromName(key)
                     showErrorDialog('No input sound file', 'Stage %d (%s), "%s" needs a sound file.' %
                                     (index+1, instance.state['currentModuleName'], widget.label))
@@ -843,6 +846,8 @@ def updateInputsFromDict():
         saved = copy.deepcopy(info)
         if os.path.isfile(saved.get('path', '')):
             widget.updateMenuFromPath(saved['path'])
+        elif getattr(widget, 'optional', False) and not saved.get('path'):
+            widget.reset()
         widget.onChangeMode(saved.get('mode', 0))
         frame = widget.getSamplerFrame()
         if saved.get('path') or saved.get('mode', 0) != 0:

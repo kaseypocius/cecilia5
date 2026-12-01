@@ -173,7 +173,7 @@ def refresh(frame):
                 widget.modebutton.Hide()
                 widget.onChangeMode(0)
             elif not downstream:
-                widget.modebutton.Show()
+                widget.modebutton.Show(not getattr(widget, 'optional', False))
     frame.controlPanel.pluginsPanel.Enable(bool(session.modules))
     frame.controlPanel.transportButtons.Enable(bool(session.modules))
     if hasattr(frame.controlPanel, "offlineRenderBtn"):
@@ -313,9 +313,9 @@ def playback_state(frame, running):
     for module in CeciliaLib.session.modules:
         module.editor.presets.presetChoice.setEnable(not running)
         for widget in module.inputs.cfileinList:
-            # File samplers support changing sounds during playback. Only the
-            # primary inputs supplied by an upstream stage are unavailable.
-            widget.Enable(not (module.id not in CeciliaLib.session.source_ids and widget.name == module.primary_input))
+            # Optional file assets such as wavetables are loaded at initialization.
+            downstream = module.id not in CeciliaLib.session.source_ids and widget.name == module.primary_input
+            widget.Enable(not downstream and not (running and getattr(widget, 'optional', False)))
     for item in frame.chainMenuItems:
         item.Enable(not running)
 

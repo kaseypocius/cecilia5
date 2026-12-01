@@ -1,12 +1,4 @@
-MATERIALS = {
-    # Each mode specifies a frequency ratio, relative gain and decay multiplier.
-    "Wood": [(1, 1, 0.75), (3.99, 0.55, 0.42), (9.16, 0.32, 0.24),
-             (13.33, 0.16, 0.14), (18.1, 0.10, 0.10)],
-    "Metal": [(1, 1, 1), (2.76, 0.66, 0.88), (5.40, 0.39, 0.66),
-              (8.93, 0.26, 0.55), (13.34, 0.14, 0.35)],
-    "Bell": [(1, 0.50, 1), (2.01, 1, 0.90), (2.38, 0.45, 0.68),
-             (2.99, 0.60, 0.57), (4.04, 0.40, 0.36)],
-}
+from Resources.constants import MODAL_PERCUSSION_MATERIALS as MATERIALS
 
 
 class Module(BaseModule):

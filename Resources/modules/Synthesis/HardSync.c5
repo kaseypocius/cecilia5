@@ -1,3 +1,36 @@
+import numpy as np
+
+
+# Keep the first three indices stable for saved sessions and presets.
+WAVEFORMS = ["Sine", "Triangle", "Saw", "Reverse Saw", "Square", "Pulse 25%",
+             "Pulse 12.5%", "Half-Wave Sine", "Folded Sine", "Staircase"]
+
+
+def make_waveform(name):
+    size = 2048
+    standard = {"Sine": HarmTable, "Triangle": TriangleTable, "Saw": SawTable,
+                "Reverse Saw": SawTable, "Square": SquareTable}
+    if name in standard:
+        table = standard[name](size=size)
+        if name == "Reverse Saw":
+            table.reverse()
+        return table
+
+    phase = np.arange(size) / size
+    sine = np.sin(2 * np.pi * phase)
+    shapes = {
+        "Pulse 25%": lambda: phase < 0.25,
+        "Pulse 12.5%": lambda: phase < 0.125,
+        "Half-Wave Sine": lambda: np.maximum(sine, 0),
+        "Folded Sine": lambda: np.copysign(1 - np.abs(2 * np.abs(sine) - 1), sine),
+        "Staircase": lambda: np.rint(3 * sine) / 3,
+    }
+    partials = np.fft.rfft(shapes[name]())
+    partials[0] = 0
+    partials[17:] = 0
+    return DataTable(size=size, init=np.fft.irfft(partials, n=size).tolist()).normalize()
+
+
 class Module(BaseModule):
     """
     "Hard-sync oscillator synthesis"
@@ -24,7 +57,8 @@ class Module(BaseModule):
     Popups & Toggles
 
         # Waveform :
-            Selects a Sine, Triangle or Saw wave at initialization.
+            Sets the second oscillator's waveform at initialization. Choose
+            from sine, triangle, saws, square, narrow pulses and shaped sines.
     """
 
     def __init__(self):
@@ -32,8 +66,7 @@ class Module(BaseModule):
         frequency = Clip(Sig([self.frequency * ratio for ratio in self.polyphony_spread]),
                          min=1, max=0.20 * self.sr)
         slave_frequency = Clip(frequency * self.syncratio, min=1, max=0.43 * self.sr)
-        tables = {"Sine": HarmTable, "Triangle": TriangleTable, "Saw": SawTable}
-        waveform = tables[self.waveform_value](size=2048)
+        waveform = make_waveform(self.waveform_value)
 
         self.server.beginResamplingBlock(4)
         try:
@@ -54,7 +87,6 @@ Interface = [
             rel="log", unit="Hz", col="blue"),
     cslider(name="syncratio", label="Sync Ratio", min=1, max=16, init=2.6,
             rel="log", col="green"),
-    cpopup(name="waveform", label="Waveform", value=["Sine", "Triangle", "Saw"],
-           init="Saw", rate="i"),
+    cpopup(name="waveform", label="Waveform", value=WAVEFORMS, init="Saw", rate="i"),
     cpoly(),
 ]

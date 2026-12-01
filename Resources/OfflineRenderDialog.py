@@ -1350,16 +1350,17 @@ class OfflineRenderDialog(wx.Frame):
             if not uinputs:
                 continue
             for in_idx, (name, info) in enumerate(uinputs.items()):
+                path = info.get("path") or ""
+                if info.get("optional") and not path:
+                    continue
                 is_primary = in_idx == 0
                 is_source = mod["id"] in source_ids
                 if allow_missing_primary and is_source and is_primary:
                     continue
                 required = (not is_primary) or (is_source and int(info.get("mode", 0) or 0) == 0)
-                if required:
-                    path = info.get("path", "")
-                    if not path or not os.path.isfile(path):
-                        mod_lbl = os.path.splitext(os.path.basename(mod["module_path"]))[0]
-                        return f"Module '{mod_lbl}' requires a valid audio file for input '{name}'."
+                if required and not os.path.isfile(path):
+                    mod_lbl = os.path.splitext(os.path.basename(mod["module_path"]))[0]
+                    return f"Module '{mod_lbl}' requires a valid audio file for input '{name}'."
         return None
 
     def _collect_settings(self) -> RenderSettings:

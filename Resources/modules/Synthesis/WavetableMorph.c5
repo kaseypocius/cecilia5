@@ -1,19 +1,81 @@
+import numpy as np
+
+from Resources.AudioFileIO import AudioReader
+
+
+FRAME_SIZES = ["Single Cycle", "64", "128", "256", "512", "1024", "2048", "4096", "8192"]
+MAX_FRAMES = 512
+TABLE_SIZE = 1024
+HARMONIC_BANDS = (1, 8, 32, 128, 384)
+
+
+def read_cycle(source, start, length):
+    if length <= 8192:
+        source.seek(start)
+        return source.read(length)[:, 0]
+
+    # A long single cycle is averaged into phase bins using bounded reads.
+    bins = 8192
+    sums = np.zeros(bins)
+    counts = np.zeros(bins, dtype=np.int64)
+    position = 0
+    for block in source.blocks(start, length):
+        indices = (position + np.arange(len(block), dtype=np.int64)) * bins // length
+        counts += np.bincount(indices, minlength=bins)
+        sums += np.bincount(indices, weights=block[:, 0], minlength=bins)
+        position += len(block)
+    return sums / counts
+
+
+def read_bank(path, offset, frame_size):
+    with AudioReader(path) as source:
+        start = max(0, round(offset * source.info.sample_rate))
+        available = source.info.frames - start
+        if available < 2:
+            raise ValueError(f"A wavetable needs at least two samples after the offset: {path}")
+        length = available if frame_size == "Single Cycle" else min(available, int(frame_size))
+        count = available // length
+        # Keep both endpoints when reducing very large banks to the scan grid.
+        rows = np.linspace(0, count - 1, min(count, MAX_FRAMES), dtype=np.int64)
+        harmonics = np.zeros((len(rows), HARMONIC_BANDS[-1] + 1), dtype=np.complex128)
+        for row, frame in enumerate(rows):
+            cycle = read_cycle(source, start + int(frame) * length, length)
+            if not np.isfinite(cycle).all():
+                raise ValueError(f"Wavetable samples must be finite: {path}")
+            spectrum = np.fft.rfft(cycle) / len(cycle)
+            spectrum[0] = 0
+            if len(cycle) % 2 == 0:
+                # The source's Nyquist bin has no negative-frequency partner.
+                spectrum[-1] *= 0.5
+            bins = min(len(spectrum), harmonics.shape[1])
+            harmonics[row, :bins] = spectrum[:bins]
+        return harmonics
+
+
 class Module(BaseModule):
     """
     "Morphing wavetable oscillator"
 
     Description
 
-    Interpolates between built-in single-cycle waveforms at a fixed pitch.
-    The sine, triangle, square and saw frames share the same phase reference.
-    Higher pitches crossfade to versions of the tables with fewer harmonics.
+    Interpolates between single-cycle waveforms at a fixed pitch. Load one
+    or two audio files in the Wavetable A and B input slots, or use the
+    built-in sine, triangle, square and saw bank. In Auto, imported frames
+    scan in file order from A to B. If both slots are empty, Auto uses the
+    built-in bank.
+
+    A file can contain one cycle or consecutive frames of a chosen length.
+    Short files count as one frame and trailing incomplete frames are ignored.
+    The first channel of each file supplies the waveform. Banks over 512
+    frames per file are sampled across their full length. DC is removed and
+    high pitches use versions of the tables with fewer harmonics.
 
     Sliders
 
         # Frequency :
             Fundamental pitch in Hz.
         # Position :
-            Waveform scan position. The four frames lie at 0, 1/3, 2/3 and 1.
+            Scans from the first frame at 0 to the last frame at 1.
         # Scan Rate :
             Speed of the sine modulation applied to Position.
         # Scan Depth :
@@ -24,6 +86,15 @@ class Module(BaseModule):
 
         # Overall Amplitude :
             Amplitude curve over the performance duration.
+
+    Popups & Toggles
+
+        # Bank :
+            Auto uses any loaded tables in A-to-B order. Built-in uses the
+            factory waveforms. A Only and B Only select a single file bank.
+        # A Frame Size / B Frame Size :
+            Number of samples per cycle. Choose Single Cycle to use a whole
+            file as one waveform. File and bank changes take effect on Play.
     """
 
     def __init__(self):
@@ -31,7 +102,31 @@ class Module(BaseModule):
         frequencies = Clip(Sig([self.frequency * ratio for ratio in self.polyphony_spread]),
                            min=1, max=0.46 * self.sr)
         scan = Sine(self.scanrate, mul=self.scandepth)
+        position = Clip(self.position + scan, min=0, max=1)
 
+        banks = []
+        slots = {"Auto": ("tablea", "tableb"), "Built-in": (),
+                 "A Only": ("tablea",), "B Only": ("tableb",)}
+        sizes = {"tablea": self.framesizea_value, "tableb": self.framesizeb_value}
+        for name in slots[self.bank_value]:
+            path, offset = self.getFileinSource(name)
+            if path:
+                banks.append(read_bank(path, offset, sizes[name]))
+        if banks:
+            signal = self.custom_bank(np.concatenate(banks), frequencies, position)
+        else:
+            signal = self.builtin_bank(frequencies, position)
+
+        mono = Mix(signal, voices=1, mul=0.20 * self.polyphony_scaling * self.env)
+        self.out = Sig([mono] * self.nchnls)
+
+    def blend_band(self, signal, band, frequencies, count):
+        # Finish the fade before this band's highest partial can alias.
+        limit = 0.46 * self.sr / count
+        blend = Clip((limit - frequencies) / (0.25 * limit), min=0, max=1)
+        return Interp(signal, band, blend)
+
+    def builtin_bank(self, frequencies, position):
         partials = range(1, 25)
         frames = [
             [1.0],
@@ -39,7 +134,7 @@ class Module(BaseModule):
             [0.85 / n if n % 2 else 0.0 for n in partials],
             [0.8 * (-1) ** (n + 1) / n for n in partials],
         ]
-        position = Clip(self.position + scan, min=0, max=1) * (len(frames) - 1)
+        position = position * (len(frames) - 1)
 
         signal = Sine(frequencies)
         for count in (6, 24):
@@ -47,16 +142,34 @@ class Module(BaseModule):
             oscillators = [Osc(table, freq=frequencies, interp=4) for table in tables]
             band = Selector(oscillators, voice=position)
             band.setMode(1)
-            # Finish the fade before this bank's highest partial can alias.
-            limit = 0.46 * self.sr / count
-            blend = Clip((limit - frequencies) / (0.25 * limit), min=0, max=1)
-            signal = Interp(signal, band, blend)
+            signal = self.blend_band(signal, band, frequencies, count)
+        return signal
 
-        mono = Mix(signal, voices=1, mul=0.20 * self.polyphony_scaling * self.env)
-        self.out = Sig([mono] * self.nchnls)
+    def custom_bank(self, harmonics, frequencies, position):
+        if len(harmonics) == 1:
+            harmonics = np.repeat(harmonics, 2, axis=0)
+        rows = len(harmonics)
+        # Matrix coordinates wrap at 1. Keep Position 1 on the final row.
+        position = position * ((rows - 1) / rows)
+        width = TABLE_SIZE + 1
+        phase = Phasor(frequencies, mul=TABLE_SIZE / width)
+        full_bank = np.fft.irfft(harmonics, n=TABLE_SIZE, axis=1)
+        peak = max(float(np.max(np.abs(full_bank))), np.finfo(float).tiny)
+        signal = None
+        for count in HARMONIC_BANDS:
+            waves = (full_bank if count == HARMONIC_BANDS[-1]
+                     else np.fft.irfft(harmonics[:, :count + 1], n=TABLE_SIZE, axis=1))
+            # Interpolate back to the same cycle at the phase boundary.
+            periodic = np.concatenate((waves, waves[:, :1]), axis=1)
+            matrix = NewMatrix(width, rows, (periodic / peak).tolist())
+            band = MatrixPointer(matrix, phase, position)
+            signal = band if signal is None else self.blend_band(signal, band, frequencies, count)
+        return signal
 
 
 Interface = [
+    cfilein(name="tablea", label="Wavetable A", optional=True),
+    cfilein(name="tableb", label="Wavetable B", optional=True),
     cgraph(name="env", label="Overall Amplitude", func=[(0, 1), (1, 1)], col="blue"),
     cslider(name="frequency", label="Frequency", min=20, max=6000, init=110,
             rel="log", unit="Hz", col="blue"),
@@ -65,5 +178,11 @@ Interface = [
             rel="log", unit="Hz", half=True, col="orange"),
     cslider(name="scandepth", label="Scan Depth", min=0, max=0.5, init=0.23,
             half=True, col="orange"),
+    cpopup(name="bank", label="Bank", value=["Auto", "Built-in", "A Only", "B Only"],
+           init="Auto", rate="i"),
+    cpopup(name="framesizea", label="A Frame Size", value=FRAME_SIZES, init="2048", rate="i",
+           help="Samples per cycle in Wavetable A. Choose Single Cycle to read the whole file as one cycle."),
+    cpopup(name="framesizeb", label="B Frame Size", value=FRAME_SIZES, init="2048", rate="i",
+           help="Samples per cycle in Wavetable B. Choose Single Cycle to read the whole file as one cycle."),
     cpoly(),
 ]

@@ -40,10 +40,11 @@ python3 -m unittest discover -s tests -v
 CECILIA_DSP_TESTS=1 cecillia/bin/python -m unittest discover -s tests -p test_synthesis_audio.py -v
 ```
 
-The six synthesis sources are tested with single and chunked offline workers,
-four-channel polyphony, and the live graph. Timed manual-backend playback tests
-change a slider while audio is running and verify the resulting timbre against
-the corresponding offline automation.
+The synthesis tests exercise single and chunked offline workers, four-channel
+polyphony, and the live graph. Timed manual-backend playback tests check slider
+edits against offline automation. Other cases cover Hard Sync waveforms,
+imported wavetable frames and session reloads, and modal material and texture
+morphing.
 
 ## Offline Render Multithread Engine & Persistence Tests
 Run the headless offline render engine test suite (exercises worker multiprocessing pools, single-pass rendering, time-chunked overlap crossfading, parallel branch decomposition, multi-stem tapping, batch rendering, and clean cancellation):

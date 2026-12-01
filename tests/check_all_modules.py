@@ -39,6 +39,8 @@ def inputs_for(path):
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in ('csampler', 'cfilein'):
             name = next(ast.literal_eval(k.value) for k in node.keywords if k.arg == 'name')
             inputs[name] = {'type': node.func.id, 'mode': 0, 'loopMode': 0}
+            if any(k.arg == 'optional' and ast.literal_eval(k.value) for k in node.keywords):
+                inputs[name]['optional'] = True
     return inputs
 
 
@@ -51,8 +53,9 @@ def snapshot(path, sound):
                                   'userTogglePopups': {}, 'userGraph': {}}}],
         'output': {'totalTime': FRAMES / SR, 'nchnls': CHANNELS, 'gainSlider': -6,
                    'startOffset': 0, 'plugins': {}, 'userGraph': {}}}
-    for name in snap['modules'][0]['settings']['userInputs']:
-        snap = apply_sound_to_snapshot(snap, str(sound), input_name=name)
+    if sound is not None:
+        for name in snap['modules'][0]['settings']['userInputs']:
+            snap = apply_sound_to_snapshot(snap, str(sound), input_name=name)
     return snap
 
 

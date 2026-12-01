@@ -228,13 +228,13 @@ The next functions describe every available widgets for building a Cecilia5 inte
 """
 
 
-def cfilein(name="filein", label="Audio", help=""):
+def cfilein(name="filein", label="Audio", help="", optional=False):
     """
     "Creates a popup menu to load a soundfile in a table"
 
     Initline
 
-    cfilein(name='filein', label='Audio', help='')
+    cfilein(name='filein', label='Audio', help='', optional=False)
 
     Description
 
@@ -268,12 +268,17 @@ def cfilein(name="filein", label="Audio", help=""):
             Label shown in the interface.
         # help : str
             Help string shown in the widget's popup tooltip.
+        # optional : bool
+            An optional slot stays in file mode and can be left empty. Use
+            getFileinSource to check for a file before reading it.
 
     """
     dic = {"type": "cfilein"}
     dic["name"] = name
     dic["label"] = label
     dic["help"] = help
+    if optional:
+        dic["optional"] = True
     return dic
 
 

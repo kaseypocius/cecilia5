@@ -1,0 +1,100 @@
+from Resources.constants import MODAL_PERCUSSION_MATERIALS
+
+
+MATERIALS = {
+    **MODAL_PERCUSSION_MATERIALS,
+    "Ceramic": [(1, 1, 0.65), (2.43, 0.79, 0.56), (4.34, 0.46, 0.43),
+                (6.12, 0.27, 0.30), (8.71, 0.14, 0.20)],
+    "Glass": [(1, 0.8, 1.2), (2.32, 0.98, 1.12), (4.53, 0.40, 0.90),
+              (6.74, 0.28, 0.76), (9.2, 0.23, 0.51)],
+    "Membrane": [(1, 1, 0.48), (1.59, 0.68, 0.30), (2.14, 0.48, 0.24),
+                 (2.30, 0.34, 0.17), (2.65, 0.24, 0.13)],
+}
+
+
+class Module(BaseModule):
+    """
+    "Modal synthesis with continuous material and texture morphing"
+
+    Description
+
+    Interpolates the frequencies, levels and decay times of five resonators
+    per voice. The same resonators keep ringing as the material changes.
+    An independent texture control moves from mallet hits through brushed
+    attacks to sustained rubbing noise. No sound file is needed.
+
+    Sliders
+
+        # Frequency :
+            Frequency of the lowest mode in Hz.
+        # Material Morph :
+            Moves from Material A at 0 to Material B at 1.
+        # Texture Morph :
+            Mallet at 0, Brush at 1 and Rub at 2. Intermediate values blend
+            the excitations before they enter the resonators.
+        # Strike Rate :
+            Number of mallet or brush attacks per second. Also sets the rate
+            of motion in the sustained rubbing texture.
+        # Decay :
+            Scales the ring time of the modes in seconds.
+
+    Graph Only
+
+        # Overall Amplitude :
+            Amplitude curve over the performance duration.
+
+    Popups & Toggles
+
+        # Material A :
+            Material at the start of the morph.
+        # Material B :
+            Material at the end of the morph.
+    """
+
+    def __init__(self):
+        super().__init__()
+        pitch = Sig([self.frequency * ratio for ratio in self.polyphony_spread])
+        strikes = Metro(time=1 / self.strikerate).play()
+        window = HannTable(size=256)
+        mallet = TrigEnv(strikes, window, dur=0.0008, mul=2 / (0.0008 * self.sr))
+        noise = Noise()
+        brush_env = TrigEnv(strikes, window, dur=0.045, mul=0.08)
+        brush = ButHP(noise, freq=700, mul=brush_env)
+        motion = Sine(self.strikerate * 0.31, mul=0.013, add=0.035)
+        rub = ButLP(noise, freq=2200, mul=motion)
+        excitation = Selector([mallet, brush, rub], voice=self.texture)
+        excitation.setMode(1)
+
+        limit = 0.48 * self.sr
+        modes = []
+        for profile_a, profile_b in zip(MATERIALS[self.materiala_value], MATERIALS[self.materialb_value]):
+            ratio_a, level_a, decay_a = profile_a
+            ratio_b, level_b, decay_b = profile_b
+            frequency = pitch * (ratio_a + self.material * (ratio_b - ratio_a))
+            decay = self.decay * (decay_a + self.material * (decay_b - decay_a))
+            level = level_a + self.material * (level_b - level_a)
+            level = Clip((limit - frequency) / (0.04 * self.sr), min=0, max=1, mul=level)
+            modes.append(ComplexRes(excitation, freq=Clip(frequency, min=1, max=limit),
+                                    decay=decay, mul=level))
+
+        ring = DCBlock(Mix(modes, voices=1, mul=5 * self.polyphony_scaling))
+        mono = Tanh(ring, mul=0.7 * self.env)
+        self.out = Sig([mono] * self.nchnls)
+
+
+Interface = [
+    cgraph(name="env", label="Overall Amplitude", func=[(0, 1), (1, 1)], col="blue"),
+    cslider(name="frequency", label="Frequency", min=30, max=1600, init=220,
+            rel="log", unit="Hz", col="blue"),
+    cslider(name="material", label="Material Morph", min=0, max=1, init=0.3, col="green",
+            help="Move from Material A at 0 to Material B at 1."),
+    cslider(name="texture", label="Texture Morph", min=0, max=2, init=0.45, col="orange",
+            help="0 is a mallet, 1 is a brush, and 2 is sustained rubbing."),
+    cslider(name="strikerate", label="Strike Rate", min=0.25, max=16, init=2.5,
+            rel="log", unit="Hz", half=True, col="blue"),
+    cslider(name="decay", label="Decay", min=0.05, max=3, init=0.8,
+            rel="log", unit="s", half=True, col="blue"),
+    cpopup(name="materiala", label="Material A", value=list(MATERIALS), init="Wood", rate="i"),
+    cpopup(name="materialb", label="Material B", value=list(MATERIALS), init="Bell", rate="i"),
+    cpoly(),
+]
