@@ -17,6 +17,7 @@ along with Cecilia 5.  If not, see <http://www.gnu.org/licenses/>.
 import os, sys
 import shutil
 from .images import *
+from .Polyphony import HASEGAWA_MODE
 
 BUILD_RST = False
 
@@ -223,6 +224,9 @@ POLY_CHORDS = {'00 - None': [0], '06 - Major': [0, 4, 7, 12], '07 - Minor': [0, 
                 '01 - Phasing': [0, 0.1291, 0.1171, 0.11832, 0.125001, 0.12799, 0.11976, 0.138711, 0.12866, 0.13681],
                 '02 - Chorus': [0, 0.291, 0.371, 0.2832, 0.35001, 0.2799, 0.2976, 0.38711, 0.3866, 0.3681],
                 '03 - Detuned': [0, 0.8291, 0.9371, 1.2832, 1.35001, 0.82799, 0.92976, 1.38711, 1.3866, 0.93681]}
+
+# Presets and sessions store popup indices. Append new choices after the legacy ones.
+POLY_CHORD_CHOICES = [*sorted(POLY_CHORDS), HASEGAWA_MODE]
 
 # Each percussion mode specifies a frequency ratio, relative gain and decay multiplier.
 MODAL_PERCUSSION_MATERIALS = {
@@ -764,7 +768,8 @@ Number of independent notes generated.
 """
 
 TT_POLY_CHORD = """POLYPHONY CHORDS
-Pitch mapping between individual notes.
+Pitch mapping between individual notes. Hasegawa uses harmonic ranks
+over a shared virtual fundamental.
 """
 
 TT_POST_ITEMS = """POST_PROCESSING

@@ -1097,7 +1097,8 @@ class _HeadlessRenderWorker:
     def _populate_module_state(self, instance, mod_entry: Dict[str, Any],
                                total_time: float, is_first: bool,
                                output_cfg: Dict[str, Any]):
-        from .constants import POLY_CHORDS
+        from .constants import POLY_CHORD_CHOICES
+        from .Polyphony import HASEGAWA_POPUPS
 
         settings = mod_entry.get("settings", {})
         user_inputs_cfg = copy.deepcopy(settings.get("userInputs", {}))
@@ -1227,9 +1228,11 @@ class _HeadlessRenderWorker:
                 init_v_idx = voices.index(init_v) if init_v in voices else 0
                 num_name = name + "num"
                 user_togs.append(_MockTogglePopup("popup", num_name, int(user_togs_cfg.get(num_name, init_v_idx)), voices))
-                chord_keys = sorted(POLY_CHORDS.keys())
-                init_c_idx = chord_keys.index("00 - None") if "00 - None" in chord_keys else 0
-                user_togs.append(_MockTogglePopup("popup", name, int(user_togs_cfg.get(name, init_c_idx)), chord_keys))
+                user_togs.append(_MockTogglePopup("popup", name, int(user_togs_cfg.get(name, 0)), POLY_CHORD_CHOICES))
+                for key, _, choices, default in HASEGAWA_POPUPS:
+                    popup_name = f'{name}_hasegawa_{key}'
+                    index = int(user_togs_cfg.get(popup_name, choices.index(default)))
+                    user_togs.append(_MockTogglePopup('popup', popup_name, index, choices))
 
         # 5. Shared post-processing plugin lines on first module's grapher
         mock_plugins = [None] * self.audio_mod.NUM_OF_PLUGINS

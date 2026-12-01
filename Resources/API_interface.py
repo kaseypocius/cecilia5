@@ -356,7 +356,7 @@ def csampler(name="sampler", label="Audio", help=""):
 
 def cpoly(name="poly", label="Polyphony", min=1, max=10, init=1, help=""):
     """
-    "Creates two popup menus used as polyphony manager"
+    "Controls the number and tuning of polyphonic voices"
 
     Initline
 
@@ -369,6 +369,10 @@ def cpoly(name="poly", label="Polyphony", min=1, max=10, init=1, help=""):
     many instances (voices) of a process will be simultaneously playing. It
     also provides another popup to choose the type of polyphony (phasing,
     chorus, out-of-tune or one of the provided chords).
+
+    The Hasegawa choice adds a harmonic rank range, a fixed or random
+    anchor and a variation selector. It tunes voices to ratios of ranks
+    from the same virtual fundamental when playback or rendering starts.
 
     cpoly has two values that are passed to the processing module: the number
     of voices and the voice spread. The number of voices can be collected

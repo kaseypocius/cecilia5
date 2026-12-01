@@ -18,6 +18,7 @@ from __future__ import division
 import wx, random
 from .Widgets import Label, CustomMenu, Toggle, Button, ListEntry
 from .constants import *
+from .Polyphony import HASEGAWA_POPUPS
 import Resources.CeciliaLib as CeciliaLib
 
 class CECPopup:
@@ -140,9 +141,29 @@ class CECPoly:
         popupLabel = label.capitalize() + ' Voices'
         self.popup = CECPopup(parent, popupLabel, values, init, "i", self.name + 'num', colour, tooltip=False, output=False)
         chordLabel = label.capitalize() + ' Chords'
-        self.chord = CECPopup(parent, chordLabel, sorted(POLY_CHORDS.keys()), '00 - None', "i", self.name, colour, tooltip=False, output=False)
+        self.chord = CECPopup(parent, chordLabel, POLY_CHORD_CHOICES, '00 - None', "i", self.name, colour, tooltip=False, output=False)
+        self.hasegawa_popups = [
+            CECPopup(parent, label, choices, default, 'i', f'{name}_hasegawa_{key}', colour,
+                     tooltip=False, output=False)
+            for key, label, choices, default in HASEGAWA_POPUPS
+        ]
+        self.chord.popup.outFunction = self.onChordChange
+        self.onChordChange(0, self.chord.getLabel())
         CeciliaLib.setToolTip(self.popup.label, TT_POLY_LABEL)
         CeciliaLib.setToolTip(self.chord.label, TT_POLY_CHORD)
+
+    def onChordChange(self, index, label):
+        show = label == HASEGAWA_MODE
+        for control in self.hasegawa_popups:
+            control.label.Show(show)
+            control.popup.Show(show)
+        panel = self.chord.popup.GetParent()
+        sizer = panel.GetSizer()
+        if sizer is not None:
+            panel.SetMinSize(sizer.GetMinSize())
+            panel.GetTopLevelParent().Layout()
+            panel.GetParent().Layout()
+            panel.Layout()
 
     def getValue(self):
         return self.popup.getValue()
@@ -310,16 +331,16 @@ def buildTogglePopupBox(parent, list):
         minvoices = widget.get('min', 1)
         maxvoices = widget.get('max', 10)
         values = [str(voice) for voice in range(minvoices, maxvoices + 1)]
-        init = widget.get('init', values[0])
+        init = str(widget.get('init', values[0]))
         label = widget.get('label', '')
         colour = [CPOLY_COLOUR, CPOLY_COLOUR]
         cpoly = CECPoly(parent, label, name, values, init, colour, tooltip)
         box = wx.FlexGridSizer(0, 2, 2, 10)
-        box.AddMany([(cpoly.popup.label, 0, wx.TOP | wx.ALIGN_RIGHT, 2), (cpoly.popup.popup, 0, wx.ALIGN_LEFT | wx.TOP, 2),
-                    (cpoly.chord.label, 0, wx.TOP | wx.ALIGN_RIGHT, 2), (cpoly.chord.popup, 0, wx.ALIGN_LEFT | wx.TOP, 2)])
+        for control in (cpoly.popup, cpoly.chord, *cpoly.hasegawa_popups):
+            box.Add(control.label, 0, wx.TOP | wx.ALIGN_RIGHT, 2)
+            box.Add(control.popup, 0, wx.TOP | wx.ALIGN_LEFT, 2)
+            objects.append(control)
         mainBox.Add(box, 0, wx.TOP | wx.BOTTOM, 1)
-        objects.append(cpoly.popup)
-        objects.append(cpoly.chord)
 
     outBox.Add(mainBox, 0, wx.ALL, 5)
     return outBox, objects

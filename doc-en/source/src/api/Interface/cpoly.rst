@@ -1,5 +1,5 @@
-cpoly : creates two popup menus used as polyphony manager
-=========================================================
+cpoly — Controls the number and tuning of polyphonic voices
+===========================================================
 
 Initline
 ---------
@@ -16,6 +16,24 @@ module. cpoly comes with a popup menu that allows the user to choose how
 many instances (voices) of a process will be simultaneously playing. It 
 also provides another popup to choose the type of polyphony (phasing, 
 chorus, out-of-tune or one of the provided chords).
+
+Choose **18 - Hasegawa** under **Polyphony Chords** to tune the voices
+as partials of a shared virtual fundamental. The base voice keeps its pitch
+and represents the **Series Anchor**. Each additional voice is transposed
+by its harmonic rank divided by the anchor rank. For example, an anchor of
+13 and a rank of 17 give the ratio 17/13.
+
+**Low Harmonic** and **High Harmonic** set the inclusive range for rank
+draws from 1 to 34. With a **Random** anchor the base rank comes from the
+same range. A fixed anchor can sit outside it. The draw uses distinct
+non-anchor ranks before repeating them when the range is narrow. **Variation**
+selects a repeatable draw. The settings apply when playback or rendering
+starts, and the resulting voicing is held for that performance.
+
+The mode adapts the rank selection in the `Hasegawa harmonizer
+<https://github.com/edumeneses/Hasegawa>`_ and Robert Hasegawa's work on
+`tone representation
+<https://hasegawa.research.mcgill.ca/pdf/Hasegawa-Tone_Representation_2006.pdf>`_.
 
 cpoly has two values that are passed to the processing module: the number 
 of voices and the voice spread. The number of voices can be collected 
@@ -57,5 +75,3 @@ Parameters
         Initial value for the number of layers slider.
     **help**: str
         Help string shown in the cpoly tooltip.
-
-    

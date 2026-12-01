@@ -20,6 +20,7 @@ import os, math, copy, time, traceback
 import Resources.CeciliaLib as CeciliaLib
 from .constants import *
 from .API_interface import *
+from .Polyphony import HASEGAWA_POPUPS, hasegawa_spread
 from .Session import ModuleInstance, bind_instance, instance_context
 
 if CeciliaLib.getVar("samplePrecision") == '64 bit':
@@ -830,15 +831,7 @@ class BaseModule:
                 self._polyphony = widget
 
         userTogglePopups = CeciliaLib.getVar("userTogglePopups")
-        polyname = "noPolyphonyWidget"
-        if self._polyphony is not None:
-            polyname = self._polyphony["name"]
         for togPop in userTogglePopups:
-            if togPop.name.startswith(polyname):
-                if togPop.name.endswith("num"):
-                    self.number_of_voices = togPop.getValue() + 1
-                else:
-                    self._definePolyTranspo(togPop.getLabel())
             if togPop.type == "popup":
                 name = togPop.name
                 setattr(self, name + "_index", togPop.getValue())
@@ -849,6 +842,12 @@ class BaseModule:
             elif togPop.type == "gen":
                 name = togPop.name
                 setattr(self, name + "_value", togPop.getValue())
+
+        if self._polyphony is not None:
+            name = self._polyphony['name']
+            default_voices = self._polyphony.get('init', self._polyphony.get('min', 1))
+            self.number_of_voices = int(getattr(self, f'{name}num_value', default_voices))
+            self._definePolyTranspo(getattr(self, f'{name}_value', POLY_CHORD_CHOICES[0]))
 
         analysis = getattr(CeciliaLib.getVar("audioServer"), "analysis_warmup", 0.0)
         self._metro = Metro(.06).play(dur=self.totalTime, delay=analysis)
@@ -954,6 +953,12 @@ class BaseModule:
         for i in range(self.number_of_voices):
             tmp -= {0: 0, 1: 3, 2: 3, 3: 2, 4: 2, 5: 2, 6: 1, 7: 1, 8: 1, 9: 1}.get(i, 1)
         self.polyphony_scaling = pow(10.0, tmp * 0.05)
+        if chord == HASEGAWA_MODE:
+            name = self._polyphony['name']
+            settings = {key: getattr(self, f'{name}_hasegawa_{key}_value', default)
+                        for key, _, _, default in HASEGAWA_POPUPS}
+            self.polyphony_spread = hasegawa_spread(self.number_of_voices, **settings)
+            return
         if chord == "None":
             self.polyphony_spread = [1.0] * self.number_of_voices
             return

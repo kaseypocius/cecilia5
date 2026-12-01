@@ -307,6 +307,67 @@ def check_modal_morph(name, folder):
     assert gaps[2] > 10 * max(gaps[:2])
 
 
+def check_hasegawa(name, folder):
+    import numpy as np
+    from check_all_modules import snapshot
+    from check_spectral_audio import load_samples, render
+    from Resources.AudioFileIO import AudioWriter
+    from Resources.constants import HASEGAWA_MODE, POLY_CHORD_CHOICES
+    from Resources.OfflineRender import apply_sound_to_snapshot
+    from Resources.Polyphony import HASEGAWA_POPUPS
+    from Resources.Session import read_session, write_session
+
+    def configure(snap, prefix):
+        popups = snap['modules'][0]['settings']['userTogglePopups']
+        popups[prefix] = POLY_CHORD_CHOICES.index(HASEGAWA_MODE)
+        selection = {'low': '17', 'high': '20', 'anchor': '13', 'variation': '7'}
+        for key, _, choices, _ in HASEGAWA_POPUPS:
+            popups[f'{prefix}_hasegawa_{key}'] = choices.index(selection[key])
+        snap['output'].update(totalTime=4, nchnls=2)
+
+    def measure_ranks(data):
+        samples = data[24000:72000, 0]
+        spectrum = np.abs(np.fft.rfft(samples * np.hanning(len(samples))))
+        expected = [260, 340, 360, 380, 400]
+        assert all(spectrum[frequency] > .25 * spectrum.max() for frequency in expected), spectrum[expected]
+        for frequency in expected:
+            spectrum[frequency - 3:frequency + 4] = 0
+        assert spectrum.max() < .05 * np.max(np.abs(np.fft.rfft(samples)))
+
+    snap = snapshot(SYNTHESIS / (name + '.c5'), None)
+    configure(snap, 'poly')
+    settings = snap['modules'][0]['settings']
+    settings['userTogglePopups']['polynum'] = 4  # Five voices including the anchor.
+    settings['userSliders'].update(frequency=[260, 0], position=[0, 0], scandepth=[0, 0])
+    session_path = folder / 'hasegawa.c5chain'
+    write_session(session_path, snap)
+    snap = read_session(session_path, str(SYNTHESIS.parent))
+
+    audio = render_live_pair(snap, folder, 'hasegawa')
+    _, paths = render(snap, folder, 'hasegawa_chunks', mode='chunks')
+    np.testing.assert_allclose(load_samples(paths['master']), audio, atol=2e-6, rtol=0)
+    measure_ranks(audio)
+
+    # Also exercise the existing sampler path with a custom cpoly name and
+    # a voice count selected from a range starting above one.
+    module = folder / 'sampler.c5'
+    module.write_text('class Module(BaseModule):\n'
+                      '    def __init__(self):\n'
+                      '        super().__init__()\n'
+                      '        self.out = self.addSampler("snd")\n'
+                      'Interface = [csampler(name="snd"), cpoly(name="layers", min=2, max=6, init=5)]\n',
+                      encoding='utf-8')
+    fixture = folder / 'anchor.wav'
+    signal = .1 * np.sin(2 * np.pi * 260 * np.arange(6 * 48000) / 48000)
+    with AudioWriter(fixture, 48000, 2, len(signal)) as stream:
+        stream.write(np.column_stack((signal, signal)))
+    snap = snapshot(module, None)
+    configure(snap, 'layers')
+    snap['modules'][0]['builtin'] = False
+    snap = apply_sound_to_snapshot(snap, str(fixture), input_name='snd')
+    measure_ranks(render_live_pair(snap, folder, 'hasegawa_sampler'))
+
+
 def probe(mode, name):
     sys.path.insert(0, str(ROOT))
     with tempfile.TemporaryDirectory(prefix='cecilia-synthesis-test-') as directory:
@@ -316,7 +377,8 @@ def probe(mode, name):
             from Resources import CeciliaLib
         assert name + '.c5' in CeciliaLib.buildFileTree()[2]['Synthesis']
         {'replay': check_replay, 'controls': check_controls, 'waveforms': check_sync_waveforms,
-         'tables': check_custom_tables, 'modal': check_modal_morph}[mode](name, folder)
+         'tables': check_custom_tables, 'modal': check_modal_morph,
+         'hasegawa': check_hasegawa}[mode](name, folder)
 
 
 @unittest.skipUnless(AVAILABLE, 'Requires CECILIA_DSP_TESTS=1, numpy, pyo and wx')
@@ -344,6 +406,9 @@ class SynthesisAudioTests(unittest.TestCase):
 
     def test_modal_material_and_texture_morphs(self):
         self.run_probe('modal', 'ModalMorph')
+
+    def test_hasegawa_ratios_in_synthesis_and_sample_playback(self):
+        self.run_probe('hasegawa', 'WavetableMorph')
 
 
 if __name__ == '__main__':
