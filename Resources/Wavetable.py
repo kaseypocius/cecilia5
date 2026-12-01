@@ -1,0 +1,122 @@
+"""Shared audio-file import and phase-driven wavetable playback."""
+
+import numpy as np
+
+from .AudioFileIO import AudioReader
+
+
+FRAME_SIZES = ["Single Cycle", "64", "128", "256", "512", "1024", "2048", "4096", "8192"]
+WAVETABLE_BANK_CHOICES = ["Auto", "Built-in", "A Only", "B Only"]
+MAX_FRAMES = 512
+TABLE_SIZE = 1024
+HARMONIC_BANDS = (1, 8, 32, 128, 384)
+BUILTIN_PARTIALS = (
+    [1.0],
+    [(-1) ** ((n - 1) // 2) / n ** 2 if n % 2 else 0.0 for n in range(1, 25)],
+    [0.85 / n if n % 2 else 0.0 for n in range(1, 25)],
+    [0.8 * (-1) ** (n + 1) / n for n in range(1, 25)],
+)
+
+
+def _read_cycle(source, start, length):
+    if length <= 8192:
+        source.seek(start)
+        return source.read(length)[:, 0]
+
+    # Average a long single cycle into phase bins using bounded reads.
+    bins = 8192
+    sums = np.zeros(bins)
+    counts = np.zeros(bins, dtype=np.int64)
+    position = 0
+    for block in source.blocks(start, length):
+        indices = (position + np.arange(len(block), dtype=np.int64)) * bins // length
+        counts += np.bincount(indices, minlength=bins)
+        sums += np.bincount(indices, weights=block[:, 0], minlength=bins)
+        position += len(block)
+    return sums / counts
+
+
+def _read_bank(path, offset, frame_size):
+    with AudioReader(path) as source:
+        start = max(0, round(offset * source.info.sample_rate))
+        available = source.info.frames - start
+        if available < 2:
+            raise ValueError(f"A wavetable needs at least two samples after the offset: {path}")
+        length = available if frame_size == "Single Cycle" else min(available, int(frame_size))
+        count = available // length
+        # Retain both endpoints when reducing a large bank to the scan grid.
+        rows = np.linspace(0, count - 1, min(count, MAX_FRAMES), dtype=np.int64)
+        harmonics = np.zeros((len(rows), HARMONIC_BANDS[-1] + 1), dtype=np.complex128)
+        for row, frame in enumerate(rows):
+            cycle = _read_cycle(source, start + int(frame) * length, length)
+            if not np.isfinite(cycle).all():
+                raise ValueError(f"Wavetable samples must be finite: {path}")
+            spectrum = np.fft.rfft(cycle) / len(cycle)
+            spectrum[0] = 0
+            if len(cycle) % 2 == 0:
+                # The source's Nyquist bin has no negative-frequency partner.
+                spectrum[-1] *= 0.5
+            bins = min(len(spectrum), harmonics.shape[1])
+            harmonics[row, :bins] = spectrum[:bins]
+        return harmonics
+
+
+def load_wavetable(module):
+    """Read the selected optional audio slots in scan order."""
+    slots = {"Auto": ("tablea", "tableb"), "Built-in": (),
+             "A Only": ("tablea",), "B Only": ("tableb",)}
+    sizes = {"tablea": module.framesizea_value, "tableb": module.framesizeb_value}
+    banks = []
+    for name in slots[module.bank_value]:
+        path, offset = module.getFileinSource(name)
+        if path:
+            banks.append(_read_bank(path, offset, sizes[name]))
+    return np.concatenate(banks) if banks else None
+
+
+class WavetableBank:
+    """One set of band-limited matrices shared by all oscillators and voices."""
+
+    def __init__(self, harmonics, sample_rate):
+        # Use the precision selected by Cecilia's audio server.
+        from .audio import NewMatrix
+
+        if harmonics is None:
+            bands = (1, 6, 24)
+            harmonics = np.zeros((len(BUILTIN_PARTIALS), 25), dtype=np.complex128)
+            for row, partials in enumerate(BUILTIN_PARTIALS):
+                harmonics[row, 1:len(partials) + 1] = -0.5j * np.asarray(partials)
+        else:
+            bands = HARMONIC_BANDS
+        if len(harmonics) == 1:
+            harmonics = np.repeat(harmonics, 2, axis=0)
+
+        self.sample_rate = sample_rate
+        self.rows = len(harmonics)
+        self.width = TABLE_SIZE + 1
+        self.matrices = []
+        full_bank = np.fft.irfft(harmonics, n=TABLE_SIZE, axis=1)
+        peak = max(float(np.max(np.abs(full_bank))), np.finfo(float).tiny)
+        for count in bands:
+            waves = (full_bank if count == bands[-1]
+                     else np.fft.irfft(harmonics[:, :count + 1], n=TABLE_SIZE, axis=1))
+            # Preserve the current row at the phase wrap instead of reading
+            # the adjacent wavetable frame's first sample.
+            periodic = np.concatenate((waves, waves[:, :1]), axis=1)
+            self.matrices.append((count, NewMatrix(self.width, self.rows, (periodic / peak).tolist())))
+
+    def read(self, phase, position, frequency):
+        from .audio import Clip, Interp, MatrixPointer
+
+        # A phase just under one reaches the guard sample. Position one
+        # reaches the final frame without wrapping back to the first.
+        x = phase * (TABLE_SIZE / self.width)
+        y = position * ((self.rows - 1) / self.rows)
+        _, matrix = self.matrices[0]
+        signal = MatrixPointer(matrix, x, y)
+        for count, matrix in self.matrices[1:]:
+            band = MatrixPointer(matrix, x, y)
+            limit = 0.46 * self.sample_rate / count
+            blend = Clip((limit - frequency) / (0.25 * limit), min=0, max=1)
+            signal = Interp(signal, band, blend)
+        return signal
