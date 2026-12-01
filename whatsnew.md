@@ -1,5 +1,116 @@
 # Changes #
 
+## Synthesis, polyphony and FFT windows — December 1, 2026
+
+### Synthesis modules
+
+Open these eight modules under **File → Modules → Synthesis** or the routing
+graph's **Add Module** menu.
+
+- **SubtractiveSynth** blends a band-limited saw with a variable-width pulse
+  and adds an octave-down sine. A resonant low-pass filter shapes the mix.
+  [SubtractiveSynth](Resources/modules/Synthesis/SubtractiveSynth.c5)
+- **FormantSynth** uses four phase-aligned formants. **Vowel Morph** sweeps
+  through A, E, I, O and U, with independent formant shift and bandwidth controls.
+  [FormantSynth](Resources/modules/Synthesis/FormantSynth.c5)
+- **HardSync** resets a slave oscillator from a master oscillator at four-times
+  oversampling. Its ten waveforms are sine, triangle, saw, reverse saw, square,
+  25% pulse, 12.5% pulse, half-wave sine, folded sine and staircase.
+  [HardSync](Resources/modules/Synthesis/HardSync.c5)
+- **WaveTerrain** follows a two-dimensional oscillator orbit across a Ridges,
+  Crosshatch or Ripples surface. Set **Orbit Ratio** and the two radii to shape
+  the path. [WaveTerrain](Resources/modules/Synthesis/WaveTerrain.c5)
+- **ModalPercussion** strikes a bank of five resonators per voice using Wood,
+  Metal or Bell profiles. **Strike Hardness**, **Decay** and **Inharmonicity**
+  shape the response. [ModalPercussion](Resources/modules/Synthesis/ModalPercussion.c5)
+- **ModalMorph** interpolates resonator frequencies, levels and decay times
+  continuously between Wood, Metal, Bell, Ceramic, Glass and Membrane. Choose
+  **Material A** and **Material B**, then automate **Material Morph** from 0 to 1.
+  **Texture Morph** independently blends mallet (0), brush (1) and rub (2)
+  excitation. [ModalMorph](Resources/modules/Synthesis/ModalMorph.c5)
+- **WavetableMorph** scans a factory bank of sine, triangle, square and saw
+  waveforms or interpolates between frames from up to two audio files.
+  [WavetableMorph](Resources/modules/Synthesis/WavetableMorph.c5)
+- **UltimateWavetable** uses Ultimate Grainer-style envelopes, per-voice
+  jitter, pitch and filter ratio lists, a resonant filter with LFO and
+  wet/dry mix, level balancing and spatial panning. The oversampled carrier
+  can combine FM, Cross FM, phase modulation, hard sync or phase feedback
+  with AM, ring modulation or either sideband. **Cycle Mode** adds pulse-width
+  shaping or a graph-defined pulsar window. The feedback and Cross FM return
+  paths use a one-block delay. [UltimateWavetable](Resources/modules/Synthesis/UltimateWavetable.c5)
+
+### Custom wavetables
+
+Both wavetable modules have **Wavetable A** and **Wavetable B** carrier slots.
+**Auto** scans the loaded banks from A to B and uses the factory bank when
+the slots are empty. **Built-in**, **A Only** and **B Only** select the bank
+explicitly. Set each **Frame Size** to the samples per cycle or choose
+**Single Cycle** to use the file as one waveform. Import reads the first
+channel and samples large banks across their length at up to 512 frames per
+file.
+
+In UltimateWavetable, set **Pitch Wave** or **Amplitude Wave** to
+**Wavetable File** to read **Pitch Mod Table** or **Amp Mod Table**. The
+pitch file works with FM, Cross FM and Phase Mod. The amplitude file works
+with AM, Ring Mod, Upper Sideband and Lower Sideband. Set each modulator's
+frame size and automate **Pitch Mod Position** and **Amp Mod Position**
+independently. An empty modulator slot uses the carrier bank. Choose
+**Wavetable** to read that bank at **Mod Wave Position**, or **Drawn** to
+read the **Modulator Wave** graph. **Amp Rate Source** selects a rate in Hz or
+a ratio of the carrier pitch. The **Modulation Depth** graph scales both
+modulation stages across the timeline. File and oscillator choices apply on
+**Play** or at the start of a render.
+
+Module authors can declare `cfilein(optional=True)` for assets that can be
+left empty and use `getFileinSource(name)` to retrieve a path and starting
+offset in seconds. [Module interface API](Resources/API_interface.py)
+
+### Hasegawa polyphony
+
+Choose **18 - Hasegawa** under **Polyphony Chords** and set **Polyphony Voices**
+above one. The base voice keeps its pitch as the **Series Anchor**. The
+other voices use the ratio of their harmonic rank to the anchor rank. Rank
+17 over anchor 13 gives a ratio of 17/13 over the base voice. **Low Harmonic**
+and **High Harmonic** set the draw range within ranks 1 through 34 and
+default to 13 and 34. **Series Anchor** can be a fixed rank or **Random**
+from the draw range. **Variation** selects one of 32 repeatable draws when
+playback or rendering starts.
+[Polyphony API](doc-en/source/src/api/Interface/cpoly.rst)
+
+The mode adapts harmonic-rank selection from the Hasegawa harmonizer and
+draws on Robert Hasegawa's work on tone representation and just intervals.
+[Hasegawa harmonizer](https://github.com/edumeneses/Hasegawa)
+[Tone Representation and Just Intervals in Contemporary Music](https://hasegawa.research.mcgill.ca/pdf/Hasegawa-Tone_Representation_2006.pdf)
+
+### FFT sizes and rendering
+
+- Added 16,384, 32,768 and 65,536 samples to the **FFT Size** menus of all
+  13 spectral modules and the Spectrum display. Spectral dry-delay buffers
+  accommodate the larger windows. BinModulator scales per-bin spread above
+  8,192 samples. The Spectrum display retains the strongest bin per screen
+  column so narrow peaks remain visible.
+- Added an **FFT Size** control to ConvolutionReverb. It applies when
+  processing starts and uses a window of at least twice the audio buffer
+  size. [ConvolutionReverb](Resources/modules/Resonators%26Verbs/ConvolutionReverb.c5)
+- Wavetable carrier and modulator frame sizes extend to 65,536 samples in
+  powers of two. HardSync's **Waveform Size** controls generated waveform
+  resolution up to 65,536 samples.
+- BinWarper and SpectralWarper reserve at least one analysis frame for short
+  inputs. SpectralDelay reserves at least one delay frame at the largest
+  window and lowest overlap. [Offline render guide](OFFLINE_RENDER.md#spectral-analysis-and-silence)
+
+### Verification
+
+- The native DSP run covered the new synthesis controls, Hasegawa tuning and
+  65,536-sample offline and manual real-time renders for all 13 spectral
+  modules and ConvolutionReverb. Headless discovery finished with **191
+  passed and 68 skipped**. The desktop FFT check passed with linear and
+  logarithmic spectrum zoom. [Test results](tests/README.md#december-1-2026-test-results)
+- The desktop tests now load the active checkout. The macOS GUI failures
+  were also present on the pre-FFT baseline. A Windows-hosted popup
+  regression workflow records native test results and source hashes in
+  a JSON artifact and the Actions run summary. [Windows popup workflow](.github/workflows/windows-popup.yml)
+
 ## Spectral analysis and audible audio-file verification — November 10, 2026
 
 - Fix silent BinWarper/SpectralWarper output when input analysis outlasts a
@@ -51,9 +162,9 @@
 
 The reported MultiBandDelay workload was reproduced with synthetic audio: a 6:42, 48 kHz, 50-channel source to a 60-second, 96 kHz, 50-channel output. It passed in 101.42 seconds with 5.41 GiB peak worker RSS, correct channel frequencies and finite samples. [Reproduction details](tests/reports/multiband_delay_50ch_48k_96k.md).
 
-## Latest offline-render verification
+## Recorded 69-module offline-render verification
 
-The latest retest passes **all 69 shipped-module cases**: 65 with the original
+The retest passed all 69 cases, including 65 with the original
 init fixture and four with additional audible spectral diagnostics. Original
 silent init results remain recorded; diagnostic passes do not imply those init
 settings became audible. Every master, tap and branch stem has the expected

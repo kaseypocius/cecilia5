@@ -126,6 +126,25 @@ Master gain, fades and plugins are applied once after branches are combined.
 Branch workers preserve full graph construction order to reproduce random
 streams, so parallel branch mode may perform more work than a single pass.
 
+### Wavetable assets and polyphony
+
+WavetableMorph and UltimateWavetable use optional `tablea` and `tableb` carrier
+inputs. UltimateWavetable also accepts `pitchtable` and `amptable` when the
+corresponding wave menu is set to **Wavetable File**. Render queue captures
+store the selected file paths, frame sizes, modulation modes and automation.
+Workers read those files at render initialization. Empty slots can use the
+factory or carrier bank, depending on the selected source.
+[Wavetable controls](whatsnew.md#custom-wavetables)
+
+When a wavetable module is the session source, select one of those slot names
+in **Batch Sound Folder → Target Input Slot** to render a folder of alternate
+carrier or modulator files at the captured frame size.
+
+For **18 - Hasegawa**, the saved harmonic range, **Series Anchor** and
+**Variation** determine the voice ratios when a job starts. The same
+settings reproduce the voicing during offline replay.
+[Hasegawa polyphony](whatsnew.md#hasegawa-polyphony)
+
 ### Time-Chunk Configuration
 - **Preroll (sec)**: Legacy preference retained for compatibility. Exact chunks replay from the origin; this value is unused.
 - **Crossfade (sec)**: Overlap crossfade duration (0.01 to 2.0s) between stitched chunks.
@@ -209,7 +228,13 @@ All offline render settings are fully decoupled from real-time audio DAC server 
 
 ## 9. Verification & Test Suites
 
-The latest retest passes **all 69 shipped-module cases**: 65 with the original
+The December 1 headless suite with native DSP enabled finished with **191
+passed and 68 skipped**, including all six offline engine integration
+scenarios. The spectral regressions compare offline and manual real-time
+audio at 65,536 samples across 13 spectral modules and ConvolutionReverb.
+[December 1 test results](tests/README.md#december-1-2026-test-results)
+
+The earlier 69-module retest passed all cases, including 65 with the original
 init fixture and four with additional audible spectral diagnostics. Original
 silent init results remain recorded; diagnostic passes do not imply those init
 settings became audible. Every master, tap and branch stem has the expected
@@ -217,7 +242,7 @@ frame/channel count and finite samples. Single-pass/chunked and serial/parallel
 comparisons use the unchanged absolute amplitude tolerance of **0.000002**.
 The five previously non-reproducible modules also pass repeated single-pass runs.
 
-Validation also passes **14 shipped-module correctness tests**, **14 focused
+That run also passed **14 shipped-module correctness tests**, **14 focused
 replay regressions**, **all six engine scenarios**, and general discovery with
 **135 passed / 66 skipped** (201 total, native DSP checks enabled). GUI tests were not
 enabled. The audit covers four channels at 44.1 kHz and 176,417 frames, init
@@ -239,10 +264,10 @@ python3 tests/test_offline_engine.py
 # Run sample-level correctness tests
 CECILIA_DSP_TESTS=1 python3 -m unittest discover -s tests -p test_offline_correctness.py -v
 
-# Audit all 69 shipped modules (includes audible spectral diagnostics)
+# Audit all shipped modules (includes audible spectral diagnostics)
 cecillia/bin/python tests/check_all_modules.py
 
-# Audit all 69 modules across 8 multichannel layout and codec scenarios (552 cases)
+# Audit shipped modules across 8 multichannel layout and codec scenarios
 cecillia/bin/python tests/check_multichannel_formats.py --report-prefix multichannel_formats_final
 
 # Run pitch-window stability stress suite (300 renders across pitch modules)
@@ -258,7 +283,7 @@ python3 tests/test_offline_persistence.py
 python3 tests/test_offline_multichannel_input.py
 
 # Run the full studio GUI & stem export integration suite
-python3 tests/test_offline_ui.py
+CECILIA_GUI_TESTS=1 python3 tests/test_offline_ui.py
 ```
 
 ---
@@ -390,7 +415,7 @@ baseline failures, stress evidence, diagnostic commands and environment versions
 
 The current audit measures native worker RAM directly. Earlier [`check_1gb_performance.py`](tests/check_1gb_performance.py) numbers use `RUSAGE_SELF` in the coordinator, which excludes its worker subprocesses. The reported 73–127 MiB therefore cannot establish bounded worker memory. Those historical tests also render short 5–30 second outputs from large inputs; their 42 passing cases do not verify gigabyte-sized outputs or all 69 modules. The historical [throughput report](tests/reports/large_file_1gb_performance.md) remains available with those limits.
 
-### Current audit
+### Recorded 69-module audit
 
 [`tests/check_offline_memory.py`](tests/check_offline_memory.py) tests every shipped module with actual audio payloads of 1 MiB, 64 MiB, 1 GiB and **1.125 GiB (1.208 GB)**. Input and output growth are tested separately at 48 kHz/eight channels. Every native case runs in a fresh, externally monitored subprocess with a 3 GiB sampled RSS stop and a 120-second deadline. Fixtures contain physically written samples. Outputs are checked for exact length, channel count, sample rate, and finite samples throughout.
 
@@ -407,6 +432,13 @@ a long input can therefore produce a shorter audible export. File samplers are
 restarted at that boundary so ordinary parallel branches also remain audible.
 Exported module taps exclude analysis audio. Raw branch intermediates retain
 the history needed to replay master processing correctly.
+
+**FFT Size** extends to 65,536 samples in powers of two in all 13 spectral
+modules. A 65,536-sample window spans about 1.37 seconds at 48 kHz.
+Dry-delay buffers accommodate the larger windows, and the two buffered
+warpers reserve at least one analysis frame for short sources. ConvolutionReverb
+sets its FFT window at render initialization, with a minimum of twice the
+render buffer size. [Large-window tests](tests/test_spectral_audio.py)
 
 SpectralGate and Vectral can legitimately suppress a quiet signal at their
 default threshold. Lower Gate Threshold if that input should pass. Their

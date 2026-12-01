@@ -13,7 +13,28 @@ Cecilia comes with a rich library of original built-in modules for pitch shiftin
 ## What's New in This Local Build
 
 This build includes upstream 5.5.1 session-path fixes and desktop registration,
-plus the local offline-render features below.
+along with new synthesis, polyphony, spectral processing and offline-render features.
+
+- Eight new instruments bring the library to 77 built-in modules. Open
+  **File → Modules → Synthesis** for subtractive synthesis, formants, hard sync,
+  wave terrain, modal percussion, material morphing and wavetable synthesis.
+  [December 1 changes](whatsnew.md#synthesis-polyphony-and-fft-windows--december-1-2026)
+
+- **WavetableMorph** and **UltimateWavetable** read custom carrier files from
+  **Wavetable A** and **Wavetable B**. Set the frame size to the samples per
+  cycle or select **Single Cycle**. In UltimateWavetable, load **Pitch Mod
+  Table** or **Amp Mod Table** and choose **Wavetable File** in the corresponding
+  wave menu to modulate the carrier. Each modulator has its own position control.
+  [UltimateWavetable module](Resources/modules/Synthesis/UltimateWavetable.c5)
+
+- Choose **18 - Hasegawa** in **Polyphony Chords** to tune voices to a shared
+  virtual fundamental. **Low Harmonic**, **High Harmonic**, **Series Anchor**
+  and **Variation** define a repeatable voicing for playback and rendering.
+  [Polyphony controls](doc-en/source/src/api/Interface/cpoly.rst)
+
+- **16,384**, **32,768** and **65,536** samples are available in all 13 spectral
+  modules, the Spectrum display, Convolution Reverb, wavetable frame-size
+  menus and HardSync's **Waveform Size** menu.
 
 - **Spectral audio fixes**: BinWarper and SpectralWarper now complete analysis
   before the performance clock, automation and fades start. All 13 spectral
@@ -101,6 +122,9 @@ then run `cecilia-register-desktop` from that environment.
 # Run session model & unit tests
 python3 -m unittest discover -s tests -v
 
+# Run full discovery with synthesis and spectral DSP checks
+CECILIA_DSP_TESTS=1 python3 -m unittest discover -s tests -v
+
 # Run offline multithread engine test suite
 python3 tests/test_offline_engine.py
 
@@ -117,19 +141,23 @@ CECILIA_DSP_TESTS=1 python3 -m unittest discover -s tests -p test_offline_replay
 cecillia/bin/python tests/check_multichannel_formats.py --report-prefix multichannel_formats_final
 
 # Run full studio GUI & stem export integration test suite
-python3 tests/test_offline_ui.py
+CECILIA_GUI_TESTS=1 python3 tests/test_offline_ui.py
 ```
 
-The latest format retest passes **552/552 cases across all 69 modules**, plus
-**10 audible diagnostics** for silent init cases and **300 repeated pitch-module
-renders**. Current discovery passes with **174 passed / 68 skipped** (242 tests). Integer
-exports now saturate safely, float scratch paths avoid FLAC container conflicts,
+The December 1 test run finished with **191 passed and 68 skipped** in headless
+discovery with native DSP checks enabled. The 65,536-sample Spectrum display
+passed a desktop check with linear and logarithmic zoom. The opt-in desktop
+suites reproduced failures found on the pre-FFT baseline. [Test results](tests/README.md#december-1-2026-test-results)
+
+The recorded 69-module format audit passed **552/552 cases**, with **10 audible
+diagnostics** for silent init cases and **300 repeated pitch-module renders**.
+Integer exports saturate safely, float scratch paths avoid FLAC container conflicts,
 and harmonizer windows avoid the reproduced unison boundary instability.
 See the [format findings](tests/reports/multichannel_findings.md),
 [final matrix](tests/reports/multichannel_formats_final.md), and
 [earlier routing results](tests/reports/offline_modules.md).
 
-Large-file testing covers all 69 modules at 1 MiB, 64 MiB, 1 GiB and 1.125 GiB.
+The recorded 69-module large-file audit used 1 MiB, 64 MiB, 1 GiB and 1.125 GiB fixtures.
 The [memory audit](tests/reports/offline_memory_findings.md) distinguishes completed file checks, silent output, time limits and memory limits; it measures native worker RSS directly.
 
 For commands and scope, see [tests/README.md](tests/README.md). Exact chunks replay

@@ -1,5 +1,21 @@
 # Cecilia 5 Test Suites
 
+## December 1, 2026 test results
+
+```sh
+CECILIA_DSP_TESTS=1 PYTHONFAULTHANDLER=1 cecillia/bin/python -B -m unittest discover -s tests -q
+```
+
+Headless discovery with native DSP fixtures enabled finished with **191 passed
+and 68 skipped** out of 259 tests. All six offline engine integration scenarios
+passed. The 65,536-sample Spectrum display passed a separate macOS desktop
+check with linear and logarithmic zoom.
+
+The opt-in macOS desktop suites reported 16 failures and one error across the
+chain and Offline Render Studio tests. The same failures and error reproduced
+on the pre-FFT commit `d5e4c60`. The Windows-only native popup case skipped on
+macOS. [Desktop test commands](#gui--studio-integration-tests)
+
 ## Spectral modules: real sound-file inputs and outputs
 
 ```sh
@@ -9,9 +25,10 @@ CECILIA_DSP_TESTS=1 cecillia/bin/python -m unittest discover -s tests -p test_sp
 cecillia/bin/python tests/write_spectral_audio_findings.py
 ```
 
-All 13 modules use recorded primary/secondary sources. The full matrix covers
-130 live/offline, chunk, codec and channel/rate cases, including 44.1 kHz and 50 channels at
-96/192 kHz. Twenty separate checks verify transposition, buffered playback,
+The November 10 audit used recorded primary and secondary sources for all 13
+spectral modules. Its 130 live/offline cases covered chunks, codecs and
+channel/rate combinations, including 44.1 kHz and 50 channels at 96 and 192 kHz.
+Twenty separate checks verified transposition, buffered playback,
 auxiliary inputs and intentional gating. WAV24 exports have independent PCM
 decoding checks. [Findings](reports/spectral_audio_findings.md) retain measured
 results and audio hashes. Inputs, outputs, taps and reference WAVs use temporary
@@ -21,11 +38,17 @@ WAV examples have been removed. See [cleanup details](reports/spectral_audio/REA
 The live DSP graph runs on a manual backend; no physical device is
 opened. Module defaults remain unchanged.
 
-Current general discovery with native DSP fixtures enabled passes **174 tests /
-68 skipped** (242 total), plus all six engine integration scenarios. Cleanup
-regressions cover successful runs and partial-output failures in all four audit
-modes. Historical
-suite results below retain the original fixtures and source versions.
+The large-window regressions compare 65,536-sample offline renders and manual
+real-time playback for the 13 spectral modules and ConvolutionReverb. The
+fixtures exercise short sources in both warpers, minimum delay with a single
+overlap in SpectralDelay, and both modulation stages in BinModulator. CrossSynth
+resizes through 16,384, 32,768 and 65,536 during playback. The same suite checks
+narrow peaks in the Spectrum display at all three sizes, a 65,536-sample
+HardSync waveform, and import of two 65,536-sample wavetable frames.
+[Spectral regression tests](test_spectral_audio.py)
+
+Cleanup regressions cover successful runs and partial-output failures in all
+four audit modes.
 
 ## Unit and Session Model Tests
 Run the session model and unit tests from the repository root:
@@ -38,13 +61,27 @@ python3 -m unittest discover -s tests -v
 
 ```sh
 CECILIA_DSP_TESTS=1 cecillia/bin/python -m unittest discover -s tests -p test_synthesis_audio.py -v
+CECILIA_DSP_TESTS=1 cecillia/bin/python -m unittest discover -s tests -p test_ultimate_wavetable.py -v
+cecillia/bin/python -m unittest discover -s tests -p test_polyphony.py -v
 ```
 
-The synthesis tests exercise single and chunked offline workers, four-channel
-polyphony, and the live graph. Timed manual-backend playback tests check slider
-edits against offline automation. Other cases cover Hard Sync waveforms,
-imported wavetable frames and session reloads, and modal material and texture
-morphing.
+The synthesis fixtures render SubtractiveSynth, FormantSynth, HardSync,
+WaveTerrain, ModalPercussion, ModalMorph and WavetableMorph with offline
+workers and the live graph. They cover chunk replay, four-channel polyphony,
+timed slider edits, imported carrier frames, modal material and texture
+morphing, and Hasegawa ratios in oscillators and sample playback.
+[Synthesis tests](test_synthesis_audio.py)
+
+UltimateWavetable tests check FM and phase modulation sidebands,
+reciprocal FM, sync and feedback harmonics, AM, ring modulation and upper
+and lower sideband selection. They also exercise live ratio and filter edits,
+Hasegawa polyphony, chunk replay, and session reloads with separate pitch and
+amplitude files whose positions automate independently.
+[UltimateWavetable tests](test_ultimate_wavetable.py)
+
+An additional offline and manual real-time check exercised all 36
+combinations of the three file-driven pitch modes, four amplitude modes and
+three cycle modes with both modulator files loaded.
 
 ## Offline Render Multithread Engine & Persistence Tests
 Run the headless offline render engine test suite (exercises worker multiprocessing pools, single-pass rendering, time-chunked overlap crossfading, parallel branch decomposition, multi-stem tapping, batch rendering, and clean cancellation):
@@ -69,7 +106,14 @@ CECILIA_GUI_TESTS=1 python3 -m unittest discover -s tests -v
 Or run the offline render UI and studio integration test directly:
 
 ```sh
-python3 tests/test_offline_ui.py
+CECILIA_GUI_TESTS=1 python3 tests/test_offline_ui.py
+```
+
+The December 1 macOS run used separate processes for the chain and Studio suites.
+
+```sh
+CECILIA_GUI_TESTS=1 PYTHONPATH=tests cecillia/bin/python -B -m unittest -q test_chain_integration test_popup_menu
+CECILIA_GUI_TESTS=1 PYTHONPATH=tests cecillia/bin/python -B -m unittest -q test_offline_ui
 ```
 
 The integration suite creates a temporary preferences profile, module fixtures,
@@ -77,6 +121,16 @@ audio files and session files. It exercises persistent editors, running pyo
 processing with a manual server, offline rendering, recording, spectrum routing,
 presets, shipped module declarations, and session recovery. Physical audio and
 MIDI devices require a separate manual check.
+
+On Windows with wxPython installed, the native popup check records the
+platform, source hashes and test results. The Windows-hosted workflow also
+publishes the JSON report as an artifact and in the run summary.
+[Windows popup workflow](../.github/workflows/windows-popup.yml)
+
+```powershell
+$env:CECILIA_GUI_TESTS = '1'
+python scripts/check_windows_popup.py --report windows-popup-results.json
+```
 
 ## Sample-level offline correctness regressions
 
@@ -141,7 +195,7 @@ The separate correctness suite tests cancellation and explicit channel identity.
 
 ## Earlier all-module routing results
 
-The latest retest passes **all 69 shipped-module cases**: 65 with the original
+The recorded 69-module retest passed all cases, including 65 with the original
 init fixture and four with additional audible spectral diagnostics. Original
 silent init results remain recorded; diagnostic passes do not imply those init
 settings became audible. Every master, tap and branch stem has the expected
