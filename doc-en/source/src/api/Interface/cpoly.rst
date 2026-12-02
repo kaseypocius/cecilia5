@@ -26,14 +26,23 @@ by its harmonic rank divided by the anchor rank. For example, an anchor of
 **Low Harmonic** and **High Harmonic** set the inclusive range for rank
 draws from 1 to 34. With a **Random** anchor the base rank comes from the
 same range. A fixed anchor can sit outside it. The draw uses distinct
-non-anchor ranks before repeating them when the range is narrow. **Variation**
-selects a repeatable draw. The settings apply when playback or rendering
-starts, and the resulting voicing is held for that performance.
+non-anchor ranks before repeating them when the range is narrow. A
+**Variation** seed from 1 through 32 makes the draw repeatable in
+``Resources/Polyphony.py``. Cecilia chooses the voicing when playback or
+rendering starts and holds it for that performance.
 
-The mode adapts the rank selection in the `Hasegawa harmonizer
-<https://github.com/edumeneses/Hasegawa>`_ and Robert Hasegawa's work on
-`tone representation
-<https://hasegawa.research.mcgill.ca/pdf/Hasegawa-Tone_Representation_2006.pdf>`_.
+Robert Hasegawa describes just intervals as frequency ratios between
+partials of an overtone series and explains how the ratios can imply a
+fundamental. See `Tone Representation and Just Intervals in Contemporary
+Music (2006, pp. 264, 267–268)
+<https://hasegawa.research.mcgill.ca/pdf/Hasegawa-Tone_Representation_2006.pdf#page=5>`_
+and `Gérard Grisey and the ‘Nature’ of Harmony (2009, pp. 356–357)
+<https://hasegawa.research.mcgill.ca/pdf/Hasegawa-Grisey_and_the_Nature_of_Harmony_2009.pdf#page=8>`_.
+
+Cecilia takes the 1–34 rank range, 13–34 defaults and anchor-relative
+tuning from Edu Meneses's harmonizer.
+`Harmonizer method and controls
+<https://github.com/edumeneses/Hasegawa#how-it-works>`_
 
 cpoly has two values that are passed to the processing module: the number 
 of voices and the voice spread. The number of voices can be collected 

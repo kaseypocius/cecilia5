@@ -73,14 +73,29 @@ other voices use the ratio of their harmonic rank to the anchor rank. Rank
 17 over anchor 13 gives a ratio of 17/13 over the base voice. **Low Harmonic**
 and **High Harmonic** set the draw range within ranks 1 through 34 and
 default to 13 and 34. **Series Anchor** can be a fixed rank or **Random**
-from the draw range. **Variation** selects one of 32 repeatable draws when
-playback or rendering starts.
+from the draw range. Cecilia uses **Variation** as a seed from 1 through 32
+to reproduce its rank selection when playback or rendering starts.
+[Cecilia implementation](Resources/Polyphony.py#L16)
 [Polyphony API](doc-en/source/src/api/Interface/cpoly.rst)
 
-The mode adapts harmonic-rank selection from the Hasegawa harmonizer and
-draws on Robert Hasegawa's work on tone representation and just intervals.
-[Hasegawa harmonizer](https://github.com/edumeneses/Hasegawa)
-[Tone Representation and Just Intervals in Contemporary Music](https://hasegawa.research.mcgill.ca/pdf/Hasegawa-Tone_Representation_2006.pdf)
+#### Tuning sources
+
+- Robert Hasegawa describes just intervals as ratios between partials of an
+  overtone series, including 13:17. See pp. 264 and 267–268 of “Tone
+  Representation and Just Intervals in Contemporary Music,” *Contemporary
+  Music Review* 25(3), 263–281 (2006).
+  [Author's PDF](https://hasegawa.research.mcgill.ca/pdf/Hasegawa-Tone_Representation_2006.pdf#page=5)
+  [DOI 10.1080/07494460600726529](https://doi.org/10.1080/07494460600726529)
+- Hasegawa explains how just ratios imply a fundamental and describes an
+  integer cutoff of 33 in his analytical search. See pp. 356–357 of “Gérard
+  Grisey and the ‘Nature’ of Harmony,” *Music Analysis* 28(2–3), 349–371
+  (2009). [Author's PDF](https://hasegawa.research.mcgill.ca/pdf/Hasegawa-Grisey_and_the_Nature_of_Harmony_2009.pdf#page=9)
+  [DOI 10.1111/j.1468-2249.2011.00294.x](https://doi.org/10.1111/j.1468-2249.2011.00294.x)
+- Edu Meneses's *Hasegawa* harmonizer is the source for the fixed or random
+  anchor, the voice ratio `rank / anchor`, and the 1–34 menu range with
+  defaults of 13–34. [Rank selection and ratio](https://github.com/edumeneses/Hasegawa/blob/main/Hasegawa/Hasegawa.cpp#L178-L221)
+  [Rank limit](https://github.com/edumeneses/Hasegawa/blob/main/Hasegawa/Hasegawa.hpp#L28)
+  [Range defaults and anchor controls](https://github.com/edumeneses/Hasegawa/blob/main/Hasegawa/Hasegawa.hpp#L158-L179)
 
 ### FFT sizes and rendering
 
