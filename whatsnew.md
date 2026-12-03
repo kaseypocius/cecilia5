@@ -1,9 +1,78 @@
 # Changes #
 
+## Physical-modeling effects and multichannel synthesis — December 3, 2026
+
+### Updated synthesis controls
+
+- **SinusoidalNoiseResynth** has independent **Sine Level** and **Noise Level**
+  faders. **Sine Tones** selects the strongest 0–32 tracks per polyphonic
+  voice during playback. **Analysis Tracks** prepares up to 8, 16, or 32
+  trajectories at startup. The noise layer keeps its own scan and level settings.
+  [Module](Resources/modules/Synthesis/SinusoidalNoiseResynth.c5)
+  [Serra and Smith, Spectral Modeling Synthesis, 1990](https://doi.org/10.2307/3680788)
+- **SpectralPad** accepts a custom **Wavetable A** and **Wavetable B**. Set
+  the corresponding **Timbre** to **Wavetable File**. Choose **Single Cycle**
+  to analyze the whole selection, or set **Frame Size** to the samples per
+  cycle and use the file offset to pick its starting point. The module reads
+  the first channel, uses the harmonic magnitudes to build new PADsynth
+  tables at startup, and applies the endpoint's **Bandwidth**. **Morph**
+  blends the two generated sounds during playback.
+  [Module](Resources/modules/Synthesis/SpectralPad.c5)
+  [Nașca, “PADsynth” Sound Synthesis Algorithm, 2011](https://www.cs.ubbcluj.ro/~studia-i/contents/2011-1/04-Nasca.pdf)
+- **SpectralPad** and **ChaosSynth** share **Channel Layout**, **Channel Width**,
+  **Rotation**, and **Orbit Rate** controls. **Distributed** gives each extra pad
+  output a phase offset and gives each chaos output pair its own attractor.
+  **Channel Variation** sets how far the attractor speeds separate. **Stereo
+  Pairs** repeats the stereo image. Width at 0 shares the same signal across
+  all outputs. Positive rotation moves toward higher channel numbers and wraps
+  to channel 1. A rate of 0 holds the rotation.
+  [ChaosSynth](Resources/modules/Synthesis/ChaosSynth.c5)
+  [pyo attractor generators](https://belangeo.github.io/pyo/api/classes/generators.html#lorenz)
+  [pyo Selector](https://belangeo.github.io/pyo/api/classes/pan.html#selector)
+
+### Physical-modeling effects
+
+Open the full-band effects under **File → Modules → Resonators & Verbs**, or
+open their four-band counterparts under **Multiband**. Each effect accepts a
+recording in its sampler or an upstream connection in the routing graph. Each
+channel excites its own model. The additions bring the library to 89 modules.
+
+- **StringResonator** drives the PluckedString waveguides with incoming audio.
+  **Frequency**, **Pick Position**, **Brightness**, **Damping Time**,
+  **Stiffness**, and **Sympathetic** tune the string and its octave response.
+  [StringResonator](Resources/modules/Resonators%26Verbs/StringResonator.c5)
+  [MultiBandStringResonator](Resources/modules/Multiband/MultiBandStringResonator.c5)
+  [Jaffe and Smith, Extensions of the Karplus–Strong Plucked-String Algorithm, 1983](https://doi.org/10.2307/3680063)
+- **MaterialResonator** drives the five modes of the ModalMorph materials.
+  **Material Morph** changes frequencies, levels, and decay times as the
+  modes ring. **Input Texture** blends direct, brushed high-pass, and soft
+  low-pass excitation.
+  [MaterialResonator](Resources/modules/Resonators%26Verbs/MaterialResonator.c5)
+  [MultiBandMaterialResonator](Resources/modules/Multiband/MultiBandMaterialResonator.c5)
+  [Smith, State Space to Modal Synthesis](https://orbitalfortress.net/ccrma.stanford.edu/~jos/pasp/State_Space_Modal_Synthesis.html)
+- **ScannedBody** drives the 12 lowest nonuniform modes of the 64-mass
+  ScannedSynth ring. **Frequency** tunes the lowest mode. **Pickup Position**
+  and **Pickup Rate** determine where the ring is heard. **Stiffness**,
+  **Damping**, and **Excitation** set the physical response.
+  [ScannedBody](Resources/modules/Resonators%26Verbs/ScannedBody.c5)
+  [MultiBandScannedBody](Resources/modules/Multiband/MultiBandScannedBody.c5)
+  [Boulanger, Smaragdis and ffitch, Scanned Synthesis, 2000](https://www.mit.edu/~paris/pubs/smaragdis-icmc00.pdf)
+
+Each four-band effect uses three fourth-order Linkwitz–Riley crossovers.
+The low, low-mid, high-mid, and high bands have independent **Frequency**
+and **Mix** faders. The main **Dry / Wet** blends the original input and the
+combined bands. The physical controls apply across all four models.
+[Linkwitz, Active Crossover Networks, 1976](https://aes.org/publications/elibrary/elibrary-page/?id=2649)
+[pyo FourBand](https://belangeo.github.io/pyo/api/classes/filters.html#fourband)
+
+The native DSP suite finished with **203 passed and 68 skipped**. The new
+tests exercise each effect in single-pass, chunked, and live processing.
+[Offline and real-time verification](tests/README.md#physical-modeling-and-multichannel-tests--december-3-2026)
+
 ## Six synthesis modules — December 3, 2026
 
 Open the modules under **File → Modules → Synthesis** or the routing graph's
-**Add Module** menu. The library now has 83 built-in modules.
+**Add Module** menu. These additions brought the library to 83 built-in modules.
 
 - **PluckedString** excites a tuned delay line with a shaped noise burst.
   Move **Pick Position** toward the middle of the string to suppress even

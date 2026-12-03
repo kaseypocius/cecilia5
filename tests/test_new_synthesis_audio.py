@@ -34,7 +34,7 @@ def snapshot_for(name, *, seconds=2, channels=2, source=None, popups=None, **sli
     return session
 
 
-def compare_engines(session, folder, label, *, rate=RATE, chunked=False):
+def compare_engines(session, folder, label, *, rate=RATE, chunked=False, primary_input=None):
     from check_spectral_audio import live_render, load_samples, render
 
     channels = session['output']['nchnls']
@@ -44,7 +44,7 @@ def compare_engines(session, folder, label, *, rate=RATE, chunked=False):
     def check_runtime(shell, chain, index):
         if index == 0:
             assert chain.modules[0].id in chain.source_ids
-            assert chain.modules[0].primary_input is None
+            assert chain.modules[0].primary_input == primary_input
             assert len(shell.runtimeModules[0].out) == channels
 
     live_metrics, live = live_render(session, folder, label + '_live', rate=rate, channels=channels,
@@ -154,7 +154,7 @@ def check_plucked_string(folder):
 
 def check_spectral_pad(folder):
     session = snapshot_for('SpectralPad', seconds=2.1, channels=4, frequency=220, morph=0, width=1,
-                           popups={'timbre_a': 0, 'timbre_b': 0, 'bandwidth_a': 0, 'bandwidth_b': 9})
+                           popups={'timbre_a': 0, 'timbre_b': 0, 'bandwidth_a': 0, 'bandwidth_b': 9, 'layout': 1})
     narrow = compare_engines(session, folder, 'narrow_stereo', chunked=True)
     assert np.linalg.norm(narrow[:, 0] - narrow[:, 1]) > 0.2 * np.linalg.norm(narrow[:, 0])
     np.testing.assert_array_equal(narrow[:, :2], narrow[:, 2:])

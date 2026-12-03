@@ -1,0 +1,52 @@
+class Module(BaseModule):
+    """
+    "An audio-driven mass–spring body with a moving pickup"
+
+    Description
+
+    Incoming audio drives 12 modes of the 64-mass ring used by
+    ScannedSynth. The pickup reads along the ring and changes how
+    strongly each mode is heard. Each input channel drives its own ring.
+
+    Sliders
+
+        # Frequency :
+            Frequency of the lowest modeled mode in Hz.
+        # Pickup Position :
+            Position around the ring, in turns.
+        # Pickup Rate :
+            Speed and direction of pickup travel. Zero holds the position.
+        # Ring Time :
+            Scales the decay of the vibrating ring.
+        # Input Drive :
+            Gain into the model.
+        # Dry / Wet :
+            Blend of the input and resonance.
+
+    Graph Only
+
+        # Overall Amplitude :
+            Amplitude curve over the performance duration.
+
+    Popups & Toggles
+
+        # Stiffness :
+            Strength of the springs between adjacent masses.
+        # Damping :
+            Rate at which the ring loses energy.
+        # Excitation :
+            Where the input applies force to the ring.
+    """
+
+    def __init__(self):
+        super().__init__()
+        self.out = PhysicalModeling.process(self, PhysicalModeling.driven_ring)
+
+
+Interface = [
+    csampler(name="snd"),
+    cgraph(name="env", label="Overall Amplitude", func=[(0, 1), (1, 1)], col="blue"),
+    PhysicalModeling.frequency_control(172),
+    *PhysicalModeling.ring_controls(),
+    PhysicalModeling.mix_control(),
+]

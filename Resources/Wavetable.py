@@ -37,7 +37,7 @@ def _read_cycle(source, start, length):
     return sums / counts
 
 
-def read_bank(path, offset, frame_size):
+def read_bank(path, offset, frame_size, *, max_frames=MAX_FRAMES):
     """Read the first channel of a file into a bank of harmonic spectra."""
     with AudioReader(path) as source:
         start = max(0, round(offset * source.info.sample_rate))
@@ -47,7 +47,7 @@ def read_bank(path, offset, frame_size):
         length = available if frame_size == "Single Cycle" else min(available, int(frame_size))
         count = available // length
         # Retain both endpoints when reducing a large bank to the scan grid.
-        rows = np.linspace(0, count - 1, min(count, MAX_FRAMES), dtype=np.int64)
+        rows = np.linspace(0, count - 1, min(count, max_frames), dtype=np.int64)
         harmonics = np.zeros((len(rows), HARMONIC_BANDS[-1] + 1), dtype=np.complex128)
         for row, frame in enumerate(rows):
             cycle = _read_cycle(source, start + int(frame) * length, length)

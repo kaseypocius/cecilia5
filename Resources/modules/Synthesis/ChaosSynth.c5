@@ -22,8 +22,14 @@ class Module(BaseModule):
             Increases the level into a soft saturator.
         # Cutoff :
             Low-pass cutoff in Hz after the saturator.
-        # Stereo Width :
-            Introduces the Y coordinate in the right channel.
+        # Channel Width :
+            Blends from one shared X coordinate to the individual output signals.
+        # Channel Variation :
+            Separates the speeds of the attractor pairs in Distributed layout.
+        # Rotation :
+            Turn the attractor signals in output-channel order.
+        # Orbit Rate :
+            Rotate automatically in either direction, in turns per second.
 
     Graph Only
 
@@ -34,19 +40,24 @@ class Module(BaseModule):
 
         # Attractor :
             Switch between Lorenz, Rössler and Chen–Lee during playback.
+        # Channel Layout :
+            Distributed creates a separate attractor for each output pair. Stereo Pairs repeats one pair.
     """
 
     def __init__(self):
         super().__init__()
-        self.attractors = [system(pitch=self.speed, chaos=self.chaos, stereo=True)
+        pairs = (self.nchnls + 1) // 2 if self.layout_value == "Distributed" else 1
+        offsets = [i / max(1, pairs - 1) for i in range(pairs)]
+        speed = Sig(self.speed, mul=Sig([1 - 0.36 * offset * self.variation for offset in offsets]))
+        self.attractors = [system(pitch=speed, chaos=self.chaos, stereo=True)
                            for system in ATTRACTORS.values()]
         self.coordinates = InputFader(self.attractors[self.attractor_index])
         driven = Tanh(DCBlock(self.coordinates, mul=self.drive))
-        filtered = ButLP(driven, freq=Clip(self.cutoff, min=100, max=0.45 * self.sr))
-        left = filtered[0]
-        right = Interp(left, filtered[1], self.width)
-        self.out = Sig([left if channel % 2 == 0 else right for channel in range(self.nchnls)],
-                       mul=0.58 * self.env)
+        self.filtered = ButLP(driven, freq=Clip(self.cutoff, min=100, max=0.45 * self.sr))
+        mono = Sig(self.filtered[0])
+        self.field = Sig([self.filtered[ch % len(self.filtered)] for ch in range(self.nchnls)])
+        rotated = Spatial.rotate_channels(self.field, self.rotation, self.orbit)
+        self.out = Interp(mono, rotated, self.width, mul=0.58 * self.env)
 
     def attractor(self, index, value):
         self.coordinates.setInput(self.attractors[index], fadetime=0.05)
@@ -59,6 +70,10 @@ Interface = [
     cslider(name="drive", label="Drive", min=0.25, max=8, init=2, rel="log", half=True, col="orange"),
     cslider(name="cutoff", label="Cutoff", min=200, max=18000, init=7500,
             rel="log", unit="Hz", half=True, col="blue"),
-    cslider(name="width", label="Stereo Width", min=0, max=1, init=0.8, col="green"),
+    cslider(name="width", label="Channel Width", min=0, max=1, init=0.8, half=True, col="green"),
+    cslider(name="variation", label="Channel Variation", min=0, max=1, init=0.7, half=True, col="green"),
+    cslider(name="rotation", label="Rotation", min=0, max=1, init=0, unit="turn", half=True, col="blue"),
+    cslider(name="orbit", label="Orbit Rate", min=-2, max=2, init=0, unit="Hz", half=True, col="blue"),
     cpopup(name="attractor", label="Attractor", value=list(ATTRACTORS), init="Lorenz"),
+    cpopup(name="layout", label="Channel Layout", value=Spatial.CHANNEL_LAYOUTS, init="Distributed", rate="i"),
 ]

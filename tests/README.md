@@ -1,5 +1,30 @@
 # Cecilia 5 Test Suites
 
+## Physical modeling and multichannel tests — December 3, 2026
+
+```sh
+CECILIA_DSP_TESTS=1 PYTHONFAULTHANDLER=1 cecillia/bin/python -B -m unittest discover -s tests -p test_physical_and_spatial_audio.py -v
+CECILIA_DSP_TESTS=1 PYTHONFAULTHANDLER=1 cecillia/bin/python -B -m unittest discover -s tests -q
+```
+
+Headless discovery with native DSP enabled finished with **203 passed and 68
+skipped** out of 271 tests. All six offline engine scenarios passed.
+
+- All six physical effects passed single-pass, chunked, and manual real-time
+  processing of a four-channel recording. Timed live edits verified string
+  retuning, material morphing, and position-dependent pickup response. A
+  separate chain used all six effects in series with upstream audio.
+- SpectralPad tests verified two imported wavetables, a saved frame offset,
+  morphing, and five-channel rotation. ChaosSynth tests verified distinct
+  signals and an automated three-channel rotation in eight outputs.
+- Resynthesis tests verified the live sine count, independent sine and noise
+  gain, and the combined mute through offline automation and live edits.
+- Additional single-pass and manual live captures agreed for SpectralPad and
+  ChaosSynth in mono at 44.1 kHz and 64 channels at 96 kHz, with orbit enabled.
+
+[Native test cases](test_physical_and_spatial_audio.py)
+[Module controls and sources](../whatsnew.md#physical-modeling-effects-and-multichannel-synthesis--december-3-2026)
+
 ## December 3, 2026 test results
 
 ```sh
@@ -7,8 +32,9 @@ CECILIA_DSP_TESTS=1 PYTHONFAULTHANDLER=1 cecillia/bin/python -B -m unittest disc
 CECILIA_DSP_TESTS=1 PYTHONFAULTHANDLER=1 cecillia/bin/python -B -m unittest discover -s tests -q
 ```
 
-Headless discovery with native DSP enabled finished with **197 passed and 68
-skipped** out of 265 tests. All six offline engine scenarios passed.
+The initial December 3 headless run with native DSP enabled finished with
+**197 passed and 68 skipped** out of 265 tests. All six offline engine
+scenarios passed.
 
 Six native tests cover the new modules through offline single-pass and chunk
 renders and the live graph on pyo's manual backend. The tests compare float32

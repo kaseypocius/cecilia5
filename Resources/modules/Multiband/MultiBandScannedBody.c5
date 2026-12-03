@@ -1,0 +1,52 @@
+class Module(BaseModule):
+    """
+    "Four-band mass–spring bodies with moving pickups"
+
+    Description
+
+    Three Linkwitz–Riley crossovers drive four mass–spring rings per
+    input channel. Set the lowest mode frequency and blend for each
+    ring. Pickup travel changes which modes are heard in all bands.
+
+    Sliders
+
+        # Crossovers :
+            The three frequencies separating the four input bands.
+        # Pickup Position :
+            Position around each ring, in turns.
+        # Pickup Rate :
+            Speed and direction of pickup travel. Zero holds the position.
+        # Ring Time :
+            Scales the decay of all four rings.
+        # Input Drive :
+            Gain into each ring.
+        # Dry / Wet :
+            Blend of the original signal and the combined bands.
+
+    Graph Only
+
+        # Overall Amplitude :
+            Amplitude curve over the performance duration.
+
+    Popups & Toggles
+
+        # Stiffness :
+            Strength of the springs between adjacent masses.
+        # Damping :
+            Rate at which the rings lose energy.
+        # Excitation :
+            Where the input applies force to the rings.
+    """
+
+    def __init__(self):
+        super().__init__()
+        self.out = PhysicalModeling.process(self, PhysicalModeling.driven_ring, multiband=True)
+
+
+Interface = [
+    csampler(name="snd"),
+    cgraph(name="env", label="Overall Amplitude", func=[(0, 1), (1, 1)], col="blue"),
+    *PhysicalModeling.band_controls(),
+    *PhysicalModeling.ring_controls(),
+    PhysicalModeling.mix_control(),
+]

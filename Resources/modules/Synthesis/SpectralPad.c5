@@ -2,12 +2,11 @@ import numpy as np
 
 
 TABLE_SIZES = FFT_SIZES[FFT_SIZES.index("4096"):]
-TIMBRES = ["Warm Strings", "Hollow Choir", "Glass", "Air"]
+TIMBRES = ["Warm Strings", "Hollow Choir", "Glass", "Air", "Wavetable File"]
 BANDWIDTHS = ["4", "8", "16", "25", "36", "50", "75", "105", "150", "200", "250"]
 
 
-def pad_spectrum(size, reference_bin, timbre, bandwidth):
-    """Spread partials over Gaussian bands with a fixed phase per bin and channel."""
+def factory_profile(timbre):
     harmonic = np.arange(1, 41, dtype=float)
     if timbre == "Warm Strings":
         levels = harmonic ** -1.12
@@ -19,7 +18,11 @@ def pad_spectrum(size, reference_bin, timbre, bandwidth):
         harmonic = harmonic ** 1.06
     else:
         levels = (0.18 + np.exp(-((harmonic - 9) / 5) ** 2)) / harmonic ** 0.58
+    return harmonic, levels
 
+
+def pad_spectrum(size, reference_bin, harmonic, levels, bandwidth):
+    # Spread partials over Gaussian bands with a fixed phase per bin and channel.
     amplitude = np.zeros(size // 2 + 1)
     relative_width = 2 ** (bandwidth / 1200) - 1
     for ratio, level in zip(harmonic, levels):
@@ -39,12 +42,13 @@ def pad_spectrum(size, reference_bin, timbre, bandwidth):
 
 class Module(BaseModule):
     """
-    "PADsynth with two stereo spectra and continuous morphing"
+    "PADsynth with two spectral profiles and multichannel rotation"
 
     Description
 
     Spreads the partials of two timbres into frequency bands and gives
-    each bin its own phase. The synthesized stereo waveforms loop at the
+    each bin its own phase. Choose a factory profile or derive the harmonics
+    from a wavetable file at each endpoint. The generated waves loop at the
     chosen pitch. Both timbres keep their place during a morph.
 
     Sliders
@@ -53,8 +57,12 @@ class Module(BaseModule):
             Nominal pitch in Hz.
         # Morph :
             Moves from Timbre A at 0 to Timbre B at 1.
-        # Stereo Width :
-            At 0 both channels are summed. Higher values restore the independent phases.
+        # Channel Width :
+            At 0 all channels receive the same blend. Higher values restore the different phases.
+        # Rotation :
+            Rotate the sound in output-channel order. One turn returns to the starting layout.
+        # Orbit Rate :
+            Rotate automatically in either direction, in turns per second.
 
     Graph Only
 
@@ -64,15 +72,21 @@ class Module(BaseModule):
     Popups & Toggles
 
         # Timbre A :
-            Partial profile at morph position 0.
+            Partial profile at morph position 0. Wavetable File uses the Wavetable A input.
         # Timbre B :
-            Partial profile at morph position 1.
+            Partial profile at morph position 1. Wavetable File uses the Wavetable B input.
+        # Frame Size A :
+            Samples per cycle in Wavetable A. The file offset selects the start of the cycle.
+        # Frame Size B :
+            Samples per cycle in Wavetable B.
         # Bandwidth A :
             Partial spread of Timbre A in cents.
         # Bandwidth B :
             Partial spread of Timbre B in cents.
         # Table Size :
             Number of samples in each loop. Larger tables resolve narrower bands.
+        # Channel Layout :
+            Distributed uses a different phase on each output. Stereo Pairs repeats the stereo image.
     """
 
     def __init__(self):
@@ -81,23 +95,44 @@ class Module(BaseModule):
         reference_bin = max(1, round(220 * size / self.sr))
         ceiling = 0.12 * self.sr
         pitches = [pitch for pitch in (420, 1040) if pitch < ceiling] + [ceiling]
-        pitch = Clip(Sig([self.frequency * ratio for ratio in self.polyphony_spread for _ in range(2)]),
+        # Use an even number of readers per voice so the two tables stay in
+        # the same order for each voice, including when the output count is odd.
+        lanes = self.nchnls + self.nchnls % 2 if self.layout_value == "Distributed" else 2
+        lanes = max(2, lanes)
+        phases = [0, 0] + [((channel - 1) * 0.61803398875) % 1 for channel in range(2, lanes)]
+        pitch = Clip(Sig(self.duplicate([self.frequency * ratio for ratio in self.polyphony_spread], lanes)),
                      min=1, max=ceiling)
         loop_rate = Sig(pitch, mul=1 / reference_bin)
 
         self.tables = []
-        a = self._read_timbre(size, reference_bin, pitches, pitch, loop_rate,
-                              self.timbre_a_value, int(self.bandwidth_a_value))
-        b = self._read_timbre(size, reference_bin, pitches, pitch, loop_rate,
-                              self.timbre_b_value, int(self.bandwidth_b_value))
-        stereo = Mix(Interp(a, b, self.morph), voices=2, mul=0.48 * self.polyphony_scaling)
-        mono = Mix(stereo, voices=1, mul=0.5)
-        wide = Interp(mono, stereo, self.width)
-        self.out = Sig([mono] if self.nchnls == 1 else [wide[ch % 2] for ch in range(self.nchnls)],
-                       mul=self.env)
+        a = self._read_timbre(size, reference_bin, pitches, pitch, loop_rate, phases,
+                              self._profile("a"), int(self.bandwidth_a_value))
+        b = self._read_timbre(size, reference_bin, pitches, pitch, loop_rate, phases,
+                              self._profile("b"), int(self.bandwidth_b_value))
+        self.voices = Mix(Interp(a, b, self.morph), voices=lanes, mul=0.48 * self.polyphony_scaling)
+        mono = Mix(Sig(self.voices[:2]), voices=1, mul=0.5)
+        if self.nchnls == 1:
+            self.out = Sig(mono, mul=self.env)
+        else:
+            self.field = Sig([self.voices[ch % lanes] for ch in range(self.nchnls)])
+            rotated = Spatial.rotate_channels(self.field, self.rotation, self.orbit)
+            self.out = Interp(mono, rotated, self.width, mul=self.env)
 
-    def _read_timbre(self, size, reference_bin, pitches, pitch, loop_rate, timbre, bandwidth):
-        spectrum = pad_spectrum(size, reference_bin, timbre, bandwidth)
+    def _profile(self, endpoint):
+        timbre = getattr(self, f"timbre_{endpoint}_value")
+        if timbre != "Wavetable File":
+            return factory_profile(timbre)
+        path, offset = self.getFileinSource("table" + endpoint)
+        if not path:
+            raise ValueError(f"Load Wavetable {endpoint.upper()} or choose a factory timbre.")
+        frame_size = getattr(self, f"framesize_{endpoint}_value")
+        spectrum = Wavetable.read_bank(path, offset, frame_size, max_frames=1)[0, 1:]
+        levels = np.abs(spectrum)
+        present = levels > levels.max() * 1e-6
+        return np.flatnonzero(present) + 1, levels[present]
+
+    def _read_timbre(self, size, reference_bin, pitches, pitch, loop_rate, phases, profile, bandwidth):
+        spectrum = pad_spectrum(size, reference_bin, *profile, bandwidth)
         bins = np.arange(spectrum.shape[1])
         waves = []
         for note in pitches:
@@ -105,12 +140,12 @@ class Module(BaseModule):
             taper = np.clip((cutoff - bins) / (0.08 * cutoff), 0, 1)
             waves.append(np.fft.irfft(spectrum * taper, n=size, axis=1))
 
-        peak = max(float(np.max(np.abs(wave))) for wave in waves)
+        peak = max(max(float(np.max(np.abs(wave))) for wave in waves), 1e-12)
         readers = []
         for wave in waves:
             table = DataTable(size=size, chnls=2, init=(wave * (0.9 / peak)).tolist())
             self.tables.append(table)
-            readers.append(Osc(table, freq=loop_rate, interp=4))
+            readers.append(Osc(table, freq=loop_rate, phase=phases, interp=4))
 
         result = readers[-1]
         for note, warmer in reversed(list(zip(pitches[:-1], readers[:-1]))):
@@ -120,16 +155,23 @@ class Module(BaseModule):
 
 
 Interface = [
+    cfilein(name="tablea", label="Wavetable A", optional=True),
+    cfilein(name="tableb", label="Wavetable B", optional=True),
     cgraph(name="env", label="Overall Amplitude", func=[(0, 1), (1, 1)], col="blue"),
     cslider(name="frequency", label="Frequency", min=20, max=2000, init=110, rel="log", unit="Hz", col="blue"),
     cslider(name="morph", label="Morph", min=0, max=1, init=0.32, col="green"),
-    cslider(name="width", label="Stereo Width", min=0, max=1, init=0.9, col="green"),
+    cslider(name="width", label="Channel Width", min=0, max=1, init=0.9, col="green"),
+    cslider(name="rotation", label="Rotation", min=0, max=1, init=0, unit="turn", half=True, col="blue"),
+    cslider(name="orbit", label="Orbit Rate", min=-2, max=2, init=0, unit="Hz", half=True, col="blue"),
     cpopup(name="timbre_a", label="Timbre A", value=TIMBRES, init="Warm Strings", rate="i"),
+    cpopup(name="framesize_a", label="Frame Size A", value=Wavetable.FRAME_SIZES, init="Single Cycle", rate="i"),
     cpopup(name="bandwidth_a", label="Bandwidth A", value=BANDWIDTHS, init="36", rate="i",
            help="Partial spread of Timbre A in cents."),
     cpopup(name="timbre_b", label="Timbre B", value=TIMBRES, init="Hollow Choir", rate="i"),
+    cpopup(name="framesize_b", label="Frame Size B", value=Wavetable.FRAME_SIZES, init="Single Cycle", rate="i"),
     cpopup(name="bandwidth_b", label="Bandwidth B", value=BANDWIDTHS, init="105", rate="i",
            help="Partial spread of Timbre B in cents."),
     cpopup(name="tablesize", label="Table Size", value=TABLE_SIZES, init="65536", rate="i"),
+    cpopup(name="layout", label="Channel Layout", value=Spatial.CHANNEL_LAYOUTS, init="Distributed", rate="i"),
     cpoly(),
 ]

@@ -1,0 +1,50 @@
+class Module(BaseModule):
+    """
+    "Four-band material-morphing resonators"
+
+    Description
+
+    Three Linkwitz–Riley crossovers feed a separate modal body for each
+    band and input channel. Tune and blend each body independently.
+    Material Morph changes all the bodies during playback.
+
+    Sliders
+
+        # Crossovers :
+            The three frequencies separating the four input bands.
+        # Material Morph :
+            Move between Material A at 0 and Material B at 1.
+        # Input Texture :
+            Blend direct input at 0, brushed high-pass at 1, and soft low-pass at 2.
+        # Decay :
+            Scale the decay times of the material's modes.
+        # Input Drive :
+            Gain into each body.
+        # Dry / Wet :
+            Blend of the original signal and the combined bands.
+
+    Graph Only
+
+        # Overall Amplitude :
+            Amplitude curve over the performance duration.
+
+    Popups & Toggles
+
+        # Material A :
+            Material at the start of the morph.
+        # Material B :
+            Material at the end of the morph.
+    """
+
+    def __init__(self):
+        super().__init__()
+        self.out = PhysicalModeling.process(self, PhysicalModeling.driven_material, multiband=True)
+
+
+Interface = [
+    csampler(name="snd"),
+    cgraph(name="env", label="Overall Amplitude", func=[(0, 1), (1, 1)], col="blue"),
+    *PhysicalModeling.band_controls(),
+    *PhysicalModeling.material_controls(),
+    PhysicalModeling.mix_control(),
+]

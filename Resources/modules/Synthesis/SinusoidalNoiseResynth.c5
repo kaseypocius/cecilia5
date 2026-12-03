@@ -22,8 +22,10 @@ class Module(BaseModule):
             Offset through the analyzed segment. Scrub the partials with Partial Rate at zero.
         # Partial Pitch :
             Frequency multiplier of the partials. Leaves the noise spectrum in place.
-        # Partial Level :
+        # Sine Level :
             Gain of the sinusoidal layer.
+        # Sine Tones :
+            Number of strongest analyzed partials to play per voice. Zero mutes the sine bank.
         # Noise Rate :
             Playback speed for the noise envelopes. Zero freezes them and negative values scan backward.
         # Noise Position :
@@ -40,8 +42,8 @@ class Module(BaseModule):
 
         # FFT Size :
             Analysis window length in samples. Larger windows resolve closer pitches.
-        # Partial Tracks :
-            Maximum number of sinusoidal trajectories.
+        # Analysis Tracks :
+            Maximum number of sinusoidal trajectories prepared when playback starts.
         # Analysis Length :
             Maximum seconds to analyze, starting at the recording's file offset.
     """
@@ -59,6 +61,11 @@ class Module(BaseModule):
 
         frequencies = self._read_tracks(analysis.frequencies, partial_index)
         levels = self._read_tracks(analysis.amplitudes, partial_index)
+        order = np.argsort(-analysis.amplitudes, axis=0, kind="stable")
+        ranks = np.argsort(order, axis=0)
+        priority = self._read_tracks(ranks, partial_index, interp=1)
+        audible = Port(Clip(self.sinetones - priority, min=0, max=1), risetime=0.008, falltime=0.008)
+        levels = Sig(levels, mul=audible)
         sinusoids = []
         limit = 0.48 * self.sr
         for ratio in self.polyphony_spread:
@@ -91,12 +98,12 @@ class Module(BaseModule):
         clock = Phasor(Sig(rate, mul=segment / analysis.duration))
         return Wrap(Sig(clock, add=position * segment), min=0, max=1)
 
-    def _read_tracks(self, data, index):
+    def _read_tracks(self, data, index, interp=2):
         # One extra frame interpolates back to the start across the loop seam.
         tracks, frames = data.shape
         table = DataTable(frames + 1, chnls=tracks, init=np.hstack((data, data[:, :1])).tolist())
         self.tables.append(table)
-        return Pointer2(table, Sig(index, mul=frames / (frames + 1)), interp=2, autosmooth=False)
+        return Pointer2(table, Sig(index, mul=frames / (frames + 1)), interp=interp, autosmooth=False)
 
 
 Interface = [
@@ -106,12 +113,14 @@ Interface = [
     cslider(name="partialposition", label="Partial Position", min=0, max=1, init=0, half=True, col="orange"),
     cslider(name="partialpitch", label="Partial Pitch", min=0.125, max=8, init=1,
             rel="log", half=True, col="blue"),
-    cslider(name="partiallevel", label="Partial Level", min=0, max=2, init=1, half=True, col="green"),
+    cslider(name="sinetones", label="Sine Tones", min=0, max=32, init=32, res="int", half=True,
+            col="blue", help="Play up to this many of the strongest tracks per voice."),
     cslider(name="noiserate", label="Noise Rate", min=-4, max=4, init=1, half=True, col="blue"),
     cslider(name="noiseposition", label="Noise Position", min=0, max=1, init=0, half=True, col="orange"),
+    cslider(name="partiallevel", label="Sine Level", min=0, max=2, init=1, col="green"),
     cslider(name="noiselevel", label="Noise Level", min=0, max=2, init=1, col="green"),
     cpopup(name="fftsize", label="FFT Size", value=FFT_SIZES, init="2048", rate="i"),
-    cpopup(name="tracks", label="Partial Tracks", value=["8", "16", "32"], init="16", rate="i"),
+    cpopup(name="tracks", label="Analysis Tracks", value=["8", "16", "32"], init="32", rate="i"),
     cpopup(name="length", label="Analysis Length", value=["2", "5", "10", "20", "30", "60"], init="10", rate="i"),
     cpoly(),
 ]

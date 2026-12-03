@@ -1,0 +1,47 @@
+class Module(BaseModule):
+    """
+    "Audio-driven plucked-string waveguides"
+
+    Description
+
+    Sends each input channel through the PluckedString model. Incoming
+    transients excite a tuned string and its octave sympathetic string.
+    Use the sampler to play a file or connect an upstream module.
+
+    Sliders
+
+        # Frequency :
+            Fundamental of the main string in Hz.
+        # Pick Position :
+            Distance from the bridge as a fraction of the string length.
+        # Brightness :
+            Low-pass cutoff of the signal entering the waveguides.
+        # Damping Time :
+            Approximate time for the string to decay by 40 dB.
+        # Stiffness :
+            Blends in a dispersive waveguide.
+        # Sympathetic :
+            Level of the octave string driven by the main string.
+        # Input Drive :
+            Gain into the model.
+        # Dry / Wet :
+            Blend of the input and resonator output.
+
+    Graph Only
+
+        # Overall Amplitude :
+            Amplitude curve over the performance duration.
+    """
+
+    def __init__(self):
+        super().__init__()
+        self.out = PhysicalModeling.process(self, PhysicalModeling.driven_string)
+
+
+Interface = [
+    csampler(name="snd"),
+    cgraph(name="env", label="Overall Amplitude", func=[(0, 1), (1, 1)], col="blue"),
+    PhysicalModeling.frequency_control(146.83),
+    *PhysicalModeling.string_controls(),
+    PhysicalModeling.mix_control(),
+]

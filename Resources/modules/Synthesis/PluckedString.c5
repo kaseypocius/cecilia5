@@ -34,24 +34,13 @@ class Module(BaseModule):
 
     def __init__(self):
         super().__init__()
-        minimum = 15
         pitch = Clip(Sig([self.frequency * ratio for ratio in self.polyphony_spread]),
-                     min=minimum, max=0.075 * self.sr)
+                     min=PhysicalModeling.STRING_MINIMUM, max=0.075 * self.sr)
         trigger = Metro(time=1 / self.pluckrate).play()
         pluck = TrigEnv(trigger, HannTable(size=256), dur=0.003)
         burst = ButLP(Noise(), freq=Clip(self.brightness, min=100, max=0.45 * self.sr), mul=pluck)
-        reflected = Delay(burst, delay=self.pick / pitch, maxdelay=0.5 / minimum)
-        excitation = Sig(burst, add=-reflected)
-
-        string = Waveguide(excitation, freq=pitch, dur=self.damping, minfreq=minimum)
-        feedback = Exp(Sig(-4.60517 / (pitch * self.damping)))
-        stiff = AllpassWG(excitation, freq=pitch, feed=feedback,
-                          detune=0.65, minfreq=minimum)
-        main = Interp(string, stiff, self.stiffness)
-        bridge = ButHP(main, freq=pitch, mul=0.25)
-        sympathy = Waveguide(bridge, freq=2.003 * pitch, dur=0.65 * self.damping,
-                             minfreq=minimum, mul=self.sympathetic)
-        combined = Mix([main, sympathy], voices=1, mul=self.polyphony_scaling)
+        combined = PhysicalModeling.string_modes(burst, pitch, self.damping, self.pick, self.stiffness,
+                                                 self.sympathetic, channels=1, mul=self.polyphony_scaling)
         mono = Tanh(DCBlock(combined), mul=0.65 * self.env)
         self.out = Sig([mono] * self.nchnls)
 

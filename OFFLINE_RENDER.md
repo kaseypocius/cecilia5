@@ -228,6 +228,14 @@ All offline render settings are fully decoupled from real-time audio DAC server 
 
 ## 9. Verification & Test Suites
 
+The six physical effects were verified in single-pass and chunk renders with
+four-channel sources and in a serial effects chain. SpectralPad's two wavetable
+paths, frame size, and file offset are captured in the render snapshot. The
+resynthesis faders and sine-tone count can be automated on the render timeline.
+Offline and live float32 captures for SpectralPad and ChaosSynth agree at up to
+64 channels in the verification fixtures.
+[Physical and multichannel test results](tests/README.md#physical-modeling-and-multichannel-tests--december-3-2026)
+
 The December 3 tests exercise all six new synthesis modules through single-pass
 and chunk renders with master and module outputs, plus live DSP captures. The
 resynthesizer reads the recording from its saved offset and prepares the partial

@@ -1,0 +1,48 @@
+class Module(BaseModule):
+    """
+    "Four-band audio-driven string resonator"
+
+    Description
+
+    Three Linkwitz–Riley crossovers drive four independent string models
+    per input channel. Set each band's frequency and dry/wet mix. The pick,
+    damping, stiffness, brightness and sympathetic controls shape all four
+    strings together.
+
+    Sliders
+
+        # Crossovers :
+            The three frequencies separating the four input bands.
+        # Pick Position :
+            Distance from the bridge as a fraction of the string length.
+        # Brightness :
+            Low-pass cutoff of the signal entering the waveguides.
+        # Damping Time :
+            Approximate time for the strings to decay by 40 dB.
+        # Stiffness :
+            Blends in dispersive waveguides.
+        # Sympathetic :
+            Level of the octave strings.
+        # Input Drive :
+            Gain into each string model.
+        # Dry / Wet :
+            Blend of the original signal and the combined bands.
+
+    Graph Only
+
+        # Overall Amplitude :
+            Amplitude curve over the performance duration.
+    """
+
+    def __init__(self):
+        super().__init__()
+        self.out = PhysicalModeling.process(self, PhysicalModeling.driven_string, multiband=True)
+
+
+Interface = [
+    csampler(name="snd"),
+    cgraph(name="env", label="Overall Amplitude", func=[(0, 1), (1, 1)], col="blue"),
+    *PhysicalModeling.band_controls(),
+    *PhysicalModeling.string_controls(),
+    PhysicalModeling.mix_control(),
+]

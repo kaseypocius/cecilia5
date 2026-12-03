@@ -3,28 +3,15 @@ import numpy as np
 from Resources.Wavetable import WavetableBank
 
 
-STIFFNESS = {"Flexible": 3.5, "Balanced": 8, "Rigid": 16}
-DAMPING = {"Light": 0.65, "Medium": 1.6, "Heavy": 3.8}
-EXCITATION = {"Point": 0.9, "Mallet": 3.1, "Double Strike": 1.6}
+STIFFNESS = PhysicalModeling.RING_STIFFNESS
+DAMPING = PhysicalModeling.RING_DAMPING
+EXCITATION = PhysicalModeling.RING_EXCITATION
 
 
 def moving_string(stiffness, damping, excitation):
-    """Harmonic spectra of a periodically struck ring of coupled, unit masses."""
-    nodes = 64
+    # Find the harmonic spectra of a periodically struck ring of unit masses.
     frames = 257
-    node = np.arange(nodes)
-    distance = np.minimum(node, nodes - node)
-    impulse = np.exp(-0.5 * (distance / EXCITATION[excitation]) ** 2)
-    if excitation == "Double Strike":
-        impulse += 0.75 * np.roll(impulse, nodes // 3)
-
-    shape = np.fft.rfft(impulse) / nodes
-    shape[0] = 0  # Remove the collective displacement, which is DC when scanned.
-    shape[-1] *= 0.5  # The spatial Nyquist bin gains a partner in the playback table.
-    modes = np.arange(len(shape))
-    # Eigenvalues of the cyclic mass-spring system, including springs to ground.
-    omega = np.sqrt((2 * np.pi * 3.4) ** 2 + (4 * np.pi * stiffness * np.sin(np.pi * modes / nodes)) ** 2
-                    - damping ** 2)
+    omega, shape = PhysicalModeling.ring_modes(stiffness, damping, excitation)
     pole = -damping + 1j * omega
     time = np.linspace(0, 1, frames)[:, None]
     # Sum the damped response to all earlier unit-second strikes. The ring

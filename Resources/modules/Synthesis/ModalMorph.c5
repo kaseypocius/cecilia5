@@ -1,15 +1,4 @@
-from Resources.constants import MODAL_PERCUSSION_MATERIALS
-
-
-MATERIALS = {
-    **MODAL_PERCUSSION_MATERIALS,
-    "Ceramic": [(1, 1, 0.65), (2.43, 0.79, 0.56), (4.34, 0.46, 0.43),
-                (6.12, 0.27, 0.30), (8.71, 0.14, 0.20)],
-    "Glass": [(1, 0.8, 1.2), (2.32, 0.98, 1.12), (4.53, 0.40, 0.90),
-              (6.74, 0.28, 0.76), (9.2, 0.23, 0.51)],
-    "Membrane": [(1, 1, 0.48), (1.59, 0.68, 0.30), (2.14, 0.48, 0.24),
-                 (2.30, 0.34, 0.17), (2.65, 0.24, 0.13)],
-}
+MATERIALS = PhysicalModeling.MATERIALS
 
 
 class Module(BaseModule):
@@ -65,20 +54,10 @@ class Module(BaseModule):
         excitation = Selector([mallet, brush, rub], voice=self.texture)
         excitation.setMode(1)
 
-        limit = 0.48 * self.sr
-        modes = []
-        for profile_a, profile_b in zip(MATERIALS[self.materiala_value], MATERIALS[self.materialb_value]):
-            ratio_a, level_a, decay_a = profile_a
-            ratio_b, level_b, decay_b = profile_b
-            frequency = pitch * (ratio_a + self.material * (ratio_b - ratio_a))
-            decay = self.decay * (decay_a + self.material * (decay_b - decay_a))
-            level = level_a + self.material * (level_b - level_a)
-            level = Clip((limit - frequency) / (0.04 * self.sr), min=0, max=1, mul=level)
-            modes.append(ComplexRes(excitation, freq=Clip(frequency, min=1, max=limit),
-                                    decay=decay, mul=level))
-
-        ring = DCBlock(Mix(modes, voices=1, mul=5 * self.polyphony_scaling))
-        mono = Tanh(ring, mul=0.7 * self.env)
+        ring = PhysicalModeling.material_modes(excitation, pitch, self.decay, self.material,
+                                              (self.materiala_value, self.materialb_value),
+                                              self.sr, channels=1, mul=5 * self.polyphony_scaling)
+        mono = Tanh(DCBlock(ring), mul=0.7 * self.env)
         self.out = Sig([mono] * self.nchnls)
 
 
