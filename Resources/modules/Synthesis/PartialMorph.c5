@@ -1,0 +1,104 @@
+from math import isfinite
+
+
+MAX_PARTIALS = 16
+PARTIALS_A = [1, 1, 1.4, 2, .48, 1.1, 3, .29, .7, 4, .16, .5, 5, .08, .35]
+PARTIALS_B = [1, .6, 2.6, 2.71, .66, 1.6, 4.12, .37, 1.1, 5.91, .23, .63, 8.3, .14, .32]
+
+
+def partials(values, label):
+    if not 0 < len(values) <= 3 * MAX_PARTIALS or len(values) % 3:
+        raise ValueError(f"{label} needs 1–{MAX_PARTIALS} groups of ratio, level and decay.")
+    profile = []
+    for ratio, level, decay in zip(values[::3], values[1::3], values[2::3]):
+        if not (all(isfinite(v) for v in (ratio, level, decay))
+                and 0.1 <= ratio <= 64 and 0 <= level <= 1 and 0.01 <= decay <= 30):
+            raise ValueError(f"{label} accepts ratios 0.1–64, levels 0–1 and decays 0.01–30 seconds.")
+        profile.append((ratio, level, decay))
+    return profile
+
+
+class Module(BaseModule):
+    """
+    "Additive synthesis with two editable partial profiles"
+
+    Description
+
+    Each partial is a continuous sine oscillator with its own frequency
+    ratio, amplitude and exponential decay. Morph interpolates these three
+    parameters for each partial. Extra partials fade in or out when the
+    two profiles are different lengths.
+
+    Sliders
+
+        # Frequency :
+            Reference frequency in Hz. Each polyphonic voice uses the selected tuning.
+        # Morph :
+            Moves from Partials A at 0 to Partials B at 1.
+        # Pulse Rate :
+            Number of envelope attacks per second.
+        # Decay Scale :
+            Multiplies all partial decay times.
+        # Sustain :
+            Blends the decaying envelopes with a steady tone.
+
+    Graph Only
+
+        # Overall Amplitude :
+            Amplitude curve over the performance duration.
+
+    Popups & Toggles
+
+        # Partials A :
+            Enter up to 16 groups of frequency ratio, level and 40 dB decay in seconds.
+        # Partials B :
+            Enter the second profile in the same format before playback.
+    """
+
+    def __init__(self):
+        super().__init__()
+        a = partials(self.partials_a_value, "Partials A")
+        b = partials(self.partials_b_value, "Partials B")
+        if len(a) < len(b):
+            a += [(ratio, 0, decay) for ratio, _, decay in b[len(a):]]
+        if len(b) < len(a):
+            b += [(ratio, 0, decay) for ratio, _, decay in a[len(b):]]
+
+        root = Sig([self.frequency * ratio for ratio in self.polyphony_spread])
+        phase = Phasor(self.pulserate)
+        elapsed = Sig(phase, mul=1 / self.pulserate)
+        remaining = (1 - phase) / self.pulserate
+        attack = Clip(elapsed / 0.004, min=0, max=1)
+        release = Clip(remaining / 0.008, min=0, max=1)
+        window = Sig(attack, mul=release * (1 - self.sustain))
+
+        oscillators = []
+        limit = 0.48 * self.sr
+        for (ratio_a, level_a, decay_a), (ratio_b, level_b, decay_b) in zip(a, b):
+            frequency = Sig(root, mul=ratio_a + self.morph * (ratio_b - ratio_a))
+            decay = self.decayscale * (decay_a + self.morph * (decay_b - decay_a))
+            amplitude = level_a + self.morph * (level_b - level_a)
+            audibility = Clip((limit - frequency) / (0.04 * self.sr), min=0, max=1)
+            envelope = Exp(Sig(elapsed, mul=-4.60517 / decay), mul=window, add=self.sustain)
+            osc = Sine(freq=Clip(frequency, min=1, max=limit), mul=amplitude * audibility * envelope)
+            oscillators.append(osc)
+
+        level = max(sum(row[1] for row in a), sum(row[1] for row in b), 1)
+        mono = Mix(oscillators, voices=1, mul=0.65 * self.polyphony_scaling * self.env / level)
+        self.out = Sig([mono] * self.nchnls)
+
+
+Interface = [
+    cgraph(name="env", label="Overall Amplitude", func=[(0, 1), (1, 1)], col="blue"),
+    cslider(name="frequency", label="Frequency", min=20, max=2400, init=165, rel="log", unit="Hz", col="blue"),
+    cslider(name="morph", label="Morph", min=0, max=1, init=0.25, col="green"),
+    cslider(name="pulserate", label="Pulse Rate", min=0.2, max=20, init=1.4,
+            rel="log", unit="Hz", half=True, col="blue"),
+    cslider(name="decayscale", label="Decay Scale", min=0.1, max=4, init=1, rel="log", half=True, col="blue"),
+    cslider(name="sustain", label="Sustain", min=0, max=1, init=0.14, col="orange"),
+    cgen(name="partials_a", label="Partials A", init=PARTIALS_A, rate="i",
+         help="Enter a frequency ratio, level and decay in seconds for each of up to 16 partials."),
+    cgen(name="partials_b", label="Partials B", init=PARTIALS_B, rate="i",
+         help="Enter a frequency ratio, level and decay in seconds for each of up to 16 partials."),
+    cpoly(),
+]

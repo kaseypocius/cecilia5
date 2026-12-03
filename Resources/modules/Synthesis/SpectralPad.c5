@@ -1,0 +1,135 @@
+import numpy as np
+
+
+TABLE_SIZES = FFT_SIZES[FFT_SIZES.index("4096"):]
+TIMBRES = ["Warm Strings", "Hollow Choir", "Glass", "Air"]
+BANDWIDTHS = ["4", "8", "16", "25", "36", "50", "75", "105", "150", "200", "250"]
+
+
+def pad_spectrum(size, reference_bin, timbre, bandwidth):
+    """Spread partials over Gaussian bands with a fixed phase per bin and channel."""
+    harmonic = np.arange(1, 41, dtype=float)
+    if timbre == "Warm Strings":
+        levels = harmonic ** -1.12
+    elif timbre == "Hollow Choir":
+        levels = (0.3 + 1.8 * np.exp(-((harmonic - 4) / 1.8) ** 2)
+                  + 1.2 * np.exp(-((harmonic - 12) / 3) ** 2)) / harmonic ** 0.85
+    elif timbre == "Glass":
+        levels = harmonic ** -0.72
+        harmonic = harmonic ** 1.06
+    else:
+        levels = (0.18 + np.exp(-((harmonic - 9) / 5) ** 2)) / harmonic ** 0.58
+
+    amplitude = np.zeros(size // 2 + 1)
+    relative_width = 2 ** (bandwidth / 1200) - 1
+    for ratio, level in zip(harmonic, levels):
+        center = reference_bin * ratio
+        sigma = max(0.4, 0.5 * reference_bin * relative_width * ratio ** 0.85)
+        lo = max(1, int(center - 4 * sigma))
+        hi = min(len(amplitude) - 1, int(center + 4 * sigma) + 1)
+        if hi > lo:
+            profile = np.exp(-0.5 * ((np.arange(lo, hi) - center) / sigma) ** 2)
+            # Normalize the energy before overlap with neighboring partials.
+            amplitude[lo:hi] += level * profile / np.linalg.norm(profile)
+
+    rng = np.random.default_rng(7523)
+    phase = rng.uniform(0, 2 * np.pi, size=(2, len(amplitude)))
+    return amplitude * np.exp(1j * phase)
+
+
+class Module(BaseModule):
+    """
+    "PADsynth with two stereo spectra and continuous morphing"
+
+    Description
+
+    Spreads the partials of two timbres into frequency bands and gives
+    each bin its own phase. The synthesized stereo waveforms loop at the
+    chosen pitch. Both timbres keep their place during a morph.
+
+    Sliders
+
+        # Frequency :
+            Nominal pitch in Hz.
+        # Morph :
+            Moves from Timbre A at 0 to Timbre B at 1.
+        # Stereo Width :
+            At 0 both channels are summed. Higher values restore the independent phases.
+
+    Graph Only
+
+        # Overall Amplitude :
+            Amplitude curve over the performance duration.
+
+    Popups & Toggles
+
+        # Timbre A :
+            Partial profile at morph position 0.
+        # Timbre B :
+            Partial profile at morph position 1.
+        # Bandwidth A :
+            Partial spread of Timbre A in cents.
+        # Bandwidth B :
+            Partial spread of Timbre B in cents.
+        # Table Size :
+            Number of samples in each loop. Larger tables resolve narrower bands.
+    """
+
+    def __init__(self):
+        super().__init__()
+        size = int(self.tablesize_value)
+        reference_bin = max(1, round(220 * size / self.sr))
+        ceiling = 0.12 * self.sr
+        pitches = [pitch for pitch in (420, 1040) if pitch < ceiling] + [ceiling]
+        pitch = Clip(Sig([self.frequency * ratio for ratio in self.polyphony_spread for _ in range(2)]),
+                     min=1, max=ceiling)
+        loop_rate = Sig(pitch, mul=1 / reference_bin)
+
+        self.tables = []
+        a = self._read_timbre(size, reference_bin, pitches, pitch, loop_rate,
+                              self.timbre_a_value, int(self.bandwidth_a_value))
+        b = self._read_timbre(size, reference_bin, pitches, pitch, loop_rate,
+                              self.timbre_b_value, int(self.bandwidth_b_value))
+        stereo = Mix(Interp(a, b, self.morph), voices=2, mul=0.48 * self.polyphony_scaling)
+        mono = Mix(stereo, voices=1, mul=0.5)
+        wide = Interp(mono, stereo, self.width)
+        self.out = Sig([mono] if self.nchnls == 1 else [wide[ch % 2] for ch in range(self.nchnls)],
+                       mul=self.env)
+
+    def _read_timbre(self, size, reference_bin, pitches, pitch, loop_rate, timbre, bandwidth):
+        spectrum = pad_spectrum(size, reference_bin, timbre, bandwidth)
+        bins = np.arange(spectrum.shape[1])
+        waves = []
+        for note in pitches:
+            cutoff = 0.46 * self.sr * reference_bin / note
+            taper = np.clip((cutoff - bins) / (0.08 * cutoff), 0, 1)
+            waves.append(np.fft.irfft(spectrum * taper, n=size, axis=1))
+
+        peak = max(float(np.max(np.abs(wave))) for wave in waves)
+        readers = []
+        for wave in waves:
+            table = DataTable(size=size, chnls=2, init=(wave * (0.9 / peak)).tolist())
+            self.tables.append(table)
+            readers.append(Osc(table, freq=loop_rate, interp=4))
+
+        result = readers[-1]
+        for note, warmer in reversed(list(zip(pitches[:-1], readers[:-1]))):
+            blend = Clip((note - pitch) / (0.22 * note), min=0, max=1)
+            result = Interp(result, warmer, blend)
+        return result
+
+
+Interface = [
+    cgraph(name="env", label="Overall Amplitude", func=[(0, 1), (1, 1)], col="blue"),
+    cslider(name="frequency", label="Frequency", min=20, max=2000, init=110, rel="log", unit="Hz", col="blue"),
+    cslider(name="morph", label="Morph", min=0, max=1, init=0.32, col="green"),
+    cslider(name="width", label="Stereo Width", min=0, max=1, init=0.9, col="green"),
+    cpopup(name="timbre_a", label="Timbre A", value=TIMBRES, init="Warm Strings", rate="i"),
+    cpopup(name="bandwidth_a", label="Bandwidth A", value=BANDWIDTHS, init="36", rate="i",
+           help="Partial spread of Timbre A in cents."),
+    cpopup(name="timbre_b", label="Timbre B", value=TIMBRES, init="Hollow Choir", rate="i"),
+    cpopup(name="bandwidth_b", label="Bandwidth B", value=BANDWIDTHS, init="105", rate="i",
+           help="Partial spread of Timbre B in cents."),
+    cpopup(name="tablesize", label="Table Size", value=TABLE_SIZES, init="65536", rate="i"),
+    cpoly(),
+]

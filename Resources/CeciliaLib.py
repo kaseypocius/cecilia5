@@ -844,6 +844,8 @@ def updateInputsFromDict():
         if widget is None:
             continue
         saved = copy.deepcopy(info)
+        if getattr(widget, 'file_only', False):
+            saved['mode'] = 0
         if os.path.isfile(saved.get('path', '')):
             widget.updateMenuFromPath(saved['path'])
         elif getattr(widget, 'optional', False) and not saved.get('path'):

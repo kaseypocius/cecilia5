@@ -1,0 +1,97 @@
+import numpy as np
+
+from Resources.Wavetable import WavetableBank
+
+
+STIFFNESS = {"Flexible": 3.5, "Balanced": 8, "Rigid": 16}
+DAMPING = {"Light": 0.65, "Medium": 1.6, "Heavy": 3.8}
+EXCITATION = {"Point": 0.9, "Mallet": 3.1, "Double Strike": 1.6}
+
+
+def moving_string(stiffness, damping, excitation):
+    """Harmonic spectra of a periodically struck ring of coupled, unit masses."""
+    nodes = 64
+    frames = 257
+    node = np.arange(nodes)
+    distance = np.minimum(node, nodes - node)
+    impulse = np.exp(-0.5 * (distance / EXCITATION[excitation]) ** 2)
+    if excitation == "Double Strike":
+        impulse += 0.75 * np.roll(impulse, nodes // 3)
+
+    shape = np.fft.rfft(impulse) / nodes
+    shape[0] = 0  # Remove the collective displacement, which is DC when scanned.
+    shape[-1] *= 0.5  # The spatial Nyquist bin gains a partner in the playback table.
+    modes = np.arange(len(shape))
+    # Eigenvalues of the cyclic mass-spring system, including springs to ground.
+    omega = np.sqrt((2 * np.pi * 3.4) ** 2 + (4 * np.pi * stiffness * np.sin(np.pi * modes / nodes)) ** 2
+                    - damping ** 2)
+    pole = -damping + 1j * omega
+    time = np.linspace(0, 1, frames)[:, None]
+    # Sum the damped response to all earlier unit-second strikes. The ring
+    # has the same displacement just before and after a velocity impulse.
+    impulse_train = (np.exp(time * pole) / (-np.expm1(pole))).imag / omega
+    motion = impulse_train * shape
+    motion[-1] = motion[0]
+    return motion
+
+
+class Module(BaseModule):
+    """
+    "An evolving mass–spring ring scanned at audio rate"
+
+    Description
+
+    Simulates a periodically struck ring of 64 masses linked by springs.
+    Each moment of the ring's motion is a waveform made from the masses'
+    displacements. Scan Frequency determines pitch, independently of how
+    quickly the ring vibrates. The model is prepared when playback starts.
+
+    Sliders
+
+        # Scan Frequency :
+            Number of trips around the ring per second, in Hz.
+        # Motion Rate :
+            Speed of the simulated motion. At 0, hold the current shape.
+        # Motion Position :
+            Offset into the repeating strike cycle. Scrub the shape while Motion Rate is 0.
+
+    Graph Only
+
+        # Overall Amplitude :
+            Amplitude curve over the performance duration.
+
+    Popups & Toggles
+
+        # Stiffness :
+            Strength of the springs between adjacent masses.
+        # Damping :
+            Rate at which the masses lose energy after a strike.
+        # Excitation :
+            Impulse applied to a point, a wider segment, or two points of the ring.
+    """
+
+    def __init__(self):
+        super().__init__()
+        motion = moving_string(STIFFNESS[self.stiffness_value], DAMPING[self.damping_value],
+                               self.excitation_value)
+        self.bank = WavetableBank(motion, self.sr)
+        pitch = Clip(Sig([self.frequency * ratio for ratio in self.polyphony_spread]),
+                     min=1, max=0.12 * self.sr)
+        scan = Phasor(pitch)
+        position = Wrap(Sig(Phasor(self.motionrate), add=self.position), min=0, max=1)
+        signal = self.bank.read(scan, position, pitch)
+        mono = DCBlock(Mix(signal, voices=1), mul=0.6 * self.polyphony_scaling * self.env)
+        self.out = Sig([mono] * self.nchnls)
+
+
+Interface = [
+    cgraph(name="env", label="Overall Amplitude", func=[(0, 1), (1, 1)], col="blue"),
+    cslider(name="frequency", label="Scan Frequency", min=20, max=2200, init=110,
+            rel="log", unit="Hz", col="blue"),
+    cslider(name="motionrate", label="Motion Rate", min=0, max=8, init=0.7, unit="Hz", col="green"),
+    cslider(name="position", label="Motion Position", min=0, max=1, init=0, col="orange"),
+    cpopup(name="stiffness", label="Stiffness", value=list(STIFFNESS), init="Balanced", rate="i"),
+    cpopup(name="damping", label="Damping", value=list(DAMPING), init="Medium", rate="i"),
+    cpopup(name="excitation", label="Excitation", value=list(EXCITATION), init="Point", rate="i"),
+    cpoly(),
+]

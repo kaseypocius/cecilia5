@@ -1,5 +1,65 @@
 # Changes #
 
+## Six synthesis modules — December 3, 2026
+
+Open the modules under **File → Modules → Synthesis** or the routing graph's
+**Add Module** menu. The library now has 83 built-in modules.
+
+- **PluckedString** excites a tuned delay line with a shaped noise burst.
+  Move **Pick Position** toward the middle of the string to suppress even
+  harmonics. **Damping Time** controls the ring, **Stiffness** blends in an
+  all-pass waveguide, and **Sympathetic** adds an octave string excited by
+  the main string. [Module](Resources/modules/Synthesis/PluckedString.c5)
+  [Karplus and Strong, 1983](https://doi.org/10.2307/3680062)
+  [pyo Waveguide and AllpassWG](https://belangeo.github.io/pyo/api/classes/effects.html#waveguide)
+- **SpectralPad** builds two stereo PADsynth tables using Gaussian bands
+  around the partials and seeded random phase per bin. Choose **Warm Strings**,
+  **Hollow Choir**, **Glass** or **Air** and a bandwidth in cents for each
+  endpoint. **Morph** and **Stereo Width** are live controls. The table size
+  runs from 4,096 to 65,536 samples in powers of two.
+  [Module](Resources/modules/Synthesis/SpectralPad.c5)
+  [Nașca, “PADsynth” Sound Synthesis Algorithm, 2011](https://www.cs.ubbcluj.ro/~studia-i/contents/2011-1/04-Nasca.pdf)
+- **PartialMorph** morphs frequency ratios, levels and decay times in a
+  phase-continuous additive oscillator bank. **Partials A** and **Partials B**
+  each take up to 16 triplets of ratio, level from 0 to 1, and decay in seconds.
+  For example, `1, 0.9, 0.3, 2.71, 0.5, 1.2` defines two partials. **Sustain**
+  blends the decaying envelopes with a steady tone. Choose **18 - Hasegawa**
+  to tune the voices to a shared virtual fundamental.
+  [Module](Resources/modules/Synthesis/PartialMorph.c5)
+  [Csound GEN09 partial ratios and strengths](https://csound.com/manual/scoregens/gen09/)
+  [Hasegawa tuning sources](#tuning-sources)
+- **ChaosSynth** uses the X and Y trajectories of Lorenz, Rössler or Chen–Lee
+  as audio and crossfades between attractors during playback. **Speed** and
+  **Chaos** shape the trajectory. **Drive**, **Cutoff** and **Stereo Width**
+  shape its output. [Module](Resources/modules/Synthesis/ChaosSynth.c5)
+  [pyo Lorenz](https://belangeo.github.io/pyo/api/classes/generators.html#lorenz)
+  [pyo Rössler](https://belangeo.github.io/pyo/api/classes/generators.html#rossler)
+  [pyo Chen–Lee](https://belangeo.github.io/pyo/api/classes/generators.html#chenlee)
+- **ScannedSynth** prepares the motion of 64 masses joined by springs. The
+  **Stiffness**, **Damping** and **Excitation** menus select the model on Play.
+  **Scan Frequency** sets the pitch. **Motion Rate** sets how fast the waveform
+  evolves, and a rate of zero holds the shape for scrubbing with **Motion
+  Position**. [Module](Resources/modules/Synthesis/ScannedSynth.c5)
+  [Boulanger, Smaragdis and ffitch, 2000](https://www.mit.edu/~paris/pubs/smaragdis-icmc00.pdf)
+- **SinusoidalNoiseResynth** analyzes a recording into tracked sinusoidal
+  peaks and 13 bands of residual noise. Load **Recording**, set its file
+  offset, and choose an **Analysis Length** from 2 to 60 seconds. At startup
+  Cecilia analyzes a mono mixdown at the source sample rate across up to
+  2,048 frames. **FFT Size** runs from 16 to 65,536 samples in powers of two.
+  **Partial Rate** and **Noise Rate** can loop in either direction or hold at
+  zero. Each layer has an independent position and level, and **Partial Pitch**
+  transposes the sine bank. [Module](Resources/modules/Synthesis/SinusoidalNoiseResynth.c5)
+  [Serra and Smith, Spectral Modeling Synthesis, 1990](https://doi.org/10.2307/3680788)
+
+Resynthesis uses a required file input. Module authors can specify
+`cfilein(file_only=True)` for modules that prepare sound from a recording on
+disk. [File input API](Resources/API_interface.py#L231)
+
+Every module was tested with single-pass rendering, chunk replay and live
+processing. The tests also check scheduled slider edits and the live attractor
+menu. Headless discovery finished with **197 passed and 68 skipped**.
+[December 3 verification](tests/README.md#december-3-2026-test-results)
+
 ## Synthesis, polyphony and FFT windows — December 1, 2026
 
 ### Synthesis modules

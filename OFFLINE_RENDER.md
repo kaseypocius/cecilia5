@@ -228,6 +228,14 @@ All offline render settings are fully decoupled from real-time audio DAC server 
 
 ## 9. Verification & Test Suites
 
+The December 3 tests exercise all six new synthesis modules through single-pass
+and chunk renders with master and module outputs, plus live DSP captures. The
+resynthesizer reads the recording from its saved offset and prepares the partial
+tracks and noise envelopes before the performance starts. The tests verify that
+the two layers respond independently to automation and live control changes.
+Offline and live captures also agree at a 65,536-sample FFT size.
+[December 3 test results](tests/README.md#december-3-2026-test-results)
+
 The December 1 headless suite with native DSP enabled finished with **191
 passed and 68 skipped**, including all six offline engine integration
 scenarios. The spectral regressions compare offline and manual real-time

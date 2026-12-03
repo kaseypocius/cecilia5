@@ -1,5 +1,26 @@
 # Cecilia 5 Test Suites
 
+## December 3, 2026 test results
+
+```sh
+CECILIA_DSP_TESTS=1 PYTHONFAULTHANDLER=1 cecillia/bin/python -B -m unittest discover -s tests -p test_new_synthesis_audio.py -v
+CECILIA_DSP_TESTS=1 PYTHONFAULTHANDLER=1 cecillia/bin/python -B -m unittest discover -s tests -q
+```
+
+Headless discovery with native DSP enabled finished with **197 passed and 68
+skipped** out of 265 tests. All six offline engine scenarios passed.
+
+Six native tests cover the new modules through offline single-pass and chunk
+renders and the live graph on pyo's manual backend. The tests compare float32
+captures within `2e-6` away from transport fades and pace live edits at
+256 samples per buffer. Coverage includes pick position, decay, dispersion and
+coupling, PADsynth bandwidth and stereo output, editable partial profiles with
+Hasegawa ratios, live switching between three attractors, mass–spring motion and
+scrubbing, and separate partial and noise processing. Resynthesis checks also
+cover reverse playback and a 65,536-sample FFT.
+[Synthesis tests](test_new_synthesis_audio.py)
+[Module controls and synthesis sources](../whatsnew.md#six-synthesis-modules--december-3-2026)
+
 ## December 1, 2026 test results
 
 ```sh

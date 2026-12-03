@@ -1,0 +1,64 @@
+ATTRACTORS = {"Lorenz": Lorenz, "Rössler": Rossler, "Chen–Lee": ChenLee}
+
+
+class Module(BaseModule):
+    """
+    "Direct audio from three chaotic attractors"
+
+    Description
+
+    Uses the X and Y coordinates of the selected attractor as audio.
+    The systems can produce pitched bands, clicks and broadband textures
+    as their speed and dynamics vary. The attractors keep running during
+    a switch so the new sound can fade in smoothly.
+
+    Sliders
+
+        # Speed :
+            Rate of motion in the chosen system.
+        # Chaos :
+            Moves from more periodic to more chaotic behavior.
+        # Drive :
+            Increases the level into a soft saturator.
+        # Cutoff :
+            Low-pass cutoff in Hz after the saturator.
+        # Stereo Width :
+            Introduces the Y coordinate in the right channel.
+
+    Graph Only
+
+        # Overall Amplitude :
+            Amplitude curve over the performance duration.
+
+    Popups & Toggles
+
+        # Attractor :
+            Switch between Lorenz, Rössler and Chen–Lee during playback.
+    """
+
+    def __init__(self):
+        super().__init__()
+        self.attractors = [system(pitch=self.speed, chaos=self.chaos, stereo=True)
+                           for system in ATTRACTORS.values()]
+        self.coordinates = InputFader(self.attractors[self.attractor_index])
+        driven = Tanh(DCBlock(self.coordinates, mul=self.drive))
+        filtered = ButLP(driven, freq=Clip(self.cutoff, min=100, max=0.45 * self.sr))
+        left = filtered[0]
+        right = Interp(left, filtered[1], self.width)
+        self.out = Sig([left if channel % 2 == 0 else right for channel in range(self.nchnls)],
+                       mul=0.58 * self.env)
+
+    def attractor(self, index, value):
+        self.coordinates.setInput(self.attractors[index], fadetime=0.05)
+
+
+Interface = [
+    cgraph(name="env", label="Overall Amplitude", func=[(0, 1), (1, 1)], col="blue"),
+    cslider(name="speed", label="Speed", min=0.02, max=1, init=0.53, rel="log", col="blue"),
+    cslider(name="chaos", label="Chaos", min=0, max=1, init=0.56, col="orange"),
+    cslider(name="drive", label="Drive", min=0.25, max=8, init=2, rel="log", half=True, col="orange"),
+    cslider(name="cutoff", label="Cutoff", min=200, max=18000, init=7500,
+            rel="log", unit="Hz", half=True, col="blue"),
+    cslider(name="width", label="Stereo Width", min=0, max=1, init=0.8, col="green"),
+    cpopup(name="attractor", label="Attractor", value=list(ATTRACTORS), init="Lorenz"),
+]

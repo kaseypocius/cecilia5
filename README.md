@@ -15,9 +15,10 @@ Cecilia comes with a rich library of original built-in modules for pitch shiftin
 This build includes upstream 5.5.1 session-path fixes and desktop registration,
 along with new synthesis, polyphony, spectral processing and offline-render features.
 
-- Eight new instruments bring the library to 77 built-in modules. Open
-  **File → Modules → Synthesis** for subtractive synthesis, formants, hard sync,
-  wave terrain, modal percussion, material morphing and wavetable synthesis.
+- The library has 83 built-in modules. Open **File → Modules → Synthesis**
+  for **PluckedString**, **SpectralPad**, **PartialMorph**, **ChaosSynth**,
+  **ScannedSynth** and **SinusoidalNoiseResynth**.
+  [December 3 module controls and sources](whatsnew.md#six-synthesis-modules--december-3-2026)
   [December 1 changes](whatsnew.md#synthesis-polyphony-and-fft-windows--december-1-2026)
 
 - **WavetableMorph** and **UltimateWavetable** read custom carrier files from
@@ -125,6 +126,9 @@ python3 -m unittest discover -s tests -v
 # Run full discovery with synthesis and spectral DSP checks
 CECILIA_DSP_TESTS=1 python3 -m unittest discover -s tests -v
 
+# Test the six new modules through offline rendering and the live graph
+CECILIA_DSP_TESTS=1 python3 -m unittest discover -s tests -p test_new_synthesis_audio.py -v
+
 # Run offline multithread engine test suite
 python3 tests/test_offline_engine.py
 
@@ -144,10 +148,9 @@ cecillia/bin/python tests/check_multichannel_formats.py --report-prefix multicha
 CECILIA_GUI_TESTS=1 python3 tests/test_offline_ui.py
 ```
 
-The December 1 test run finished with **191 passed and 68 skipped** in headless
-discovery with native DSP checks enabled. The 65,536-sample Spectrum display
-passed a desktop check with linear and logarithmic zoom. The opt-in desktop
-suites reproduced failures found on the pre-FFT baseline. [Test results](tests/README.md#december-1-2026-test-results)
+The December 3 headless run finished with **197 passed and 68 skipped**. All six
+new modules passed single-pass rendering, chunk replay and live DSP tests on
+pyo's manual backend. [Test results](tests/README.md#december-3-2026-test-results)
 
 The recorded 69-module format audit passed **552/552 cases**, with **10 audible
 diagnostics** for silent init cases and **300 repeated pitch-module renders**.

@@ -22,7 +22,7 @@ from .constants import *
 from .API_interface import *
 from .Polyphony import HASEGAWA_POPUPS, hasegawa_spread
 from .Session import ModuleInstance, bind_instance, instance_context
-from . import Wavetable
+from . import SinusoidalAnalysis, Wavetable
 
 if CeciliaLib.getVar("samplePrecision") == '64 bit':
     from pyo64 import *

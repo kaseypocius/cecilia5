@@ -89,7 +89,7 @@ class WavetableBank:
             for row, partials in enumerate(BUILTIN_PARTIALS):
                 harmonics[row, 1:len(partials) + 1] = -0.5j * np.asarray(partials)
         else:
-            bands = HARMONIC_BANDS
+            bands = tuple(sorted({min(count, harmonics.shape[1] - 1) for count in HARMONIC_BANDS}))
         if len(harmonics) == 1:
             harmonics = np.repeat(harmonics, 2, axis=0)
 
