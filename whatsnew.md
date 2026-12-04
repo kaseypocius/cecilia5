@@ -1,5 +1,15 @@
 # Changes #
 
+## Mosaïque concatenative synthesis — December 4, 2026
+
+**MosaiqueConcat** plays slices from an exported Mosaïque corpus. Automate XYZ
+position, neighbor count, slice rate, duration, transposition, and edge fades.
+A companion Max patch can look up live matches using the Server's shared
+`Corpus3D` dataset. Cecilia plays the source audio, and offline renders match
+against the saved export using the same controls.
+[Module](Resources/modules/Synthesis/MosaiqueConcat.c5)
+[Bridge setup and sources](integrations/mosaique/README.md)
+
 ## Physical-modeling effects and multichannel synthesis — December 3, 2026
 
 ### Updated synthesis controls

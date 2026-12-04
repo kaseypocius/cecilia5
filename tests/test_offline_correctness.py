@@ -19,6 +19,7 @@ from Resources.OfflineRender import (
     RenderSettings,
     _read_wav_float64,
     _write_wav_float32,
+    apply_sound_to_snapshot,
 )
 
 
@@ -472,6 +473,162 @@ class TestCancellationAndProcessCleanup(unittest.TestCase):
         sum_next = mgr_next.run_blocking([RenderJob("j_next", "Next", out_next, snap_short, master_output=True)])
         self.assertEqual(sum_next.completed, 1, "Subsequent render job failed to complete after cancellation")
         self.assertTrue(os.path.exists(out_next), "Subsequent job did not write output file")
+
+
+class TestWavetableBankTeardown(unittest.TestCase):
+    """Test 6: Regression coverage for WavetableBank (NewMatrix/MatrixPointer) tap, branch, and merged-chain teardown."""
+
+    WAVETABLE_MODULES = (
+        ("ScannedSynth", "Resources/modules/Synthesis/ScannedSynth.c5", ()),
+        ("WavetableMorph", "Resources/modules/Synthesis/WavetableMorph.c5", ("tablea", "tableb")),
+        ("UltimateWavetable", "Resources/modules/Synthesis/UltimateWavetable.c5", ("tablea", "tableb")),
+    )
+
+    @classmethod
+    def setUpClass(cls):
+        cls.work = tempfile.mkdtemp(prefix="cec_wt_teardown_")
+        cls.sr = 44100
+        cls.channels = 4
+        cls.frames = int(0.6 * cls.sr) + 17
+        t = np.arange(cls.sr, dtype=np.float64) / cls.sr
+        sig = np.array([
+            0.06 * np.sin(2 * np.pi * f * t) + 0.025 * np.sin(2 * np.pi * (f * 3) * t)
+            for f in (137, 251, 389, 503)
+        ])
+        cls.table_wav = os.path.join(cls.work, "table_source.wav")
+        _write_wav_float32(sig, cls.table_wav, cls.sr)
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.work, ignore_errors=True)
+
+    def _snapshot(self, mod_rel, file_inputs):
+        snap = {
+            "source_id": "a", "source_ids": ["a"], "connections": [], "output_connections": ["a"],
+            "positions": {"a": [0, 0]}, "muted_ids": [], "selected_id": "a", "view": "graph",
+            "modules": [{
+                "id": "a", "module_path": os.path.join(ROOT, mod_rel), "builtin": True, "preset": "init",
+                "settings": {
+                    "userInputs": {
+                        name: {"type": "cfilein", "mode": 0, "loopMode": 0, "optional": True}
+                        for name in file_inputs
+                    },
+                    "userSliders": {}, "userTogglePopups": {}, "userGraph": {},
+                },
+            }],
+            "output": {
+                "totalTime": self.frames / self.sr, "nchnls": self.channels, "gainSlider": -6.0,
+                "audioFileType": "wav", "sampSize": 3, "startOffset": 0.0, "plugins": {}, "userGraph": {},
+            },
+        }
+        for name in file_inputs:
+            snap = apply_sound_to_snapshot(snap, self.table_wav, input_name=name)
+        return snap
+
+    def _assert_valid_audio(self, path):
+        data = _read_wav_float64(path)
+        self.assertIsNotNone(data, f"Missing audio output: {path}")
+        self.assertEqual(data.shape, (self.channels, self.frames))
+        self.assertTrue(np.isfinite(data).all(), f"Non-finite samples in {path}")
+        self.assertGreater(float(np.max(np.abs(data))), 1e-6, f"Unexpected silent output in {path}")
+        return data
+
+    def test_wavetable_bank_taps_and_disjoint_branches_teardown_cleanly(self):
+        settings_single = RenderSettings(
+            sr=self.sr, nchnls=self.channels, buffersize=256, num_threads=2,
+            accel_mode="single", global_fade=0.005, samp_size=3, crossfade=0.05,
+        )
+        settings_chunks = RenderSettings(
+            sr=self.sr, nchnls=self.channels, buffersize=256, num_threads=2,
+            accel_mode="chunks", global_fade=0.005, samp_size=3, crossfade=0.05,
+        )
+        settings_branches = RenderSettings(
+            sr=self.sr, nchnls=self.channels, buffersize=256, num_threads=2,
+            accel_mode="branches", global_fade=0.005, samp_size=3, crossfade=0.05,
+        )
+
+        for label, mod_rel, file_inputs in self.WAVETABLE_MODULES:
+            with self.subTest(module=label):
+                snap = self._snapshot(mod_rel, file_inputs)
+                single_out = os.path.join(self.work, f"{label}_single.wav")
+                single_tap = os.path.join(self.work, f"{label}_single_a.wav")
+                sum_s = OfflineRenderManager(settings_single).run_blocking([
+                    RenderJob(f"{label}_s", label, single_out, snap, module_outputs={"a": single_tap})
+                ])
+                self.assertEqual(sum_s.failed, 0, f"{label} single+tap failed: {sum_s.jobs[0].error}")
+
+                chunk_out = os.path.join(self.work, f"{label}_chunks.wav")
+                chunk_tap = os.path.join(self.work, f"{label}_chunks_a.wav")
+                sum_c = OfflineRenderManager(settings_chunks).run_blocking([
+                    RenderJob(f"{label}_c", label, chunk_out, snap, module_outputs={"a": chunk_tap})
+                ])
+                self.assertEqual(sum_c.failed, 0, f"{label} chunks+tap failed: {sum_c.jobs[0].error}")
+
+                s_master = self._assert_valid_audio(single_out)
+                s_tap = self._assert_valid_audio(single_tap)
+                c_master = self._assert_valid_audio(chunk_out)
+                c_tap = self._assert_valid_audio(chunk_tap)
+                self.assertLessEqual(float(np.max(np.abs(s_master - c_master))), 2e-6)
+                self.assertLessEqual(float(np.max(np.abs(s_tap - c_tap))), 2e-6)
+
+                # Two disjoint branches: serial single-pass vs parallel branches + stems
+                branch_snap = copy.deepcopy(snap)
+                branch_snap["modules"].append(dict(copy.deepcopy(branch_snap["modules"][0]), id="b"))
+                branch_snap["source_ids"].append("b")
+                branch_snap["output_connections"].append("b")
+                branch_snap["positions"]["b"] = [0, 100]
+
+                serial_out = os.path.join(self.work, f"{label}_serial_branches.wav")
+                parallel_out = os.path.join(self.work, f"{label}_parallel_branches.wav")
+                sum_sb = OfflineRenderManager(settings_single).run_blocking([
+                    RenderJob(f"{label}_sb", label, serial_out, branch_snap)
+                ])
+                self.assertEqual(sum_sb.failed, 0, f"{label} serial branches failed: {sum_sb.jobs[0].error}")
+
+                parallel_job = RenderJob(f"{label}_pb", label, parallel_out, branch_snap, export_stems=True)
+                sum_pb = OfflineRenderManager(settings_branches).run_blocking([parallel_job])
+                self.assertEqual(sum_pb.failed, 0, f"{label} parallel branches failed: {sum_pb.jobs[0].error}")
+                self.assertEqual(len(parallel_job.stem_paths), 2)
+
+                sb_data = self._assert_valid_audio(serial_out)
+                pb_data = self._assert_valid_audio(parallel_out)
+                for stem in parallel_job.stem_paths:
+                    self._assert_valid_audio(stem)
+                self.assertLessEqual(float(np.max(np.abs(sb_data - pb_data))), 2e-6)
+
+    def test_wavetable_bank_merged_into_downstream_effect_with_taps(self):
+        disto_path = os.path.join(ROOT, "Resources/modules/Dynamics/Distortion.c5")
+        settings = RenderSettings(
+            sr=self.sr, nchnls=self.channels, buffersize=256, num_threads=1,
+            accel_mode="single", global_fade=0.005, samp_size=3,
+        )
+        for label, mod_rel, file_inputs in self.WAVETABLE_MODULES:
+            with self.subTest(module=label):
+                snap = self._snapshot(mod_rel, file_inputs)
+                snap["modules"].append(dict(copy.deepcopy(snap["modules"][0]), id="b"))
+                snap["modules"].append({
+                    "id": "c", "module_path": disto_path, "builtin": True, "preset": "init",
+                    "settings": {
+                        "userInputs": {"snd": {"type": "csampler", "mode": 0, "loopMode": 0}},
+                        "userSliders": {}, "userTogglePopups": {}, "userGraph": {},
+                    },
+                })
+                snap["source_ids"].append("b")
+                snap["connections"] = [["a", "c"], ["b", "c"]]
+                snap["output_connections"] = ["c"]
+                snap["positions"]["b"] = [0, 100]
+                snap["positions"]["c"] = [120, 50]
+
+                out_path = os.path.join(self.work, f"{label}_merged.wav")
+                tap_a = os.path.join(self.work, f"{label}_merged_a.wav")
+                tap_c = os.path.join(self.work, f"{label}_merged_c.wav")
+                summary = OfflineRenderManager(settings).run_blocking([
+                    RenderJob(f"{label}_m", label, out_path, snap, module_outputs={"a": tap_a, "c": tap_c})
+                ])
+                self.assertEqual(summary.failed, 0, f"{label} merged chain failed: {summary.jobs[0].error}")
+                self._assert_valid_audio(out_path)
+                self._assert_valid_audio(tap_a)
+                self._assert_valid_audio(tap_c)
 
 
 if __name__ == "__main__":

@@ -1,9 +1,9 @@
 {
-  "modules": 69,
-  "passed": 69,
+  "modules": 89,
+  "passed": 89,
   "failed": 0,
   "inconclusive": 0,
-  "elapsed_seconds": 259.9,
+  "elapsed_seconds": 280.41,
   "sample_rate": 44100,
   "frames": 176417,
   "channels": 4,
@@ -552,12 +552,12 @@
         "parallel_routing": {
           "max_error": 7.450580596923828e-09,
           "seam_max_error": 3.725290298461914e-09,
-          "rms_error": 6.604884065157365e-10,
+          "rms_error": 6.57421641941347e-10,
           "pass": true
         }
       },
       "errors": [],
-      "peak": 0.0772242546081543,
+      "peak": 0.06958433240652084,
       "status": "pass"
     },
     {
@@ -668,12 +668,41 @@
         "parallel_routing": {
           "max_error": 7.450580596923828e-09,
           "seam_max_error": 3.725290298461914e-09,
-          "rms_error": 5.587376135789725e-10,
+          "rms_error": 5.578501284783288e-10,
           "pass": true
         }
       },
       "errors": [],
-      "peak": 0.04762165993452072,
+      "peak": 0.049668073654174805,
+      "status": "pass"
+    },
+    {
+      "module": "Multiband/MultiBandMaterialResonator.c5",
+      "checks": {
+        "single_master_and_tap_format": true,
+        "chunk_master_and_tap_format": true,
+        "chunks_master": {
+          "max_error": 0.0,
+          "seam_max_error": 0.0,
+          "rms_error": 0.0,
+          "pass": true
+        },
+        "chunks_a": {
+          "max_error": 0.0,
+          "seam_max_error": 0.0,
+          "rms_error": 0.0,
+          "pass": true
+        },
+        "branch_stem_formats": true,
+        "parallel_routing": {
+          "max_error": 3.725290298461914e-09,
+          "seam_max_error": 3.725290298461914e-09,
+          "rms_error": 5.80424406233407e-10,
+          "pass": true
+        }
+      },
+      "errors": [],
+      "peak": 0.09584624320268631,
       "status": "pass"
     },
     {
@@ -706,6 +735,64 @@
       "status": "pass"
     },
     {
+      "module": "Multiband/MultiBandScannedBody.c5",
+      "checks": {
+        "single_master_and_tap_format": true,
+        "chunk_master_and_tap_format": true,
+        "chunks_master": {
+          "max_error": 0.0,
+          "seam_max_error": 0.0,
+          "rms_error": 0.0,
+          "pass": true
+        },
+        "chunks_a": {
+          "max_error": 0.0,
+          "seam_max_error": 0.0,
+          "rms_error": 0.0,
+          "pass": true
+        },
+        "branch_stem_formats": true,
+        "parallel_routing": {
+          "max_error": 1.4901161193847656e-08,
+          "seam_max_error": 1.4901161193847656e-08,
+          "rms_error": 5.825987002883141e-10,
+          "pass": true
+        }
+      },
+      "errors": [],
+      "peak": 0.09706693142652512,
+      "status": "pass"
+    },
+    {
+      "module": "Multiband/MultiBandStringResonator.c5",
+      "checks": {
+        "single_master_and_tap_format": true,
+        "chunk_master_and_tap_format": true,
+        "chunks_master": {
+          "max_error": 0.0,
+          "seam_max_error": 0.0,
+          "rms_error": 0.0,
+          "pass": true
+        },
+        "chunks_a": {
+          "max_error": 0.0,
+          "seam_max_error": 0.0,
+          "rms_error": 0.0,
+          "pass": true
+        },
+        "branch_stem_formats": true,
+        "parallel_routing": {
+          "max_error": 3.725290298461914e-09,
+          "seam_max_error": 3.725290298461914e-09,
+          "rms_error": 5.745362051152688e-10,
+          "pass": true
+        }
+      },
+      "errors": [],
+      "peak": 0.09523263573646545,
+      "status": "pass"
+    },
+    {
       "module": "Pitch/ChordMaker.c5",
       "checks": {
         "single_master_and_tap_format": true,
@@ -726,12 +813,12 @@
         "parallel_routing": {
           "max_error": 7.450580596923828e-09,
           "seam_max_error": 7.450580596923828e-09,
-          "rms_error": 9.198662193359284e-10,
+          "rms_error": 9.213713296321771e-10,
           "pass": true
         }
       },
       "errors": [],
-      "peak": 0.08252488821744919,
+      "peak": 0.0718381479382515,
       "status": "pass"
     },
     {
@@ -812,13 +899,13 @@
         "branch_stem_formats": true,
         "parallel_routing": {
           "max_error": 3.725290298461914e-09,
-          "seam_max_error": 3.725290298461914e-09,
-          "rms_error": 4.735285013078408e-10,
+          "seam_max_error": 1.862645149230957e-09,
+          "rms_error": 4.73588183207695e-10,
           "pass": true
         }
       },
       "errors": [],
-      "peak": 0.03241414576768875,
+      "peak": 0.03561028838157654,
       "status": "pass"
     },
     {
@@ -1021,13 +1108,42 @@
         "branch_stem_formats": true,
         "parallel_routing": {
           "max_error": 7.450580596923828e-09,
-          "seam_max_error": 3.725290298461914e-09,
-          "rms_error": 5.625046134032535e-10,
+          "seam_max_error": 7.450580596923828e-09,
+          "rms_error": 9.991292125105463e-10,
           "pass": true
         }
       },
       "errors": [],
-      "peak": 0.02726726047694683,
+      "peak": 0.04005467891693115,
+      "status": "pass"
+    },
+    {
+      "module": "Resonators&Verbs/MaterialResonator.c5",
+      "checks": {
+        "single_master_and_tap_format": true,
+        "chunk_master_and_tap_format": true,
+        "chunks_master": {
+          "max_error": 0.0,
+          "seam_max_error": 0.0,
+          "rms_error": 0.0,
+          "pass": true
+        },
+        "chunks_a": {
+          "max_error": 0.0,
+          "seam_max_error": 0.0,
+          "rms_error": 0.0,
+          "pass": true
+        },
+        "branch_stem_formats": true,
+        "parallel_routing": {
+          "max_error": 3.725290298461914e-09,
+          "seam_max_error": 1.862645149230957e-09,
+          "rms_error": 4.871640194873465e-10,
+          "pass": true
+        }
+      },
+      "errors": [],
+      "peak": 0.07958479225635529,
       "status": "pass"
     },
     {
@@ -1086,6 +1202,64 @@
       },
       "errors": [],
       "peak": 0.023977044969797134,
+      "status": "pass"
+    },
+    {
+      "module": "Resonators&Verbs/ScannedBody.c5",
+      "checks": {
+        "single_master_and_tap_format": true,
+        "chunk_master_and_tap_format": true,
+        "chunks_master": {
+          "max_error": 0.0,
+          "seam_max_error": 0.0,
+          "rms_error": 0.0,
+          "pass": true
+        },
+        "chunks_a": {
+          "max_error": 0.0,
+          "seam_max_error": 0.0,
+          "rms_error": 0.0,
+          "pass": true
+        },
+        "branch_stem_formats": true,
+        "parallel_routing": {
+          "max_error": 7.450580596923828e-09,
+          "seam_max_error": 7.450580596923828e-09,
+          "rms_error": 4.968014839314373e-10,
+          "pass": true
+        }
+      },
+      "errors": [],
+      "peak": 0.07959524542093277,
+      "status": "pass"
+    },
+    {
+      "module": "Resonators&Verbs/StringResonator.c5",
+      "checks": {
+        "single_master_and_tap_format": true,
+        "chunk_master_and_tap_format": true,
+        "chunks_master": {
+          "max_error": 0.0,
+          "seam_max_error": 0.0,
+          "rms_error": 0.0,
+          "pass": true
+        },
+        "chunks_a": {
+          "max_error": 0.0,
+          "seam_max_error": 0.0,
+          "rms_error": 0.0,
+          "pass": true
+        },
+        "branch_stem_formats": true,
+        "parallel_routing": {
+          "max_error": 7.450580596923828e-09,
+          "seam_max_error": 7.450580596923828e-09,
+          "rms_error": 4.3590201808476443e-10,
+          "pass": true
+        }
+      },
+      "errors": [],
+      "peak": 0.07930853962898254,
       "status": "pass"
     },
     {
@@ -1200,15 +1374,15 @@
         },
         "branch_stem_formats": true,
         "parallel_routing": {
-          "max_error": 0.0,
-          "seam_max_error": 0.0,
-          "rms_error": 0.0,
+          "max_error": 3.725290298461914e-09,
+          "seam_max_error": 1.862645149230957e-09,
+          "rms_error": 3.13945536921773e-10,
           "pass": true
         }
       },
       "errors": [],
-      "peak": 0.0,
-      "status": "pass_with_diagnostic",
+      "peak": 0.01324029453098774,
+      "status": "pass",
       "diagnostic": {
         "module": "Spectral/BinWarper.c5",
         "checks": {
@@ -1228,14 +1402,14 @@
           },
           "branch_stem_formats": true,
           "parallel_routing": {
-            "max_error": 1.4901161193847656e-08,
+            "max_error": 2.9802322387695312e-08,
             "seam_max_error": 1.4901161193847656e-08,
-            "rms_error": 2.193110506830097e-09,
+            "rms_error": 2.2197679801295946e-09,
             "pass": true
           }
         },
         "errors": [],
-        "peak": 0.0984458327293396,
+        "peak": 0.10151294618844986,
         "status": "pass"
       },
       "diagnostic_fixture": "0.5-second source, 3x amplitude"
@@ -1492,15 +1666,15 @@
         },
         "branch_stem_formats": true,
         "parallel_routing": {
-          "max_error": 0.0,
-          "seam_max_error": 0.0,
-          "rms_error": 0.0,
+          "max_error": 7.450580596923828e-09,
+          "seam_max_error": 3.725290298461914e-09,
+          "rms_error": 6.918733229974035e-10,
           "pass": true
         }
       },
       "errors": [],
-      "peak": 0.0,
-      "status": "pass_with_diagnostic",
+      "peak": 0.0313391387462616,
+      "status": "pass",
       "diagnostic": {
         "module": "Spectral/SpectralWarper.c5",
         "checks": {
@@ -1522,12 +1696,12 @@
           "parallel_routing": {
             "max_error": 1.4901161193847656e-08,
             "seam_max_error": 1.4901161193847656e-08,
-            "rms_error": 2.2305671703275934e-09,
+            "rms_error": 2.3106785417113385e-09,
             "pass": true
           }
         },
         "errors": [],
-        "peak": 0.11626621335744858,
+        "peak": 0.09244053810834885,
         "status": "pass"
       },
       "diagnostic_fixture": "0.5-second source, 3x amplitude"
@@ -1679,6 +1853,35 @@
       "status": "pass"
     },
     {
+      "module": "Synthesis/ChaosSynth.c5",
+      "checks": {
+        "single_master_and_tap_format": true,
+        "chunk_master_and_tap_format": true,
+        "chunks_master": {
+          "max_error": 0.0,
+          "seam_max_error": 0.0,
+          "rms_error": 0.0,
+          "pass": true
+        },
+        "chunks_a": {
+          "max_error": 0.0,
+          "seam_max_error": 0.0,
+          "rms_error": 0.0,
+          "pass": true
+        },
+        "branch_stem_formats": true,
+        "parallel_routing": {
+          "max_error": 5.960464477539063e-08,
+          "seam_max_error": 2.9802322387695312e-08,
+          "rms_error": 7.64176837517647e-09,
+          "pass": true
+        }
+      },
+      "errors": [],
+      "peak": 0.2727470397949219,
+      "status": "pass"
+    },
+    {
       "module": "Synthesis/CrossFreqMod.c5",
       "checks": {
         "single_master_and_tap_format": true,
@@ -1705,6 +1908,35 @@
       },
       "errors": [],
       "peak": 0.10023542493581772,
+      "status": "pass"
+    },
+    {
+      "module": "Synthesis/FormantSynth.c5",
+      "checks": {
+        "single_master_and_tap_format": true,
+        "chunk_master_and_tap_format": true,
+        "chunks_master": {
+          "max_error": 0.0,
+          "seam_max_error": 0.0,
+          "rms_error": 0.0,
+          "pass": true
+        },
+        "chunks_a": {
+          "max_error": 0.0,
+          "seam_max_error": 0.0,
+          "rms_error": 0.0,
+          "pass": true
+        },
+        "branch_stem_formats": true,
+        "parallel_routing": {
+          "max_error": 2.9802322387695312e-08,
+          "seam_max_error": 1.4901161193847656e-08,
+          "rms_error": 3.022931985823679e-09,
+          "pass": true
+        }
+      },
+      "errors": [],
+      "peak": 0.15521252155303955,
       "status": "pass"
     },
     {
@@ -1737,6 +1969,151 @@
       "status": "pass"
     },
     {
+      "module": "Synthesis/HardSync.c5",
+      "checks": {
+        "single_master_and_tap_format": true,
+        "chunk_master_and_tap_format": true,
+        "chunks_master": {
+          "max_error": 0.0,
+          "seam_max_error": 0.0,
+          "rms_error": 0.0,
+          "pass": true
+        },
+        "chunks_a": {
+          "max_error": 0.0,
+          "seam_max_error": 0.0,
+          "rms_error": 0.0,
+          "pass": true
+        },
+        "branch_stem_formats": true,
+        "parallel_routing": {
+          "max_error": 5.960464477539063e-08,
+          "seam_max_error": 5.960464477539063e-08,
+          "rms_error": 6.4340322595639105e-09,
+          "pass": true
+        }
+      },
+      "errors": [],
+      "peak": 0.20916980504989624,
+      "status": "pass"
+    },
+    {
+      "module": "Synthesis/ModalMorph.c5",
+      "checks": {
+        "single_master_and_tap_format": true,
+        "chunk_master_and_tap_format": true,
+        "chunks_master": {
+          "max_error": 0.0,
+          "seam_max_error": 0.0,
+          "rms_error": 0.0,
+          "pass": true
+        },
+        "chunks_a": {
+          "max_error": 0.0,
+          "seam_max_error": 0.0,
+          "rms_error": 0.0,
+          "pass": true
+        },
+        "branch_stem_formats": true,
+        "parallel_routing": {
+          "max_error": 7.450580596923828e-09,
+          "seam_max_error": 3.725290298461914e-09,
+          "rms_error": 6.685875993549536e-10,
+          "pass": true
+        }
+      },
+      "errors": [],
+      "peak": 0.038098499178886414,
+      "status": "pass"
+    },
+    {
+      "module": "Synthesis/ModalPercussion.c5",
+      "checks": {
+        "single_master_and_tap_format": true,
+        "chunk_master_and_tap_format": true,
+        "chunks_master": {
+          "max_error": 0.0,
+          "seam_max_error": 0.0,
+          "rms_error": 0.0,
+          "pass": true
+        },
+        "chunks_a": {
+          "max_error": 0.0,
+          "seam_max_error": 0.0,
+          "rms_error": 0.0,
+          "pass": true
+        },
+        "branch_stem_formats": true,
+        "parallel_routing": {
+          "max_error": 7.450580596923828e-09,
+          "seam_max_error": 7.450580596923828e-09,
+          "rms_error": 1.0695849845949912e-09,
+          "pass": true
+        }
+      },
+      "errors": [],
+      "peak": 0.04203309863805771,
+      "status": "pass"
+    },
+    {
+      "module": "Synthesis/PartialMorph.c5",
+      "checks": {
+        "single_master_and_tap_format": true,
+        "chunk_master_and_tap_format": true,
+        "chunks_master": {
+          "max_error": 0.0,
+          "seam_max_error": 0.0,
+          "rms_error": 0.0,
+          "pass": true
+        },
+        "chunks_a": {
+          "max_error": 0.0,
+          "seam_max_error": 0.0,
+          "rms_error": 0.0,
+          "pass": true
+        },
+        "branch_stem_formats": true,
+        "parallel_routing": {
+          "max_error": 5.960464477539063e-08,
+          "seam_max_error": 7.450580596923828e-09,
+          "rms_error": 4.392935716581555e-09,
+          "pass": true
+        }
+      },
+      "errors": [],
+      "peak": 0.29539182782173157,
+      "status": "pass"
+    },
+    {
+      "module": "Synthesis/PluckedString.c5",
+      "checks": {
+        "single_master_and_tap_format": true,
+        "chunk_master_and_tap_format": true,
+        "chunks_master": {
+          "max_error": 0.0,
+          "seam_max_error": 0.0,
+          "rms_error": 0.0,
+          "pass": true
+        },
+        "chunks_a": {
+          "max_error": 0.0,
+          "seam_max_error": 0.0,
+          "rms_error": 0.0,
+          "pass": true
+        },
+        "branch_stem_formats": true,
+        "parallel_routing": {
+          "max_error": 2.9802322387695312e-08,
+          "seam_max_error": 1.4901161193847656e-08,
+          "rms_error": 1.1788032816993456e-09,
+          "pass": true
+        }
+      },
+      "errors": [],
+      "peak": 0.18402588367462158,
+      "status": "pass"
+    },
+    {
       "module": "Synthesis/Pulsar.c5",
       "checks": {
         "single_master_and_tap_format": true,
@@ -1763,6 +2140,93 @@
       },
       "errors": [],
       "peak": 0.09363666921854019,
+      "status": "pass"
+    },
+    {
+      "module": "Synthesis/ScannedSynth.c5",
+      "checks": {
+        "single_master_and_tap_format": true,
+        "chunk_master_and_tap_format": true,
+        "chunks_master": {
+          "max_error": 0.0,
+          "seam_max_error": 0.0,
+          "rms_error": 0.0,
+          "pass": true
+        },
+        "chunks_a": {
+          "max_error": 0.0,
+          "seam_max_error": 0.0,
+          "rms_error": 0.0,
+          "pass": true
+        },
+        "branch_stem_formats": true,
+        "parallel_routing": {
+          "max_error": 2.9802322387695312e-08,
+          "seam_max_error": 7.450580596923828e-09,
+          "rms_error": 2.0168956594451823e-09,
+          "pass": true
+        }
+      },
+      "errors": [],
+      "peak": 0.29678305983543396,
+      "status": "pass"
+    },
+    {
+      "module": "Synthesis/SinusoidalNoiseResynth.c5",
+      "checks": {
+        "single_master_and_tap_format": true,
+        "chunk_master_and_tap_format": true,
+        "chunks_master": {
+          "max_error": 0.0,
+          "seam_max_error": 0.0,
+          "rms_error": 0.0,
+          "pass": true
+        },
+        "chunks_a": {
+          "max_error": 0.0,
+          "seam_max_error": 0.0,
+          "rms_error": 0.0,
+          "pass": true
+        },
+        "branch_stem_formats": true,
+        "parallel_routing": {
+          "max_error": 7.450580596923828e-09,
+          "seam_max_error": 3.725290298461914e-09,
+          "rms_error": 6.852234630485923e-10,
+          "pass": true
+        }
+      },
+      "errors": [],
+      "peak": 0.032757971435785294,
+      "status": "pass"
+    },
+    {
+      "module": "Synthesis/SpectralPad.c5",
+      "checks": {
+        "single_master_and_tap_format": true,
+        "chunk_master_and_tap_format": true,
+        "chunks_master": {
+          "max_error": 0.0,
+          "seam_max_error": 0.0,
+          "rms_error": 0.0,
+          "pass": true
+        },
+        "chunks_a": {
+          "max_error": 0.0,
+          "seam_max_error": 0.0,
+          "rms_error": 0.0,
+          "pass": true
+        },
+        "branch_stem_formats": true,
+        "parallel_routing": {
+          "max_error": 2.9802322387695312e-08,
+          "seam_max_error": 2.9802322387695312e-08,
+          "rms_error": 3.3452307544136747e-09,
+          "pass": true
+        }
+      },
+      "errors": [],
+      "peak": 0.1833135485649109,
       "status": "pass"
     },
     {
@@ -1865,6 +2329,35 @@
       "status": "pass"
     },
     {
+      "module": "Synthesis/SubtractiveSynth.c5",
+      "checks": {
+        "single_master_and_tap_format": true,
+        "chunk_master_and_tap_format": true,
+        "chunks_master": {
+          "max_error": 0.0,
+          "seam_max_error": 0.0,
+          "rms_error": 0.0,
+          "pass": true
+        },
+        "chunks_a": {
+          "max_error": 0.0,
+          "seam_max_error": 0.0,
+          "rms_error": 0.0,
+          "pass": true
+        },
+        "branch_stem_formats": true,
+        "parallel_routing": {
+          "max_error": 1.4901161193847656e-08,
+          "seam_max_error": 7.450580596923828e-09,
+          "rms_error": 1.6667311272489358e-09,
+          "pass": true
+        }
+      },
+      "errors": [],
+      "peak": 0.06242954730987549,
+      "status": "pass"
+    },
+    {
       "module": "Synthesis/SuperSaw.c5",
       "checks": {
         "single_master_and_tap_format": true,
@@ -1894,6 +2387,35 @@
       "status": "pass"
     },
     {
+      "module": "Synthesis/UltimateWavetable.c5",
+      "checks": {
+        "single_master_and_tap_format": true,
+        "chunk_master_and_tap_format": true,
+        "chunks_master": {
+          "max_error": 0.0,
+          "seam_max_error": 0.0,
+          "rms_error": 0.0,
+          "pass": true
+        },
+        "chunks_a": {
+          "max_error": 0.0,
+          "seam_max_error": 0.0,
+          "rms_error": 0.0,
+          "pass": true
+        },
+        "branch_stem_formats": true,
+        "parallel_routing": {
+          "max_error": 1.4901161193847656e-08,
+          "seam_max_error": 1.4901161193847656e-08,
+          "rms_error": 1.3083058672530912e-09,
+          "pass": true
+        }
+      },
+      "errors": [],
+      "peak": 0.07015945762395859,
+      "status": "pass"
+    },
+    {
       "module": "Synthesis/WaveScanSynth.c5",
       "checks": {
         "single_master_and_tap_format": true,
@@ -1920,6 +2442,64 @@
       },
       "errors": [],
       "peak": 0.02130209654569626,
+      "status": "pass"
+    },
+    {
+      "module": "Synthesis/WaveTerrain.c5",
+      "checks": {
+        "single_master_and_tap_format": true,
+        "chunk_master_and_tap_format": true,
+        "chunks_master": {
+          "max_error": 0.0,
+          "seam_max_error": 0.0,
+          "rms_error": 0.0,
+          "pass": true
+        },
+        "chunks_a": {
+          "max_error": 0.0,
+          "seam_max_error": 0.0,
+          "rms_error": 0.0,
+          "pass": true
+        },
+        "branch_stem_formats": true,
+        "parallel_routing": {
+          "max_error": 2.9802322387695312e-08,
+          "seam_max_error": 2.9802322387695312e-08,
+          "rms_error": 4.008543408917173e-09,
+          "pass": true
+        }
+      },
+      "errors": [],
+      "peak": 0.11659662425518036,
+      "status": "pass"
+    },
+    {
+      "module": "Synthesis/WavetableMorph.c5",
+      "checks": {
+        "single_master_and_tap_format": true,
+        "chunk_master_and_tap_format": true,
+        "chunks_master": {
+          "max_error": 0.0,
+          "seam_max_error": 0.0,
+          "rms_error": 0.0,
+          "pass": true
+        },
+        "chunks_a": {
+          "max_error": 0.0,
+          "seam_max_error": 0.0,
+          "rms_error": 0.0,
+          "pass": true
+        },
+        "branch_stem_formats": true,
+        "parallel_routing": {
+          "max_error": 1.4901161193847656e-08,
+          "seam_max_error": 7.450580596923828e-09,
+          "rms_error": 1.997074855034213e-09,
+          "pass": true
+        }
+      },
+      "errors": [],
+      "peak": 0.06205305829644203,
       "status": "pass"
     },
     {

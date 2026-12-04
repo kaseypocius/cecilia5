@@ -451,7 +451,10 @@ def apply_sound_to_snapshot(
     if not user_inputs:
         raise ValueError(f"Module '{os.path.basename(mod_entry['module_path'])}' has no sound inputs.")
 
-    target_inputs = [input_name] if (input_name and input_name in user_inputs) else list(user_inputs.keys())[:1]
+    audio_inputs = [name for name, slot in user_inputs.items() if slot.get('file_type') != 'json']
+    if not audio_inputs or (input_name in user_inputs and input_name not in audio_inputs):
+        raise ValueError(f"Module '{os.path.basename(mod_entry['module_path'])}' needs an audio input for this batch.")
+    target_inputs = [input_name] if input_name in audio_inputs else audio_inputs[:1]
     for name in target_inputs:
         slot = user_inputs[name]
         prev_off = float(slot.get("off" + name, 0.0) or 0.0)
@@ -1125,6 +1128,9 @@ class _HeadlessRenderWorker:
                     info["optional"] = True
                 if w.get("file_only") or w.get("optional"):
                     info["mode"] = 0
+                if w.get("file_type") == "json":
+                    info.update(file_type="json", mode=0)
+                    info["off" + name] = 0.0
                 mock_in = _MockInputWidget(name, wtype, info)
                 cfilein_list.append(mock_in)
                 if wtype == "csampler":
@@ -1364,6 +1370,8 @@ class _HeadlessRenderWorker:
 
         self._last_error = None
         module_recorders = []
+        signals = None
+        output_signals = None
         try:
             instances = chain.active_modules()
             if not instances:
@@ -1465,6 +1473,13 @@ class _HeadlessRenderWorker:
 
             srv.start()
         finally:
+            # pyo's MatrixPointer_base does not INCREF its backing NewMatrix_base.
+            # Keep matrices alive until every PyoObject/ArithmeticDummy consumer
+            # has been destroyed, then release the matrices before srv.shutdown().
+            retained_matrices = [
+                obj for obj in gc.get_objects()
+                if isinstance(obj, self.audio_mod.PyoMatrixObject)
+            ]
             if srv.getIsStarted():
                 srv.stop()
             for _mid, _mpath, rec in module_recorders:
@@ -1472,15 +1487,28 @@ class _HeadlessRenderWorker:
                     rec.stop()
                 except Exception:
                     pass
+            rec = None
+            mod_rec = None
+            raw_rec = None
+            mod_sig = None
             module_recorders.clear()
-            signals = None
-            output_signals = None
-            current_mod = None
+            self.srv_shell.cleanup_module()
             processed = None
+            mod_out = None
+            output_bypass = None
             bypass = None
             fade = None
-            output_bypass = None
-            self.srv_shell.cleanup_module()
+            current_mod = None
+            for mapping in (output_signals, signals):
+                if isinstance(mapping, dict):
+                    for key in reversed(list(mapping)):
+                        del mapping[key]
+            output_signals = None
+            signals = None
+            upstream = None
+            gc.collect()
+            retained_matrices.clear()
+            retained_matrices = None
             gc.collect()
             if srv.getIsBooted():
                 srv.shutdown()

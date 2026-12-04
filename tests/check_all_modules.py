@@ -39,6 +39,9 @@ def inputs_for(path):
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in ('csampler', 'cfilein'):
             name = next(ast.literal_eval(k.value) for k in node.keywords if k.arg == 'name')
             inputs[name] = {'type': node.func.id, 'mode': 0, 'loopMode': 0}
+            for keyword in node.keywords:
+                if keyword.arg == 'file_type':
+                    inputs[name]['file_type'] = ast.literal_eval(keyword.value)
             if any(k.arg == 'optional' and ast.literal_eval(k.value) for k in node.keywords):
                 inputs[name]['optional'] = True
     return inputs
@@ -54,8 +57,9 @@ def snapshot(path, sound):
         'output': {'totalTime': FRAMES / SR, 'nchnls': CHANNELS, 'gainSlider': -6,
                    'startOffset': 0, 'plugins': {}, 'userGraph': {}}}
     if sound is not None:
-        for name in snap['modules'][0]['settings']['userInputs']:
-            snap = apply_sound_to_snapshot(snap, str(sound), input_name=name)
+        for name, slot in snap['modules'][0]['settings']['userInputs'].items():
+            if slot.get('file_type') != 'json':
+                snap = apply_sound_to_snapshot(snap, str(sound), input_name=name)
     return snap
 
 
@@ -105,6 +109,20 @@ def compare(a, b):
 def check_module(path, sound, folder, diagnostic=False):
     row = {'module': str(path.relative_to(ROOT / 'Resources/modules')), 'checks': {}, 'errors': []}
     snap = snapshot(path, sound)
+    if path.stem == 'MosaiqueConcat':
+        from Resources.AudioFileIO import AudioReader
+
+        with AudioReader(sound) as source:
+            info = source.info
+        manifest = folder / 'mosaique.json'
+        manifest.write_text(json.dumps({
+            'Corpus3D': {'data': {'1 1': [0, 0, 0]}},
+            'CorpusInfos': {'data': {'1 1': [info.channels, info.sample_rate,
+                                            1000 * info.frames / info.sample_rate, 0, info.frames - 1, 1]}},
+            'CorpusPath': {'data': {'1 1': str(Path(sound).resolve())}},
+            '1Corpus': {'audioSourcePath': 'absolute'},
+        }), encoding='utf-8')
+        snap['modules'][0]['settings']['userInputs']['manifest']['path'] = str(manifest)
     if diagnostic and path.stem in ('SpectralGate', 'Vectral'):
         snap['modules'][0]['settings']['userSliders']['gthresh'] = [-90, 0, None, 1]
     single = None

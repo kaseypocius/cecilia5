@@ -228,6 +228,11 @@ All offline render settings are fully decoupled from real-time audio DAC server 
 
 ## 9. Verification & Test Suites
 
+MosaiqueConcat renders from the corpus JSON and its source audio even when a
+session is set to **Live Max**. Local XYZ matching follows the render timeline
+for both single-pass and chunked runs. Keep the export with its audio for later
+renders. [Mosaïque setup](integrations/mosaique/README.md)
+
 The six physical effects were verified in single-pass and chunk renders with
 four-channel sources and in a serial effects chain. SpectralPad's two wavetable
 paths, frame size, and file offset are captured in the render snapshot. The

@@ -1,0 +1,195 @@
+"""Load Mosaïque v0.2 corpus metadata without decoding its audio files."""
+
+from dataclasses import dataclass
+import json
+from math import isfinite, sqrt
+from operator import index as integer_index
+from pathlib import Path
+
+import numpy as np
+
+from .AudioFileIO import AudioReader
+
+
+@dataclass(frozen=True)
+class Slice:
+    corpus_id: int
+    slice_id: int
+    path: str
+    start_frame: int
+    frame_count: int
+    sample_rate: int
+    channels: int
+    xyz: tuple[float, float, float]
+
+    @property
+    def duration(self):
+        return self.frame_count / self.sample_rate
+
+
+class Corpus:
+    """One stable index of playable slices from an exported 3D point cloud."""
+
+    def __init__(self, slices, headers):
+        self.slices = tuple(sorted(slices, key=lambda item: (item.corpus_id, item.slice_id)))
+        if not self.slices:
+            raise ValueError('The Mosaïque corpus has no playable 3D points.')
+        self._slices_by_id = {(item.corpus_id, item.slice_id): item for item in self.slices}
+        if len(self._slices_by_id) != len(self.slices):
+            raise ValueError('The Mosaïque corpus contains duplicate slice IDs.')
+        self.audio_files = {str(path): info for path, info in headers.items()}
+        self._xyz = np.asarray([item.xyz for item in self.slices], dtype=np.float64)
+        self._groups = np.asarray([item.corpus_id for item in self.slices])
+        self.corpus_ids = tuple(sorted(set(self._groups.tolist())))
+        self.bounds = tuple(tuple(axis.tolist()) for axis in (self._xyz.min(axis=0), self._xyz.max(axis=0)))
+
+    def get(self, corpus_id, slice_id):
+        return self._slices_by_id.get((corpus_id, slice_id))
+
+    def nearest(self, xyz, k=1, corpora=None):
+        """Return up to k (slice, Euclidean distance) pairs, breaking ties by ID."""
+        point = np.asarray(xyz, dtype=np.float64)
+        if point.shape != (3,) or not np.isfinite(point).all():
+            raise ValueError('A Mosaïque query needs three finite coordinates.')
+        count = integer_index(k)
+        if count < 0:
+            raise ValueError('The neighbor count cannot be negative.')
+        if not count:
+            return ()
+
+        candidates = self._xyz
+        indices = None
+        if corpora is not None:
+            indices = np.flatnonzero(np.isin(self._groups, tuple(corpora)))
+            candidates = candidates[indices]
+        if not len(candidates):
+            return ()
+
+        offsets = candidates - point
+        squared = np.einsum('ij,ij->i', offsets, offsets)
+        closest = (int(squared.argmin()),) if count == 1 else np.argsort(squared, kind='stable')[:count]
+        return tuple((self.slices[i if indices is None else indices[i]], sqrt(squared[i])) for i in closest)
+
+
+def _dataset(document, name):
+    dataset = document.get(name)
+    if not isinstance(dataset, dict) or not isinstance(dataset.get('data'), dict):
+        raise ValueError(f'Mosaïque JSON needs a {name}.data dictionary.')
+    return dataset['data']
+
+
+def _integer(value, description, minimum=0):
+    if (isinstance(value, bool) or not isinstance(value, (int, float))
+            or not minimum <= value < 2**63 or int(value) != value):
+        raise ValueError(f'Invalid {description} in Mosaïque corpus.')
+    return int(value)
+
+
+def _absolute_path(label):
+    path = Path(label).expanduser()
+    if path.is_absolute():
+        return path
+    # Max uses volume:/path on macOS, including when it writes a Save file.
+    volume, separator, tail = label.partition(':/')
+    if separator and len(volume) > 1 and '/' not in volume and '\\' not in volume:
+        mounted = Path('/Volumes') / volume / tail
+        return mounted if mounted.is_file() else Path('/') / tail
+    return None
+
+
+def _audio_path(root, label, layout):
+    if not isinstance(label, str) or not label or '\0' in label:
+        raise ValueError('Invalid audio path in Mosaïque corpus.')
+    absolute = _absolute_path(label)
+    if layout == 'absolute' and absolute is None:
+        raise ValueError(f'Mosaïque source path {label!r} is unavailable on this platform. Export the corpus with its audio.')
+    if absolute is not None and (layout == 'absolute' or layout is None and absolute.is_file()):
+        return absolute.resolve()
+
+    # Native exports store paths such as /Corpus Name/slice.wav, with a
+    # per-corpus relative flag. The leading slash is part of Max's path join.
+    relative = label.replace('\\', '/').lstrip('/')
+    path = (root / relative).resolve()
+    if not path.is_relative_to(root):
+        raise ValueError(f'Mosaïque export audio path escapes its folder: {label!r}')
+    return path
+
+
+def load_corpus(path):
+    """Read Mosaïque Save/Export JSON and validate its source audio headers.
+
+    `CorpusInfos` stores inclusive bounds in Max's concatenated buffer. A
+    native `CorpusPath` identifies the complete original file for each slice,
+    so its local start is zero. Optional `CeciliaAudioBanks` entries map a
+    corpus number to a packed audio file and use the saved bounds directly.
+    """
+    manifest = Path(path).expanduser().resolve()
+    with manifest.open(encoding='utf-8-sig') as source:
+        document = json.load(source)
+    if not isinstance(document, dict):
+        raise ValueError('Mosaïque JSON must contain a corpus dictionary.')
+
+    points = _dataset(document, 'Corpus3D')
+    info = _dataset(document, 'CorpusInfos')
+    banks = document.get('CeciliaAudioBanks', {})
+    if not isinstance(banks, dict):
+        raise ValueError('CeciliaAudioBanks must map corpus IDs to packed audio file paths.')
+    paths = _dataset(document, 'CorpusPath') if 'CorpusPath' in document or not banks else {}
+    headers = {}
+    slices = []
+    for key, coordinates in points.items():
+        try:
+            corpus_id, slice_id = map(int, key.split())
+        except ValueError:
+            raise ValueError(f'Invalid Mosaïque slice ID {key!r}.') from None
+        if corpus_id < 1 or slice_id < 0 or max(corpus_id, slice_id) >= 2**31:
+            raise ValueError(f'Invalid Mosaïque slice ID {key!r}.')
+        values = info.get(key)
+        if not isinstance(values, list) or len(values) != 6:
+            raise ValueError(f'Missing six-column CorpusInfos row for Mosaïque slice {key!r}.')
+        channels = _integer(values[0], f'channel count for slice {key!r}', minimum=1)
+        sample_rate = _integer(values[1], f'sample rate for slice {key!r}', minimum=1)
+        start = _integer(values[3], f'first frame for slice {key!r}')
+        end = _integer(values[4], f'last frame for slice {key!r}', minimum=start)
+        if _integer(values[5], f'corpus number for slice {key!r}', minimum=1) != corpus_id:
+            raise ValueError(f'Corpus number does not match the ID of Mosaïque slice {key!r}.')
+        if (not isinstance(coordinates, list) or len(coordinates) != 3
+                or any(isinstance(value, bool) or not isinstance(value, (float, int))
+                       or not isfinite(value) for value in coordinates)):
+            raise ValueError(f'Invalid Mosaïque XYZ point for slice {key!r}.')
+
+        bank = str(corpus_id) in banks
+        if bank:
+            filename = _audio_path(manifest.parent, banks[str(corpus_id)], None)
+        else:
+            settings = document.get(f'{corpus_id}Corpus', {})
+            label = paths.get(key)
+            if label is None:
+                raise ValueError(f'Missing audio path for Mosaïque slice {key!r}.')
+            layout = settings.get('audioSourcePath') if isinstance(settings, dict) else None
+            filename = _audio_path(manifest.parent, label, layout)
+        if filename not in headers:
+            try:
+                with AudioReader(filename) as reader:
+                    headers[filename] = reader.info
+            except (OSError, RuntimeError) as error:
+                raise ValueError(f'Cannot open audio for Mosaïque slice {key!r}: {filename} ({error})') from error
+        header = headers[filename]
+
+        count = end - start + 1
+        if sample_rate != header.sample_rate:
+            raise ValueError(f'Audio sample rate does not match Mosaïque slice {key!r}: {filename}')
+        if bank:
+            if start + count > header.frames:
+                raise ValueError(f'Mosaïque slice {key!r} exceeds its packed audio file: {filename}')
+        else:
+            # Max stores positions in float32 buffers. Above 2**24, the sum
+            # of the two endpoint rounding errors can span one float32 step.
+            tolerance = 0 if end < 2**24 else 1 << (end.bit_length() - 24)
+            if channels != header.channels or abs(count - header.frames) > tolerance or not header.frames:
+                raise ValueError(f'Audio length or channel count does not match Mosaïque slice {key!r}: {filename}')
+            start, count = 0, header.frames
+
+        slices.append(Slice(corpus_id, slice_id, str(filename), start, count,
+                            sample_rate, header.channels, tuple(map(float, coordinates))))
+    return Corpus(slices, headers)

@@ -1017,7 +1017,7 @@ class OfflineRenderDialog(wx.Frame):
         if CeciliaLib.session.modules:
             src = CeciliaLib.session.source or CeciliaLib.session.modules[0]
             for w in src.interface:
-                if w.get("type") in ("cfilein", "csampler"):
+                if w.get("type") in ("cfilein", "csampler") and w.get("file_type") != "json":
                     slots.append(w["name"])
         self.folder_input_choice.Set(slots)
         self.folder_input_choice.SetSelection(0)
@@ -1355,12 +1355,14 @@ class OfflineRenderDialog(wx.Frame):
                     continue
                 is_primary = in_idx == 0
                 is_source = mod["id"] in source_ids
-                if allow_missing_primary and is_source and is_primary:
+                is_json = info.get('file_type') == 'json'
+                if allow_missing_primary and is_source and is_primary and not is_json:
                     continue
                 required = (not is_primary) or (is_source and int(info.get("mode", 0) or 0) == 0)
                 if required and not os.path.isfile(path):
                     mod_lbl = os.path.splitext(os.path.basename(mod["module_path"]))[0]
-                    return f"Module '{mod_lbl}' requires a valid audio file for input '{name}'."
+                    file_type = 'JSON' if is_json else 'audio'
+                    return f"Module '{mod_lbl}' requires a valid {file_type} file for input '{name}'."
         return None
 
     def _collect_settings(self) -> RenderSettings:

@@ -15,7 +15,11 @@ Cecilia comes with a rich library of original built-in modules for pitch shiftin
 This build includes upstream 5.5.1 session-path fixes and desktop registration,
 along with new synthesis, polyphony, spectral processing and offline-render features.
 
-- The library has 89 built-in modules. **StringResonator**, **MaterialResonator**
+- **MosaiqueConcat** browses a Mosaïque corpus under **Synthesis**. It reads
+  exported JSON for local playback and rendering and supports live XYZ queries
+  through a companion Max patch. [Setup and sources](integrations/mosaique/README.md)
+
+- The library has 90 built-in modules. **StringResonator**, **MaterialResonator**
   and **ScannedBody** are under **File → Modules → Resonators & Verbs**. Their
   four-band counterparts are under **Multiband**.
   [Physical-modeling effects and sources](whatsnew.md#physical-modeling-effects-and-multichannel-synthesis--december-3-2026)
@@ -159,7 +163,9 @@ cecillia/bin/python tests/check_multichannel_formats.py --report-prefix multicha
 CECILIA_GUI_TESTS=1 python3 tests/test_offline_ui.py
 ```
 
-The latest native DSP suite finished with **203 passed and 68 skipped**.
+The December 4 native DSP suite finished with **209 passed and 69 skipped**.
+[Mosaïque verification](tests/README.md#mosaïque-corpus-and-bridge-tests)
+
 The physical processors passed single-pass rendering, chunk replay, timed
 edits, and serial routing tests. SpectralPad and ChaosSynth passed mono and
 64-channel render comparisons on pyo's manual backend.

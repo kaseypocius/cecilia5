@@ -346,8 +346,9 @@ def startCeciliaSound(timer=True, rec=False):
                     continue
                 if info.get('mode', 0) == 0 and not os.path.isfile(path):
                     widget = getControlPanel().getCfileinFromName(key)
-                    showErrorDialog('No input sound file', 'Stage %d (%s), "%s" needs a sound file.' %
-                                    (index+1, instance.state['currentModuleName'], widget.label))
+                    file_type = 'JSON file' if info.get('file_type') == 'json' else 'sound file'
+                    showErrorDialog('Missing input file', 'Stage %d (%s), "%s" needs a %s.' %
+                                    (index+1, instance.state['currentModuleName'], widget.label, file_type))
                     if not widget.onLoadFile():
                         resetControls()
                         return

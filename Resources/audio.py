@@ -16,13 +16,13 @@ along with Cecilia 5.  If not, see <http://www.gnu.org/licenses/>.
 """
 
 import wx
-import os, math, copy, time, traceback
+import gc, os, math, copy, time, traceback
 import Resources.CeciliaLib as CeciliaLib
 from .constants import *
 from .API_interface import *
 from .Polyphony import HASEGAWA_POPUPS, hasegawa_spread
 from .Session import ModuleInstance, bind_instance, instance_context
-from . import PhysicalModeling, SinusoidalAnalysis, Spatial, Wavetable
+from . import MosaiqueBridge, MosaiqueCorpus, PhysicalModeling, SinusoidalAnalysis, Spatial, Wavetable
 
 if CeciliaLib.getVar("samplePrecision") == '64 bit':
     from pyo64 import *
@@ -1934,6 +1934,11 @@ class AudioServer():
         return CeciliaLib.openCeciliaFile(None, filepath)
 
     def cleanup_module(self):
+        # pyo's MatrixPointer_base does not INCREF its backing NewMatrix_base.
+        # Keep matrices alive until downstream PyoObjects finish tearing down.
+        retained_matrices = [
+            obj for obj in gc.get_objects() if isinstance(obj, PyoMatrixObject)
+        ]
         if getattr(self, 'analysis_warmup', 0):
             self.server.startoffset = 0
         if hasattr(self, 'analysis_call'):
@@ -1942,23 +1947,11 @@ class AudioServer():
         self.analysis_warmup = self.analysis_control_start = 0.0
         self.analysis_readers = []
         self.moduleMuteSignals = {}
-        if self.output is not None:
-            self.output.stop()
-            self.output = None
-        for instance in CeciliaLib.session.modules:
-            instance.upstream = None
-            module = instance.state['currentModule']
-            if module is not None:
-                try:
-                    module._deleteOscReceivers()
-                finally:
-                    module._cleanup()
-                instance.state['currentModule'] = None
-        self.runtimeModules = []
-        for i in range(NUM_OF_PLUGINS):
-            if self.pluginObjs[i] is not None:
-               del self.pluginObjs[i].out
-               self.pluginObjs[i] = None
+        try:
+            del self.recorder
+            del self.recamp
+        except:
+            pass
         if self.spectrum is not None:
             self.specamp.mul = 1
             self.spectrum.setFunction(None)
@@ -1966,6 +1959,13 @@ class AudioServer():
             del self.spectrum._timer
             del self.spectrum
             self.spectrum = None
+        if self.output is not None:
+            self.output.stop()
+            self.output = None
+        for i in range(NUM_OF_PLUGINS - 1, -1, -1):
+            if self.pluginObjs[i] is not None:
+               del self.pluginObjs[i].out
+               self.pluginObjs[i] = None
         if hasattr(self, "out"):
             if self.out is not None:
                 del self.out
@@ -1979,16 +1979,24 @@ class AudioServer():
         except:
             pass
         try:
-            del self.recorder
-            del self.recamp
-        except:
-            pass
-        try:
             del self.checkCtl7
             del self.onNewCtl7Value
             del self.ctl7TrigFunc
         except:
             pass
+        for instance in reversed(CeciliaLib.session.modules):
+            module = instance.state['currentModule']
+            if module is not None:
+                try:
+                    module._deleteOscReceivers()
+                finally:
+                    module._cleanup()
+                instance.state['currentModule'] = None
+            instance.upstream = None
+        self.runtimeModules = []
+        if retained_matrices:
+            gc.collect()
+            retained_matrices.clear()
     def loadModule(self, module=None):
         return self.loadChain()
 

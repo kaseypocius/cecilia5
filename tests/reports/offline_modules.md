@@ -1,6 +1,6 @@
 # Shipped module offline audit
 
-69/69 passed all checks; 0 failed; 0 inconclusive (silent). 259.9 seconds. Four previously silent modules also receive audible diagnostic fixtures.
+89/89 passed all checks; 0 failed; 0 inconclusive (silent). 280.4 seconds. Four previously silent modules also receive audible diagnostic fixtures.
 
 44100 Hz, 4 channels, 176417 frames, init settings, absolute tolerance 2e-06.
 
@@ -33,7 +33,10 @@ This covers init settings, not every preset or routing topology. Reproducibility
 | Multiband/MultiBandFreqShift.c5 | pass |  |
 | Multiband/MultiBandGate.c5 | pass |  |
 | Multiband/MultiBandHarmonizer.c5 | pass |  |
+| Multiband/MultiBandMaterialResonator.c5 | pass |  |
 | Multiband/MultiBandReverb.c5 | pass |  |
+| Multiband/MultiBandScannedBody.c5 | pass |  |
+| Multiband/MultiBandStringResonator.c5 | pass |  |
 | Pitch/ChordMaker.c5 | pass |  |
 | Pitch/Chorus.c5 | pass |  |
 | Pitch/FreqShift.c5 | pass |  |
@@ -45,12 +48,15 @@ This covers init settings, not every preset or routing topology. Reproducibility
 | Resonators&Verbs/ConvolutionReverb.c5 | pass |  |
 | Resonators&Verbs/Convolve.c5 | pass |  |
 | Resonators&Verbs/DetunedResonators.c5 | pass |  |
+| Resonators&Verbs/MaterialResonator.c5 | pass |  |
 | Resonators&Verbs/MatrixReverb.c5 | pass |  |
 | Resonators&Verbs/Resonators.c5 | pass |  |
+| Resonators&Verbs/ScannedBody.c5 | pass |  |
+| Resonators&Verbs/StringResonator.c5 | pass |  |
 | Resonators&Verbs/WGuideBank.c5 | pass |  |
 | Spectral/AddResynth.c5 | pass |  |
 | Spectral/BinModulator.c5 | pass |  |
-| Spectral/BinWarper.c5 | pass_with_diagnostic | audible diagnostic: pass; 0.5-second source, 3x amplitude; original init fixture silent; see audible diagnostic |
+| Spectral/BinWarper.c5 | pass | audible diagnostic: pass; 0.5-second source, 3x amplitude |
 | Spectral/CrossSynth.c5 | pass |  |
 | Spectral/CrossSynth2.c5 | pass |  |
 | Spectral/Morphing.c5 | pass |  |
@@ -58,19 +64,33 @@ This covers init settings, not every preset or routing topology. Reproducibility
 | Spectral/SpectralDelay.c5 | pass |  |
 | Spectral/SpectralFilter.c5 | pass |  |
 | Spectral/SpectralGate.c5 | pass_with_diagnostic | audible diagnostic: pass; 0.5-second source, 3x amplitude, gate threshold -90 dB; original init fixture silent; see audible diagnostic |
-| Spectral/SpectralWarper.c5 | pass_with_diagnostic | audible diagnostic: pass; 0.5-second source, 3x amplitude; original init fixture silent; see audible diagnostic |
+| Spectral/SpectralWarper.c5 | pass | audible diagnostic: pass; 0.5-second source, 3x amplitude |
 | Spectral/Transpose.c5 | pass |  |
 | Spectral/Vectral.c5 | pass_with_diagnostic | audible diagnostic: pass; 0.5-second source, 3x amplitude, gate threshold -90 dB; original init fixture silent; see audible diagnostic |
 | Synthesis/AdditiveSynth.c5 | pass |  |
 | Synthesis/BucketBrigadeDevice.c5 | pass |  |
+| Synthesis/ChaosSynth.c5 | pass |  |
 | Synthesis/CrossFreqMod.c5 | pass |  |
+| Synthesis/FormantSynth.c5 | pass |  |
 | Synthesis/FrequencyModulation.c5 | pass |  |
+| Synthesis/HardSync.c5 | pass |  |
+| Synthesis/ModalMorph.c5 | pass |  |
+| Synthesis/ModalPercussion.c5 | pass |  |
+| Synthesis/PartialMorph.c5 | pass |  |
+| Synthesis/PluckedString.c5 | pass |  |
 | Synthesis/Pulsar.c5 | pass |  |
+| Synthesis/ScannedSynth.c5 | pass |  |
+| Synthesis/SinusoidalNoiseResynth.c5 | pass |  |
+| Synthesis/SpectralPad.c5 | pass |  |
 | Synthesis/SpitSideBandSynth.c5 | pass |  |
 | Synthesis/StochGrains.c5 | pass |  |
 | Synthesis/StochGrains2.c5 | pass |  |
+| Synthesis/SubtractiveSynth.c5 | pass |  |
 | Synthesis/SuperSaw.c5 | pass |  |
+| Synthesis/UltimateWavetable.c5 | pass |  |
 | Synthesis/WaveScanSynth.c5 | pass |  |
+| Synthesis/WaveTerrain.c5 | pass |  |
+| Synthesis/WavetableMorph.c5 | pass |  |
 | Time/4Delays.c5 | pass |  |
 | Time/BeatMaker.c5 | pass |  |
 | Time/DelayMod.c5 | pass |  |

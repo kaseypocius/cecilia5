@@ -1,5 +1,26 @@
 # Cecilia 5 Test Suites
 
+## Mosaïque corpus and bridge tests
+
+The December 4 native DSP discovery run finished with **209 passed and 69
+skipped** out of 278 tests. The opt-in UDP loopback test passed separately.
+
+```sh
+CECILIA_DSP_TESTS=1 cecillia/bin/python -B -m unittest discover -s tests -p test_mosaique.py -v
+CECILIA_OSC_TESTS=1 cecillia/bin/python -B -m unittest discover -s tests -p test_mosaique.py -v
+```
+
+The audio tests use generated corpus files in Mosaïque v0.2's JSON layout.
+They cover source files, packed slice bounds, XYZ automation, four-channel
+playback, live reply selection, chunk replay, and rendering a session set to
+**Live Max**. The OSC test uses a localhost fixture and verifies reordered
+replies. It requires permission to bind UDP sockets. A separate smoke test
+queried a named two-point FluCoMa dataset in Max 8.6.5 through the companion
+patch and received both slice IDs in the expected order. In the offline module
+audit, the single-pass and chunked master and taps matched sample for sample,
+and parallel branch playback agreed within the normal tolerance.
+[Test cases](test_mosaique.py)
+
 ## Physical modeling and multichannel tests — December 3, 2026
 
 ```sh

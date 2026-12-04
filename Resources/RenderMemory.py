@@ -172,6 +172,12 @@ def estimate_snapshot_memory(snapshot, output_channels, sample_rate=None):
             if int(slot.get('mode',0)) != 0 or not path or not os.path.isfile(path):
                 continue
             try:
+                if module_name == 'MosaiqueConcat.c5' and name == 'manifest':
+                    from .MosaiqueCorpus import load_corpus
+
+                    files = load_corpus(path).audio_files
+                    working_set += sum(info.frames * info.channels * sample_bytes * 2 for info in files.values())
+                    continue
                 with AudioReader(path) as source:
                     info = source.info
                 frames = max(0, info.frames-int(float(slot.get('off'+name,0))*info.sample_rate))

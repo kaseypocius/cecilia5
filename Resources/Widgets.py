@@ -191,7 +191,7 @@ class MySoundfileDropTarget(wx.FileDropTarget):
 
 class FolderPopup(wx.Panel):
     def __init__(self, parent, path=None, init='', outFunction=None,
-                 emptyFunction=None, backColour=None, tooltip=''):
+                 emptyFunction=None, backColour=None, tooltip='', recent_files=True):
         wx.Panel.__init__(self, parent, -1, size=(130, 20))
         self.parent = parent
         drop = MySoundfileDropTarget(self)
@@ -206,6 +206,7 @@ class FolderPopup(wx.Panel):
         self._enable = True
         self.outFunction = outFunction
         self.emptyFunction = emptyFunction
+        self.recent_files = recent_files
         self.tooltip = tooltip
         self.tip = wx.ToolTip(self.tooltip)
         if CeciliaLib.getVar("useTooltips"):
@@ -271,7 +272,7 @@ class FolderPopup(wx.Panel):
 
     def MouseRightDown(self, event):
         if self._enable:
-            lastfiles = CeciliaLib.getVar("lastAudioFiles")
+            lastfiles = CeciliaLib.getVar("lastAudioFiles") if self.recent_files else ''
             if lastfiles != "":
                 lastfiles = lastfiles.split(";")
                 menu = MenuFrame(self, lastfiles)

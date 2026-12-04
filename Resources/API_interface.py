@@ -228,13 +228,13 @@ The next functions describe every available widgets for building a Cecilia5 inte
 """
 
 
-def cfilein(name="filein", label="Audio", help="", optional=False, file_only=False):
+def cfilein(name="filein", label="Audio", help="", optional=False, file_only=False, file_type="audio"):
     """
-    "Creates a popup menu to load a soundfile in a table"
+    "Creates a popup menu to select a soundfile or a JSON file"
 
     Initline
 
-    cfilein(name='filein', label='Audio', help='', optional=False, file_only=False)
+    cfilein(name='filein', label='Audio', help='', optional=False, file_only=False, file_type='audio')
 
     Description
 
@@ -258,6 +258,9 @@ def cfilein(name="filein", label="Audio", help="", optional=False, file_only=Fal
 
         >>> self.table = self.addFilein('mysound')
 
+    A JSON slot always uses file mode. Get its path with
+    `BaseModule.getFileinSource(name)` and read the data in the module.
+
     Parameters
 
         # name : str
@@ -273,15 +276,21 @@ def cfilein(name="filein", label="Audio", help="", optional=False, file_only=Fal
             getFileinSource to check for a file before reading it.
         # file_only : bool
             Keep the slot in file mode when it needs a recording on disk.
+        # file_type : str {'audio', 'json'}
+            Select audio files by default or JSON files for module metadata.
 
     """
+    if file_type not in ("audio", "json"):
+        raise ValueError("cfilein file_type must be 'audio' or 'json'.")
     dic = {"type": "cfilein"}
     dic["name"] = name
     dic["label"] = label
     dic["help"] = help
     if optional:
         dic["optional"] = True
-    if file_only:
+    if file_type == "json":
+        dic["file_type"] = file_type
+    if file_only or file_type == "json":
         dic["file_only"] = True
     return dic
 

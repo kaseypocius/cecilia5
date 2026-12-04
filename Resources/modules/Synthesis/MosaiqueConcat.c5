@@ -1,0 +1,153 @@
+from math import ceil
+
+
+class SliceVoice:
+    def __init__(self, initial_table, ramp_table, channels):
+        self.trigger = Trig().stop()
+        self.duration = Sig(0.1)
+        self.start = Sig(0)
+        self.span = Sig(0)
+        self.fade = Sig(10)
+        self.progress = TrigEnv(self.trigger, ramp_table, dur=self.duration)
+        attack = Clip(Sig(self.progress, mul=self.fade), min=0, max=1)
+        release = Clip(Sig(1 - self.progress, mul=self.fade), min=0, max=1)
+        self.envelope = Sig(attack, mul=release)
+        pointer = Sig(self.progress, mul=self.span, add=self.start)
+        self.signal = Pointer2(initial_table, Sig([pointer] * channels), interp=2,
+                               autosmooth=False, mul=self.envelope)
+        self.busy_until = 0
+
+    def play(self, table, start, frames, duration, fade, busy_until):
+        self.signal.table = table
+        self.start.value = start / table.getSize()
+        self.span.value = (frames - 1) / table.getSize()
+        self.duration.value = duration
+        self.fade.value = 1 / fade
+        self.busy_until = busy_until
+        self.trigger.play()
+
+
+class Module(BaseModule):
+    """
+    "Concatenative synthesis from a Mosaïque corpus"
+
+    Description
+
+    Open the JSON from Mosaïque's Export with its audio files beside it.
+    Explore the corpus with X, Y and Z. Each event plays a nearby slice
+    with a short edge fade. A companion Max patch can provide live matches.
+
+    Sliders
+
+        # X :
+            Horizontal coordinate in the Mosaïque space.
+        # Y :
+            Vertical coordinate in the Mosaïque space.
+        # Z :
+            Depth coordinate in the Mosaïque space.
+        # Neighbors :
+            Cycle through this many nearest slices. One always picks the closest.
+        # Slices per Second :
+            Rate of slice playback and matching.
+        # Slice Length :
+            Maximum playback time of a slice, in seconds.
+        # Transpose :
+            Pitch shift in semitones by changing playback speed.
+        # Edge Fade :
+            Fraction of the slice used for each fade.
+        # Level :
+            Gain of the concatenated slices.
+
+    Graph Only
+
+        # Overall Amplitude :
+            Amplitude curve over the performance duration.
+
+    Popups & Toggles
+
+        # Match Source :
+            Local Export searches the selected JSON. Live Max uses the companion
+            bridge during playback and searches the local export for offline renders.
+        # Bridge Ports :
+            The Max receive port followed by the Cecilia receive port.
+    """
+
+    def __init__(self):
+        super().__init__()
+        path, _ = self.getFileinSource("manifest")
+        if not path:
+            raise ValueError("Choose a Mosaïque corpus JSON file.")
+        self.corpus = MosaiqueCorpus.load_corpus(path)
+        self.tables = {audio_path: SndTable(audio_path) for audio_path in self.corpus.audio_files}
+        ramp = LinTable()
+        initial = next(iter(self.tables.values()))
+        self.voices = [SliceVoice(initial, ramp, self.nchnls) for _ in range(12)]
+        overlapping = Mix([voice.envelope for voice in self.voices], voices=1)
+        normalization = Clip(overlapping, min=1, max=len(self.voices))
+        self.out = Mix([voice.signal for voice in self.voices], voices=self.nchnls,
+                       mul=self.env * self.level / normalization)
+        self.bridge = None
+        self.last_reply = None
+        self.event = 0
+        self.block_size = self.server.getBufferSize()
+        if self.matchsource_value == "Live Max" and os.environ.get("CECILIA_OFFLINE_WORKER") != "1":
+            ports = MosaiqueBridge.validate_ports(self.bridgeports_value)
+            try:
+                self.bridge = MosaiqueBridge.BridgeClient(*ports)
+            except OSError as error:
+                raise ValueError(f"Could not open Mosaïque Bridge reply port {ports[1]} ({error}).") from error
+        self.clock = Metro(time=1 / self.rate).stop()
+        self.dispatch = TrigFunc(self.clock, self._play_slice)
+        self.clock.play(delay=getattr(CeciliaLib.getVar("audioServer"), "analysis_warmup", 0.0))
+
+    def _play_slice(self):
+        point = (self.x.get(), self.y.get(), self.z.get())
+        count = round(self.neighbors.get())
+        candidates = []
+        if self.bridge is not None:
+            # The network worker answers between events. Apply its latest
+            # complete response once, and keep playing the export during gaps.
+            reply = self.bridge.result
+            if reply is not None and reply is not self.last_reply:
+                self.last_reply = reply
+                candidates = [entry for key in reply[1] if (entry := self.corpus.get(*key)) is not None]
+            self.bridge.request(point, count)
+        if not candidates:
+            candidates = [entry for entry, _ in self.corpus.nearest(point, count)]
+        entry = candidates[self.event % len(candidates)]
+        self.event += 1
+        now = self.server.getCurrentTimeInSamples()
+        voice = next((voice for voice in self.voices if voice.busy_until <= now), None)
+        if voice is None:
+            return
+        pitch = 2 ** (self.transpose.get() / 12)
+        speed = entry.sample_rate * pitch
+        frames = min(entry.frame_count, max(1, round(speed * self.length.get())))
+        duration = max(2 / self.sr, frames / speed)
+        voice.play(self.tables[entry.path], entry.start_frame, frames, duration, self.edgefade.get(),
+                   now + ceil(duration * self.sr) + 2 * self.block_size)
+
+    def _cleanup(self):
+        bridge = getattr(self, "bridge", None)
+        if bridge is not None:
+            bridge.close()
+        super()._cleanup()
+
+
+Interface = [
+    cfilein(name="manifest", label="Corpus JSON", file_type="json"),
+    cgraph(name="env", label="Overall Amplitude", func=[(0, 1), (1, 1)], col="blue"),
+    cslider(name="x", label="X", min=-1, max=1, init=0, half=True, col="green"),
+    cslider(name="y", label="Y", min=-1, max=1, init=0, half=True, col="green"),
+    cslider(name="z", label="Z", min=-1, max=1, init=0, half=True, col="green"),
+    cslider(name="neighbors", label="Neighbors", min=1, max=16, init=1, res="int", half=True, col="green"),
+    cslider(name="rate", label="Slices per Second", min=0.5, max=40, init=6, rel="log", unit="Hz", col="blue"),
+    cslider(name="length", label="Slice Length", min=0.02, max=2, init=0.35,
+            rel="log", unit="s", half=True, col="blue"),
+    cslider(name="transpose", label="Transpose", min=-24, max=24, init=0,
+            unit="st", half=True, col="blue"),
+    cslider(name="edgefade", label="Edge Fade", min=0.01, max=0.5, init=0.12, half=True, col="orange"),
+    cslider(name="level", label="Level", min=0, max=1, init=0.75, half=True, col="orange"),
+    cpopup(name="matchsource", label="Match Source", value=["Local Export", "Live Max"], init="Local Export", rate="i"),
+    cgen(name="bridgeports", label="Bridge Ports", init=list(MosaiqueBridge.DEFAULT_PORTS), rate="i"),
+]

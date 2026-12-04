@@ -302,7 +302,8 @@ class CECControl(scrolled.ScrolledPanel):
             if widgets[w]['type'] == 'cfilein':
                 cFileIn = Cfilein(self.inputPanel, label=widgets[w].get('label', ''), name=widgets[w]['name'],
                                   optional=widgets[w].get('optional', False),
-                                  file_only=widgets[w].get('file_only', False))
+                                  file_only=widgets[w].get('file_only', False),
+                                  file_type=widgets[w].get('file_type', 'audio'))
                 self.cfileinList.append(cFileIn)
             elif widgets[w]['type'] == 'csampler':
                 cSampler = CSampler(self.inputPanel, label=widgets[w].get('label', ''), name=widgets[w]['name'])
@@ -639,8 +640,9 @@ class CECControl(scrolled.ScrolledPanel):
 
     def onReuseOutputFile(self):
         if os.path.isfile(self.outputFilename):
-            if self.cfileinList != []:
-                self.cfileinList[0].updateMenuFromPath(self.outputFilename)
+            audio_input = next((widget for widget in self.cfileinList if widget.file_type == 'audio'), None)
+            if audio_input is not None:
+                audio_input.updateMenuFromPath(self.outputFilename)
 
     def setTotalTime(self, time, force=False):
         current = CeciliaLib.getVar('totalTime')
@@ -649,8 +651,9 @@ class CECControl(scrolled.ScrolledPanel):
         if CeciliaLib.getVar("audioServer").isAudioServerRunning() and not force:
             self.tmpTotalTime = time
         else:
-            if self.cfileinList != [] and time == 0:
-                time = self.cfileinList[0].getDuration()
+            audio_input = next((widget for widget in self.cfileinList if widget.file_type == 'audio'), None)
+            if audio_input is not None and time == 0:
+                time = audio_input.getDuration()
                 self.durationSlider.SetValue(time)
             if time != CeciliaLib.getVar("totalTime"):
                 CeciliaLib.setVar("totalTime", time)
@@ -678,11 +681,13 @@ class CECControl(scrolled.ScrolledPanel):
         self.vuMeter.resetMax()
 
 class CInputBase(wx.Panel):
-    def __init__(self, parent, id=-1, label='', size=(-1, -1), style=wx.BORDER_NONE, name=''):
+    def __init__(self, parent, id=-1, label='', size=(-1, -1), style=wx.BORDER_NONE, name='', file_type='audio'):
         wx.Panel.__init__(self, parent, id, size=size, style=style, name=name)
         self.SetBackgroundColour(BACKGROUND_COLOUR)
 
         self.samplerFrame = None
+        self.toolbox = None
+        self.file_type = file_type
         self.label = label
         self.name = name
         self.duration = 0
@@ -709,25 +714,28 @@ class CInputBase(wx.Panel):
         line2 = wx.BoxSizer(wx.HORIZONTAL)
         line2.Add(2, -1, 0)
         self.fileMenu = FolderPopup(self, path=None, init='', outFunction=self.onSelectSound,
-                                    emptyFunction=self.onLoadFile, backColour=CONTROLLABEL_BACK_COLOUR)
-        CeciliaLib.setToolTip(self.fileMenu, TT_SEL_SOUND)
+                                    emptyFunction=self.onLoadFile, backColour=CONTROLLABEL_BACK_COLOUR,
+                                    recent_files=file_type == 'audio')
+        CeciliaLib.setToolTip(self.fileMenu, TT_SEL_SOUND if file_type == 'audio' else 'Select a JSON file.')
         line2.Add(self.fileMenu, 0, wx.ALIGN_CENTER | wx.RIGHT, 6)
 
         self.modebutton = InputModeButton(self, 0, outFunction=self.onChangeMode)
         line2.Add(self.modebutton, 0, wx.ALIGN_CENTER | wx.TOP, 2)
         line2.AddStretchSpacer()
 
-        self.toolbox = ToolBox(self, tools=['play', 'edit', 'open'],
-                               outFunction=[self.listenSoundfile, self.editSoundfile, self.onShowSampler])
-        CeciliaLib.setToolTip(self.toolbox, TT_INPUT_TOOLS)
-        self.toolbox.setOpen(False)
-        line2.Add(self.toolbox, 0, wx.ALIGN_CENTER_VERTICAL | wx.TOP | wx.RIGHT, 2)
+        if file_type == 'audio':
+            self.toolbox = ToolBox(self, tools=['play', 'edit', 'open'],
+                                   outFunction=[self.listenSoundfile, self.editSoundfile, self.onShowSampler])
+            CeciliaLib.setToolTip(self.toolbox, TT_INPUT_TOOLS)
+            self.toolbox.setOpen(False)
+            line2.Add(self.toolbox, 0, wx.ALIGN_CENTER_VERTICAL | wx.TOP | wx.RIGHT, 2)
 
         mainSizer.Add(line2, 1, wx.EXPAND | wx.LEFT, 6)
         mainSizer.Add(5, 2, 0)
         mainSizer.AddGrowableCol(0)
 
-        self.createSamplerFrame()
+        if file_type == 'audio':
+            self.createSamplerFrame()
 
         self.SetSizer(mainSizer)
 
@@ -735,7 +743,8 @@ class CInputBase(wx.Panel):
         CeciliaLib.getVar("userInputs")[self.name]['path'] = ''
 
     def enable(self, state):
-        self.toolbox.enable(state)
+        if self.toolbox is not None:
+            self.toolbox.enable(state)
 
     def onChangeMode(self, value):
         if not CeciliaLib.getVar("audioServer").isAudioServerRunning():
@@ -778,6 +787,9 @@ class CInputBase(wx.Panel):
     def getSoundInfos(self, file):
         file = CeciliaLib.ensureNFD(file)
         self.filePath = CeciliaLib.ensureNFD(self.folderInfo[file]['path'])
+        if self.file_type == 'json':
+            CeciliaLib.getVar('userInputs')[self.name]['path'] = self.filePath
+            return
         self.duration = self.folderInfo[file]['dur']
         self.chnls = self.folderInfo[file]['chnls']
         self.type = self.folderInfo[file]['type']
@@ -799,6 +811,16 @@ class CInputBase(wx.Panel):
         CeciliaLib.getVar("userInputs")[self.name]['path'] = self.filePath
 
     def onLoadFile(self, filePath=''):
+        if self.file_type == 'json':
+            if not filePath:
+                default_dir = os.path.dirname(self.filePath) or CeciliaLib.getVar('openAudioFilePath', unicode=True)
+                with wx.FileDialog(self, message='Choose a JSON file', defaultDir=default_dir,
+                                   wildcard='JSON files (*.json)|*.json', style=wx.FD_OPEN | wx.FD_FILE_MUST_EXIST) as dialog:
+                    if dialog.ShowModal() != wx.ID_OK:
+                        return False
+                    filePath = dialog.GetPath()
+            return self.updateMenuFromPath(filePath)
+
         if filePath == '':
             path = CeciliaLib.openAudioFileDialog(self, AUDIO_FILE_WILDCARD,
                     defaultPath=CeciliaLib.getVar("openAudioFilePath", unicode=True))
@@ -833,6 +855,28 @@ class CInputBase(wx.Panel):
             return False
 
     def updateMenuFromPath(self, path):
+        if self.file_type == 'json':
+            path = os.path.abspath(path)
+            if os.path.isfile(path):
+                if not path.lower().endswith('.json'):
+                    return False
+                root, selected = os.path.split(path)
+                selected = CeciliaLib.ensureNFD(selected)
+            elif os.path.isdir(path):
+                root, selected = path, None
+            else:
+                return False
+            with os.scandir(root) as entries:
+                files = {CeciliaLib.ensureNFD(entry.name): {'path': entry.path} for entry in entries
+                         if entry.name.lower().endswith('.json') and entry.is_file()}
+            if not files or (selected and selected not in files):
+                return False
+            self.folderInfo = files
+            choices = sorted(files)
+            self.fileMenu.setChoice(choices)
+            self.fileMenu.setLabel(selected or choices[0])
+            return True
+
         if os.path.isfile(path):
             root = os.path.split(path)[0]
             isfile = True
@@ -873,12 +917,15 @@ class CInputBase(wx.Panel):
             pass
 
     def setOffset(self, value):
+        if self.samplerFrame is None:
+            CeciliaLib.getVar('userInputs')[self.name]['off' + self.name] = 0.0
+            return
         CeciliaLib.getVar("userInputs")[self.name]['off%s' % self.name] = value
         self.samplerFrame.offsetSlider.Enable()
         self.samplerFrame.offsetSlider.SetValue(value)
 
     def getOffset(self):
-        return self.samplerFrame.offsetSlider.GetValue()
+        return self.samplerFrame.offsetSlider.GetValue() if self.samplerFrame is not None else 0.0
 
     def getName(self):
         return self.name
@@ -888,14 +935,17 @@ class CInputBase(wx.Panel):
 
 class Cfilein(CInputBase):
     def __init__(self, parent, id=-1, label='', size=(-1, -1), style=wx.BORDER_NONE, name='',
-                 optional=False, file_only=False):
-        CInputBase.__init__(self, parent, id, label=label, size=size, style=style, name=name)
+                 optional=False, file_only=False, file_type='audio'):
+        CInputBase.__init__(self, parent, id, label=label, size=size, style=style, name=name, file_type=file_type)
         info = CeciliaLib.getVar("userInputs")[self.name]
         info['type'] = 'cfilein'
         self.optional = optional
-        self.file_only = optional or file_only
+        self.file_only = optional or file_only or file_type == 'json'
         if optional:
             info['optional'] = True
+        if file_type == 'json':
+            info.update(file_type='json', mode=0)
+            info['off' + self.name] = 0.0
         if self.file_only:
             self.modebutton.Hide()
 
@@ -904,6 +954,8 @@ class Cfilein(CInputBase):
             self.mode = 0 if self.file_only else (self.mode + 1) % 4
             self.modebutton.setValue(self.mode)
             CeciliaLib.getVar("userInputs")[self.name]['mode'] = self.mode
+        if self.samplerFrame is None:
+            return
         if self.mode == 0:
             self.fileMenu.setEnable(True)
             self.samplerFrame.textOffset.SetLabel('Offset :')
