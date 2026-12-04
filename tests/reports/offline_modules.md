@@ -1,6 +1,6 @@
 # Shipped module offline audit
 
-89/89 passed all checks; 0 failed; 0 inconclusive (silent). 280.4 seconds. Four previously silent modules also receive audible diagnostic fixtures.
+91/91 passed all checks; 0 failed; 0 inconclusive (silent). 279.4 seconds. Four previously silent modules also receive audible diagnostic fixtures.
 
 44100 Hz, 4 channels, 176417 frames, init settings, absolute tolerance 2e-06.
 
@@ -76,6 +76,8 @@ This covers init settings, not every preset or routing topology. Reproducibility
 | Synthesis/HardSync.c5 | pass |  |
 | Synthesis/ModalMorph.c5 | pass |  |
 | Synthesis/ModalPercussion.c5 | pass |  |
+| Synthesis/MosaiqueConcat.c5 | pass |  |
+| Synthesis/MosaiqueUltimateGrainer.c5 | pass |  |
 | Synthesis/PartialMorph.c5 | pass |  |
 | Synthesis/PluckedString.c5 | pass |  |
 | Synthesis/Pulsar.c5 | pass |  |

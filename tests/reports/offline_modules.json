@@ -1,9 +1,9 @@
 {
-  "modules": 89,
-  "passed": 89,
+  "modules": 91,
+  "passed": 91,
   "failed": 0,
   "inconclusive": 0,
-  "elapsed_seconds": 280.41,
+  "elapsed_seconds": 279.36,
   "sample_rate": 44100,
   "frames": 176417,
   "channels": 4,
@@ -2053,6 +2053,64 @@
       },
       "errors": [],
       "peak": 0.04203309863805771,
+      "status": "pass"
+    },
+    {
+      "module": "Synthesis/MosaiqueConcat.c5",
+      "checks": {
+        "single_master_and_tap_format": true,
+        "chunk_master_and_tap_format": true,
+        "chunks_master": {
+          "max_error": 0.0,
+          "seam_max_error": 0.0,
+          "rms_error": 0.0,
+          "pass": true
+        },
+        "chunks_a": {
+          "max_error": 0.0,
+          "seam_max_error": 0.0,
+          "rms_error": 0.0,
+          "pass": true
+        },
+        "branch_stem_formats": true,
+        "parallel_routing": {
+          "max_error": 7.450580596923828e-09,
+          "seam_max_error": 3.725290298461914e-09,
+          "rms_error": 7.631647819654194e-10,
+          "pass": true
+        }
+      },
+      "errors": [],
+      "peak": 0.022692300379276276,
+      "status": "pass"
+    },
+    {
+      "module": "Synthesis/MosaiqueUltimateGrainer.c5",
+      "checks": {
+        "single_master_and_tap_format": true,
+        "chunk_master_and_tap_format": true,
+        "chunks_master": {
+          "max_error": 0.0,
+          "seam_max_error": 0.0,
+          "rms_error": 0.0,
+          "pass": true
+        },
+        "chunks_a": {
+          "max_error": 0.0,
+          "seam_max_error": 0.0,
+          "rms_error": 0.0,
+          "pass": true
+        },
+        "branch_stem_formats": true,
+        "parallel_routing": {
+          "max_error": 4.656612873077393e-10,
+          "seam_max_error": 2.3283064365386963e-10,
+          "rms_error": 3.11273161648804e-11,
+          "pass": true
+        }
+      },
+      "errors": [],
+      "peak": 0.0031524032820016146,
       "status": "pass"
     },
     {

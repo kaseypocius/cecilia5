@@ -1,5 +1,23 @@
 # Cecilia 5 Test Suites
 
+## Core DSP and shipped-module tests
+
+```sh
+CECILIA_DSP_TESTS=1 cecillia/bin/python -B -m unittest discover -s tests -p test_core_dsp_utilities.py -v
+CECILIA_DSP_TESTS=1 cecillia/bin/python -B -m unittest discover -s tests -p test_shipped_modules.py -v
+```
+
+The catalog checks compile all 91 built-in modules and validate their widget
+declarations, routing metadata, and factory presets. The audio suite compares
+single-pass and chunked output for 35 modules using stereo fixtures that exceed
+the chunking threshold. Each chunked case must reach the stitching stage.
+The core suite checks the module API, physical models, sinusoidal analysis,
+automation import, random walks, and channel rotation.
+
+Both suites passed all **24 tests**. Full discovery with native DSP enabled
+finished with **242 passed and 70 skipped** out of 312 tests.
+[Catalog and audio tests](test_shipped_modules.py) · [Core tests](test_core_dsp_utilities.py)
+
 ## Mosaïque corpus and bridge tests
 
 The December 4 native DSP discovery run completed with **218 passed and 70
