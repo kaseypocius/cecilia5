@@ -228,10 +228,13 @@ All offline render settings are fully decoupled from real-time audio DAC server 
 
 ## 9. Verification & Test Suites
 
-MosaiqueConcat renders from the corpus JSON and its source audio even when a
-session is set to **Live Max**. Local XYZ matching follows the render timeline
-for both single-pass and chunked runs. Keep the export with its audio for later
-renders. [Mosaïque setup](integrations/mosaique/README.md)
+MosaiqueConcat and MosaiqueUltimateGrainer render from the corpus JSON and its
+source audio even when a session is set to **Live Max**. Create the JSON with
+**Build…** beside **Corpus JSON** or load a Mosaïque export. Render workers use
+the saved coordinates and original audio ranges. Local XYZ matching follows the
+render timeline for both single-pass and chunked runs. For MosaiqueUltimateGrainer,
+worker memory admission accounts for the packed mono grain source in each render.
+[Mosaïque setup](integrations/mosaique/README.md)
 
 The six physical effects were verified in single-pass and chunk renders with
 four-channel sources and in a serial effects chain. SpectralPad's two wavetable

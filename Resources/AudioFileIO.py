@@ -189,6 +189,28 @@ class AudioWriter:
         self.close(check=kind is None)
 
 
+def mono_centered_frames(source, offset, length, centers, size):
+    """Yield overlapping mono analysis windows, zero-padded to the selected range."""
+    frame = np.zeros(size)
+    previous = -2 * size
+    for center in centers:
+        start = int(center) - size // 2
+        shared = max(0, size - (start - previous))
+        frame[:shared] = frame[size - shared:]
+        frame[shared:] = 0
+        read_from = max(0, start + shared)
+        read_to = min(length, start + size)
+        if read_to > read_from:
+            cursor = read_from - start
+            for block in source.blocks(offset + read_from, read_to - read_from):
+                if not np.isfinite(block).all():
+                    raise ValueError("Analysis audio must contain finite samples.")
+                frame[cursor:cursor + len(block)] = block.mean(axis=1)
+                cursor += len(block)
+        yield frame
+        previous = start
+
+
 def audio_peak(path):
     peak = 0.0
     with AudioReader(path) as source:

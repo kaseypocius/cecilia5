@@ -30,7 +30,7 @@ class Slice:
 class Corpus:
     """One stable index of playable slices from an exported 3D point cloud."""
 
-    def __init__(self, slices, headers):
+    def __init__(self, slices, headers, *, native=False):
         self.slices = tuple(sorted(slices, key=lambda item: (item.corpus_id, item.slice_id)))
         if not self.slices:
             raise ValueError('The Mosaïque corpus has no playable 3D points.')
@@ -38,6 +38,7 @@ class Corpus:
         if len(self._slices_by_id) != len(self.slices):
             raise ValueError('The Mosaïque corpus contains duplicate slice IDs.')
         self.audio_files = {str(path): info for path, info in headers.items()}
+        self.native = native
         self._xyz = np.asarray([item.xyz for item in self.slices], dtype=np.float64)
         self._groups = np.asarray([item.corpus_id for item in self.slices])
         self.corpus_ids = tuple(sorted(set(self._groups.tolist())))
@@ -192,4 +193,4 @@ def load_corpus(path):
 
         slices.append(Slice(corpus_id, slice_id, str(filename), start, count,
                             sample_rate, header.channels, tuple(map(float, coordinates))))
-    return Corpus(slices, headers)
+    return Corpus(slices, headers, native=isinstance(document.get('CeciliaCorpus'), dict))

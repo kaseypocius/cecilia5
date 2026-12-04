@@ -4,7 +4,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from .AudioFileIO import AudioReader
+from .AudioFileIO import AudioReader, mono_centered_frames
 
 
 MAX_ANALYSIS_FRAMES = 2048
@@ -17,28 +17,6 @@ class SinusoidalAnalysis:
     noise_rms: np.ndarray
     band_edges: np.ndarray
     duration: float
-
-
-def _centered_frames(source, offset, length, centers, size):
-    """Reuse overlapping samples and zero-pad at the ends of the selection."""
-    frame = np.zeros(size)
-    previous = -2 * size
-    for center in centers:
-        start = int(center) - size // 2
-        shared = max(0, size - (start - previous))
-        frame[:shared] = frame[size - shared:]
-        frame[shared:] = 0
-        read_from = max(0, start + shared)
-        read_to = min(length, start + size)
-        if read_to > read_from:
-            cursor = read_from - start
-            for block in source.blocks(offset + read_from, read_to - read_from):
-                if not np.isfinite(block).all():
-                    raise ValueError("Analysis audio must contain finite samples.")
-                frame[cursor:cursor + len(block)] = block.mean(axis=1)
-                cursor += len(block)
-        yield frame
-        previous = start
 
 
 def _spectral_peaks(spectrum, maximum):
@@ -137,7 +115,7 @@ def analyze_recording(path, offset, seconds, size, tracks, output_rate):
         noise_rms = np.empty((count, len(band_edges) - 1))
         previous = np.ones(tracks)
         active = occupied = np.zeros(tracks, dtype=bool)
-        for row, frame in enumerate(_centered_frames(source, offset, length, centers, size)):
+        for row, frame in enumerate(mono_centered_frames(source, offset, length, centers, size)):
             spectrum = np.fft.rfft(frame * window)
             peaks, positions = _spectral_peaks(spectrum, tracks * 3)
             assigned = _match_tracks(positions, previous, active, ~occupied)

@@ -228,13 +228,13 @@ The next functions describe every available widgets for building a Cecilia5 inte
 """
 
 
-def cfilein(name="filein", label="Audio", help="", optional=False, file_only=False, file_type="audio"):
+def cfilein(name="filein", label="Audio", help="", optional=False, file_only=False, file_type="audio", corpus=False):
     """
     "Creates a popup menu to select a soundfile or a JSON file"
 
     Initline
 
-    cfilein(name='filein', label='Audio', help='', optional=False, file_only=False, file_type='audio')
+    cfilein(name='filein', label='Audio', help='', optional=False, file_only=False, file_type='audio', corpus=False)
 
     Description
 
@@ -278,10 +278,14 @@ def cfilein(name="filein", label="Audio", help="", optional=False, file_only=Fal
             Keep the slot in file mode when it needs a recording on disk.
         # file_type : str {'audio', 'json'}
             Select audio files by default or JSON files for module metadata.
+        # corpus : bool
+            Add the Mosaïque corpus builder to a JSON input.
 
     """
     if file_type not in ("audio", "json"):
         raise ValueError("cfilein file_type must be 'audio' or 'json'.")
+    if corpus and file_type != "json":
+        raise ValueError("The corpus builder needs a JSON file input.")
     dic = {"type": "cfilein"}
     dic["name"] = name
     dic["label"] = label
@@ -290,6 +294,8 @@ def cfilein(name="filein", label="Audio", help="", optional=False, file_only=Fal
         dic["optional"] = True
     if file_type == "json":
         dic["file_type"] = file_type
+    if corpus:
+        dic["corpus"] = True
     if file_only or file_type == "json":
         dic["file_only"] = True
     return dic

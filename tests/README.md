@@ -2,24 +2,36 @@
 
 ## Mosaïque corpus and bridge tests
 
-The December 4 native DSP discovery run finished with **209 passed and 69
-skipped** out of 278 tests. The opt-in UDP loopback test passed separately.
+The December 4 native DSP discovery run completed with **218 passed and 70
+skipped** out of 288 tests. The corpus builder GUI test passed separately.
 
 ```sh
 CECILIA_DSP_TESTS=1 cecillia/bin/python -B -m unittest discover -s tests -p test_mosaique.py -v
-CECILIA_OSC_TESTS=1 cecillia/bin/python -B -m unittest discover -s tests -p test_mosaique.py -v
+CECILIA_DSP_TESTS=1 CECILIA_OSC_TESTS=1 cecillia/bin/python -B -m unittest discover -s tests -p test_mosaique.py -v
+CECILIA_GUI_TESTS=1 cecillia/bin/python -B -m unittest discover -s tests -p test_chain_integration.py -k test_mosaique_build_button -v
 ```
 
-The audio tests use generated corpus files in Mosaïque v0.2's JSON layout.
-They cover source files, packed slice bounds, XYZ automation, four-channel
-playback, live reply selection, chunk replay, and rendering a session set to
-**Live Max**. The OSC test uses a localhost fixture and verifies reordered
-replies. It requires permission to bind UDP sockets. A separate smoke test
-queried a named two-point FluCoMa dataset in Max 8.6.5 through the companion
-patch and received both slice IDs in the expected order. In the offline module
-audit, the single-pass and chunked master and taps matched sample for sample,
-and parallel branch playback agreed within the normal tolerance.
-[Test cases](test_mosaique.py)
+Builder tests cover whole files, fixed lengths, onset timing, deterministic XYZ,
+mixed sample rates, and cancellation before replacing a saved corpus. Both
+synthesis modules played a Cecilia-built corpus in live DSP, single-pass export,
+and chunked export with a saved **Live Max** preset. The GUI test uses **Build…**
+and verifies that the completed JSON is loaded into the active module.
+
+The Mosaïque v0.2 fixtures cover source files, packed slice bounds, XYZ
+automation, four-channel playback, live reply selection, chunk replay, and
+rendering a session set to **Live Max**. The granular tests also cover all three
+neighbor modes, hold and resume, query cadence at high grain density, stale replies, occupied reply
+ports, and pitch correction for a source with a different sample rate. A silent
+slice beside a tone verifies that extreme transpose, position jitter, and grain
+duration stay within the chosen range. The OSC loopback test checks reordered
+replies and requires permission to bind UDP sockets.
+
+A smoke test with Max 8.6.5 used a named two-point FluCoMa dataset and the
+companion patch. The live granular capture used the slice returned by Max, and
+an offline bounce of the same settings used the local match. The offline module
+audit matched single-pass and chunked masters and taps sample for sample, and
+parallel branch playback agreed within the normal tolerance.
+[Audio and corpus tests](test_mosaique.py) [GUI test](test_chain_integration.py)
 
 ## Physical modeling and multichannel tests — December 3, 2026
 

@@ -109,7 +109,7 @@ def compare(a, b):
 def check_module(path, sound, folder, diagnostic=False):
     row = {'module': str(path.relative_to(ROOT / 'Resources/modules')), 'checks': {}, 'errors': []}
     snap = snapshot(path, sound)
-    if path.stem == 'MosaiqueConcat':
+    if path.stem in ('MosaiqueConcat', 'MosaiqueUltimateGrainer'):
         from Resources.AudioFileIO import AudioReader
 
         with AudioReader(sound) as source:

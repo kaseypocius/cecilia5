@@ -178,6 +178,13 @@ def estimate_snapshot_memory(snapshot, output_channels, sample_rate=None):
                     files = load_corpus(path).audio_files
                     working_set += sum(info.frames * info.channels * sample_bytes * 2 for info in files.values())
                     continue
+                if module_name == 'MosaiqueUltimateGrainer.c5' and name == 'manifest':
+                    from .MosaiqueCorpus import load_corpus
+                    from .MosaiqueGranular import CorpusBank
+
+                    bank = CorpusBank(load_corpus(path))
+                    working_set += bank.frames * sample_bytes * 2
+                    continue
                 with AudioReader(path) as source:
                     info = source.info
                 frames = max(0, info.frames-int(float(slot.get('off'+name,0))*info.sample_rate))

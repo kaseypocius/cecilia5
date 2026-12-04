@@ -1,5 +1,6 @@
 """Mosaïque metadata, OSC replies and native playback regressions."""
 
+from concurrent.futures import CancelledError
 import json
 import os
 from pathlib import Path
@@ -15,7 +16,9 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from Resources import MosaiqueBridge as osc
-from test_new_synthesis_audio import DSP_AVAILABLE, compare_engines, exercise_slider_changes, peak, spectrum
+from test_new_synthesis_audio import (
+    DSP_AVAILABLE, compare_engines, exercise_slider_changes, peak, snapshot_for, spectrum,
+)
 
 
 MODULE = ROOT / 'Resources/modules/Synthesis/MosaiqueConcat.c5'
@@ -65,6 +68,14 @@ def _snapshot(manifest):
     return snap
 
 
+def granular_snapshot(manifest, **sliders):
+    controls = dict(x=-0.9, dens=127, matchrate=8, dev=0.1, pitrnd=0.00001, dur=0.13)
+    controls.update(sliders)
+    snap = snapshot_for('MosaiqueUltimateGrainer', seconds=2.3, channels=CHANNELS, **controls)
+    snap['modules'][0]['settings']['userInputs']['manifest']['path'] = str(manifest)
+    return snap
+
+
 class MosaiqueOscTests(unittest.TestCase):
     def test_osc_message_types_and_padding(self):
         packet = osc._query_packet(44, (-1, 0.5, 1), 7)
@@ -103,6 +114,99 @@ class MosaiqueOscTests(unittest.TestCase):
                 self.assertEqual(client.result, (request, ((1, 2),)))
             finally:
                 client.close()
+
+
+@unittest.skipUnless(DSP_AVAILABLE, 'Requires native Cecilia audio fixtures')
+class MosaiqueCorpusBuilderTests(unittest.TestCase):
+    def test_whole_files_folder_build_is_deterministic_and_preserves_native_audio(self):
+        import numpy as np
+        from Resources.AudioFileIO import AudioWriter
+        from Resources.MosaiqueAnalysis import CorpusAnalysis, build_corpus
+        from Resources.MosaiqueCorpus import load_corpus
+
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            audio = folder / 'audio' / 'subfolder'
+            audio.mkdir(parents=True)
+            recording = np.sin(2 * np.pi * 230 * np.arange(RATE // 7) / RATE) * 0.4
+            frequencies = [(audio / 'a.WAV', RATE, recording), (audio / 'b.wav', RATE, recording),
+                           (audio / 'c.wav', 32000, np.random.default_rng(123).normal(0, 0.1, 4096))]
+            for path, rate, samples in frequencies:
+                with AudioWriter(path, rate, 2, len(samples)) as writer:
+                    writer.write(np.column_stack((samples, samples / 2)))
+            (audio / 'notes.txt').write_text('Corpus annotations', encoding='utf-8')
+            path = build_corpus([audio.parent, frequencies[0][0]], folder / 'first.json', CorpusAnalysis('files'))
+            rebuilt = build_corpus([audio.parent], folder / 'second.json', CorpusAnalysis('files'))
+            self.assertEqual(path.read_bytes(), rebuilt.read_bytes())
+            manifest = json.loads(path.read_text(encoding='utf-8'))
+            self.assertEqual(manifest['CeciliaAudioBanks']['1'], './audio/subfolder/a.WAV')
+            corpus = load_corpus(path)
+            self.assertTrue(corpus.native)
+            self.assertEqual(len(corpus.slices), 3)
+            for entry, (filename, rate, samples) in zip(corpus.slices, frequencies):
+                self.assertEqual((Path(entry.path), entry.sample_rate, entry.channels, entry.start_frame, entry.frame_count),
+                                 (filename.resolve(), rate, 2, 0, len(samples)))
+                self.assertTrue(all(-1 <= coordinate <= 1 for coordinate in entry.xyz))
+            a, b, c = corpus.slices
+            self.assertEqual(a.xyz, b.xyz)
+            self.assertGreater(np.linalg.norm(np.subtract(a.xyz, c.xyz)), 0.5)
+            self.assertEqual([entry for entry, _ in corpus.nearest(a.xyz, 3)], [a, b, c])
+
+    def test_fixed_length_and_onset_slices_cover_recording(self):
+        import numpy as np
+        from Resources.AudioFileIO import AudioWriter
+        from Resources.MosaiqueAnalysis import CorpusAnalysis, build_corpus
+        from Resources.MosaiqueCorpus import load_corpus
+
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            recording = folder / 'attacks.wav'
+            frames = RATE * 5 // 4 + 3
+            signal = np.zeros(frames)
+            for index, seconds in enumerate((0.2, 0.52, 0.89), 1):
+                start = round(seconds * RATE)
+                attack = np.arange(RATE // 10)
+                signal[start:start + len(attack)] = 0.65 * np.sin(2 * np.pi * index * 250 * attack / RATE)
+            with AudioWriter(recording, RATE, 1, frames) as writer:
+                writer.write(signal[:, None])
+            for mode in ('fixed', 'onsets'):
+                progress = []
+                manifest = build_corpus([recording], folder / f'{mode}.json', CorpusAnalysis(mode, 0.5),
+                                        progress=lambda fraction, _: progress.append(fraction))
+                entries = load_corpus(manifest).slices
+                offset = 0
+                for entry in entries:
+                    self.assertEqual(entry.start_frame, offset)
+                    self.assertLessEqual(entry.duration, 0.5)
+                    offset += entry.frame_count
+                self.assertEqual(offset, frames)
+                self.assertEqual(progress, sorted(progress))
+                starts = [entry.start_frame / RATE for entry in entries]
+                if mode == 'fixed':
+                    self.assertEqual(starts, [0.0, 0.5, 1.0])
+                else:
+                    self.assertEqual(len(starts), 4)
+                    for onset, start in zip((0.2, 0.52, 0.89), starts[1:]):
+                        self.assertLessEqual(abs(onset - start), 0.035)
+
+    def test_cancelled_build_keeps_previous_manifest_and_removes_temporary_file(self):
+        from Resources.MosaiqueAnalysis import build_corpus
+
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            manifest, _, _ = corpus_fixture(folder)
+            previous = manifest.read_bytes()
+            cancelled = False
+
+            def progress(_, message):
+                nonlocal cancelled
+                if message == 'Saving the corpus…':
+                    cancelled = True
+
+            with self.assertRaises(CancelledError):
+                build_corpus([folder], manifest, progress=progress, cancelled=lambda: cancelled)
+            self.assertEqual(manifest.read_bytes(), previous)
+            self.assertEqual(list(folder.glob('.cecilia-corpus-*')), [])
 
 
 class _AudioChecks(unittest.TestCase):
@@ -183,6 +287,186 @@ class _AudioChecks(unittest.TestCase):
             self.assertGreater(client.requests, 2)
             self.assertTrue(client.closed)
 
+    def check_granular_bank_packs_unique_mono_ranges(self):
+        import numpy as np
+        from Resources.AudioFileIO import AudioReader, AudioWriter
+        from Resources.MosaiqueCorpus import load_corpus
+        from Resources.MosaiqueGranular import CorpusBank
+        from Resources.RenderMemory import estimate_snapshot_memory
+
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            path, document, segments = corpus_fixture(folder)
+            length = len(segments[0])
+            packed = np.concatenate((segments[0], np.ones((length, 2)), segments[1]))
+            with AudioWriter(folder / 'bank.wav', RATE, 2, len(packed)) as writer:
+                writer.write(packed)
+            document['CeciliaAudioBanks'] = {'1': 'bank.wav'}
+            infos = document['CorpusInfos']['data']
+            infos['1 2'][3:5] = [length * 2, length * 3 - 1]
+            infos['1 3'] = infos['1 1'][:]
+            document['Corpus3D']['data']['1 3'] = [-0.5, 0, 0]
+            path.write_text(json.dumps(document), encoding='utf-8')
+            corpus = load_corpus(path)
+            bank = CorpusBank(corpus)
+            self.assertEqual(bank.offset(corpus.get(1, 1)), bank.offset(corpus.get(1, 3)))
+            self.assertLess(bank.frames, len(packed))
+            atlas = folder / 'atlas.caf'
+            bank.write(atlas, 44100)
+            with AudioReader(atlas) as reader:
+                self.assertEqual((reader.info.frames, reader.info.channels, reader.info.sample_rate),
+                                 (bank.frames, 1, 44100))
+                mono = reader.read(bank.frames)[:, 0]
+            for index, segment in enumerate(segments, 1):
+                start = bank.offset(corpus.get(1, index))
+                np.testing.assert_allclose(mono[start:start + length], segment.mean(axis=1), atol=3e-8, rtol=0)
+                np.testing.assert_array_equal(mono[[start - 1, start + length]], 0)
+            self.assertEqual(estimate_snapshot_memory(granular_snapshot(path), CHANNELS),
+                             256 * 1024**2 + bank.frames * 4 * 2)
+
+    def check_granular_local_offline_live_and_automation(self):
+        import numpy as np
+        from check_spectral_audio import load_samples, render
+
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            path, _, _ = corpus_fixture(folder)
+            snap = granular_snapshot(path)
+            local = compare_engines(snap, folder, 'granular', chunked=True)
+            self.assertTrue((abs(local).max(axis=0) > 0.01).all())
+            self.assertGreater(np.linalg.norm(local[:, 0] - local[:, 1]), 0.1)
+
+            def check_position(audio):
+                first = spectrum(audio, 0.25, 0.9)
+                second = spectrum(audio, 1.5, 2.05)
+                self.assertGreater(peak(first, 220), 15 * peak(first, 660))
+                self.assertGreater(peak(second, 660), 15 * peak(second, 220))
+
+            exercise_slider_changes(snap, folder, [(1.1, 'x', 0.9)], check_position)
+            snap['modules'][0]['settings']['userTogglePopups']['matchsource'] = 1
+            _, results = render(snap, folder, 'saved_live', channels=CHANNELS)
+            np.testing.assert_array_equal(local, load_samples(results['master']))
+
+    def check_granular_packed_boundaries_and_source_pitch(self):
+        import numpy as np
+        from check_spectral_audio import live_render, load_samples, render
+        from Resources.AudioFileIO import AudioWriter
+
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            rate = 32000
+            length = rate // 2
+            tone = 0.5 * np.sin(2 * np.pi * 375 * np.arange(length) / rate)
+            samples = np.concatenate((np.zeros(length), tone))[:, None]
+            with AudioWriter(folder / 'bank.wav', rate, 1, len(samples)) as writer:
+                writer.write(samples)
+            document = {
+                'Corpus3D': {'data': {'1 1': [-1, 0, 0], '1 2': [1, 0, 0]}},
+                'CorpusInfos': {'data': {'1 1': [1, rate, 500, 0, length - 1, 1],
+                                         '1 2': [1, rate, 500, length, 2 * length - 1, 1]}},
+                'CeciliaAudioBanks': {'1': 'bank.wav'},
+            }
+            path = folder / 'packed.json'
+            path.write_text(json.dumps(document), encoding='utf-8')
+            snap = granular_snapshot(path, pos=1, posrnd=0.5, dur=10, durrnd=1, transp=4800, pitrnd=0.5)
+            for engine, label in ((render, 'offline_edge'), (live_render, 'live_edge')):
+                _, files = engine(snap, folder, label, channels=CHANNELS)
+                np.testing.assert_array_equal(load_samples(files['master']), 0)
+
+            snap = granular_snapshot(path, x=0.9, transp=1200)
+            audio = compare_engines(snap, folder, 'source_rate')
+            bins = spectrum(audio, 0.25, 1.9)
+            self.assertGreater(peak(bins, 750), 20 * max(peak(bins, 375), peak(bins, 1125)))
+
+    def check_granular_neighbor_selection(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            path, _, _ = corpus_fixture(folder)
+            snap = granular_snapshot(path, neighbors=2, matchrate=2, dur=0.06)
+            settings = snap['modules'][0]['settings']['userTogglePopups']
+            for mode, label, expected in ((0, 'closest', (220, 220)),
+                                          (1, 'cycle', (220, 660)),
+                                          (2, 'random', (660, 660))):
+                settings['neighbormode'] = mode
+                audio = compare_engines(snap, folder, label)
+                for (start, end), frequency in zip(((0.16, 0.44), (0.67, 0.95)), expected):
+                    bins = spectrum(audio, start, end)
+                    self.assertGreater(peak(bins, frequency), 10 * peak(bins, 880 - frequency), label)
+
+    def check_granular_live_replies_hold_and_fallback(self):
+        from check_spectral_audio import live_render, load_samples
+
+        class ReplyingClient:
+            result = None
+            closed = False
+
+            def __init__(self):
+                self.requests = []
+
+            def request(self, point, count):
+                self.requests.append((point, count))
+                request = len(self.requests)
+                if request <= 2:
+                    self.result = (request, ((2, 999), (1, 2), (1, 2)))
+                else:
+                    self.result = (1, ((1, 2),))
+                return request
+
+            def close(self):
+                self.closed = True
+
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            path, _, _ = corpus_fixture(folder)
+            snap = granular_snapshot(path, matchrate=5, dens=300, neighbors=3)
+            snap['modules'][0]['settings']['userTogglePopups'].update(matchsource=1, neighbormode=0)
+            client = ReplyingClient()
+
+            def toggle_hold(shell, _chain, index):
+                if index == round(0.35 * RATE / 256):
+                    shell.runtimeModules[0].hold(True)
+                elif index == round(1.1 * RATE / 256):
+                    self.assertEqual(len(client.requests), 2)
+                    shell.runtimeModules[0].hold(False)
+
+            with patch.object(osc, 'BridgeClient', return_value=client):
+                _, files = live_render(snap, folder, 'granular_max', channels=CHANNELS, before_buffer=toggle_hold)
+            audio = load_samples(files['master'])
+            held = spectrum(audio, 0.55, 1.0)
+            fallback = spectrum(audio, 1.55, 2.15)
+            self.assertGreater(peak(held, 660), 15 * peak(held, 220))
+            self.assertGreater(peak(fallback, 220), 15 * peak(fallback, 660))
+            self.assertGreater(len(client.requests), 2)
+            self.assertLessEqual(len(client.requests), 10)
+            self.assertTrue(all(count == 3 for _, count in client.requests))
+            self.assertTrue(client.closed)
+
+            with patch.object(osc, 'BridgeClient', side_effect=OSError('reply port is in use')):
+                _, files = live_render(snap, folder, 'granular_port_busy', channels=CHANNELS)
+            bins = spectrum(load_samples(files['master']), 0.5, 1.5)
+            self.assertGreater(peak(bins, 220), 15 * peak(bins, 660))
+
+    def check_native_corpus_plays_both_modules_without_a_bridge(self):
+        from Resources.MosaiqueAnalysis import CorpusAnalysis, build_corpus
+        from Resources.MosaiqueCorpus import load_corpus
+
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            corpus_fixture(folder)
+            path = build_corpus([folder], folder / 'native.json', CorpusAnalysis('fixed', 0.25))
+            second_tone = load_corpus(path).get(2, 1)
+            x, y, z = second_tone.xyz
+            concat = _snapshot(path)
+            concat['modules'][0]['settings']['userSliders'].update(x=[x, 0], y=[y, 0], z=[z, 0])
+            granular = granular_snapshot(path, x=x, y=y, z=z)
+            with patch.object(osc, 'BridgeClient', side_effect=AssertionError('Native corpora play locally.')):
+                for label, snapshot in (('concat', concat), ('grains', granular)):
+                    # A reused Max preset must still play the native corpus locally.
+                    snapshot['modules'][0]['settings']['userTogglePopups']['matchsource'] = 1
+                    samples = compare_engines(snapshot, folder, label + '_native', chunked=True)
+                    bins = spectrum(samples, 0.5, 1.8)
+                    self.assertGreater(peak(bins, 660), 15 * peak(bins, 220))
+
 
 @unittest.skipUnless(DSP_AVAILABLE, 'Requires native Cecilia audio fixtures')
 class MosaiqueAudioTests(unittest.TestCase):
@@ -202,6 +486,24 @@ class MosaiqueAudioTests(unittest.TestCase):
 
     def test_live_replies_select_slices_and_release_the_client(self):
         self.run_audio('live_replies_select_slices_and_release_the_client')
+
+    def test_granular_bank_packs_unique_mono_ranges(self):
+        self.run_audio('granular_bank_packs_unique_mono_ranges')
+
+    def test_granular_local_offline_live_and_automation(self):
+        self.run_audio('granular_local_offline_live_and_automation')
+
+    def test_granular_packed_boundaries_and_source_pitch(self):
+        self.run_audio('granular_packed_boundaries_and_source_pitch')
+
+    def test_granular_neighbor_selection(self):
+        self.run_audio('granular_neighbor_selection')
+
+    def test_granular_live_replies_hold_and_fallback(self):
+        self.run_audio('granular_live_replies_hold_and_fallback')
+
+    def test_native_corpus_plays_both_modules_without_a_bridge(self):
+        self.run_audio('native_corpus_plays_both_modules_without_a_bridge')
 
 
 if __name__ == '__main__':

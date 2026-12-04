@@ -2218,6 +2218,44 @@ class ChainIntegrationTests(unittest.TestCase):
                 self.assertIsNotNone(candidate.primary_input, str(path))
                 compatible += 1
         self.assertGreater(compatible, 30)
+
+    def test_mosaique_build_button_analyzes_audio_and_loads_corpus(self):
+        from Resources.MosaiqueCorpus import load_corpus
+        from Resources.MosaiqueCorpusDialog import CorpusBuildDialog
+
+        wx = self.wx
+        path = Path(self.lib.MODULES_PATH) / 'Synthesis' / 'MosaiqueUltimateGrainer.c5'
+        self.assertTrue(self.lib.openCeciliaFile(self.frame, str(path), builtin=True, replace=True), self.errors)
+        module = self.lib.session.selected
+        widget = module.inputs.getCfileinFromName('manifest')
+        self.assertTrue(widget.build_corpus_button.IsShown())
+        self.assertFalse(widget.modebutton.IsShown())
+        destination = self.folder / 'Cecilia Corpus.json'
+        show_modal = CorpusBuildDialog.ShowModal
+
+        def press(button):
+            event = wx.CommandEvent(wx.EVT_BUTTON.typeId, button.GetId())
+            event.SetEventObject(button)
+            button.GetEventHandler().ProcessEvent(event)
+
+        def configure(dialog):
+            dialog._set_sources((str(self.source),))
+            wx.CallAfter(press, dialog.build_button)
+            return show_modal(dialog)
+
+        with patch.object(CorpusBuildDialog, 'ShowModal', configure), patch.object(wx, 'FileDialog') as file_dialog:
+            save = file_dialog.return_value.__enter__.return_value
+            save.ShowModal.return_value = wx.ID_OK
+            save.GetPath.return_value = str(destination)
+            press(widget.build_corpus_button)
+
+        self.assertEqual(self.errors, [])
+        self.assertEqual(Path(widget.filePath).resolve(), destination.resolve())
+        self.assertEqual(Path(module.state['userInputs']['manifest']['path']).resolve(), destination.resolve())
+        corpus = load_corpus(destination)
+        self.assertTrue(corpus.native)
+        self.assertEqual(len(corpus.slices), 2)
+
     def test_reroute_remove_reload_and_auxiliary_assets(self):
         self.add()
         second = self.lib.session.modules[1]

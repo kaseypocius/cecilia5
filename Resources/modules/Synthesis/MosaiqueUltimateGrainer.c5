@@ -1,0 +1,226 @@
+from math import isfinite
+from random import Random
+
+
+class Module(BaseModule):
+    """
+    "Ultimate Grainer driven by a Mosaïque corpus"
+
+    Build or load a corpus in Corpus JSON and explore it with X, Y and Z. Match Rate sets how often a
+    new slice is selected. Density per Sec sets how many grains it feeds.
+    The current slice changes only for new grains, and each grain stays
+    within its slice while it plays.
+
+    Sliders
+
+        # Neighbors :
+            Number of nearby slices available to the selection mode.
+        # Match Rate :
+            Slice selections per second, independent of grain density.
+        # Grain Position :
+            Fraction of the available grain starts within the chosen slice.
+        # Grain Duration :
+            Desired duration. Short slices and higher pitches can shorten a grain.
+        # Pan Center :
+            Center of the grain pan distribution across the output channels.
+        # Panning Random :
+            Grain-to-grain variation around Pan Center.
+
+    Graph Only
+
+        # Overall Amplitude :
+            The amplitude curve for the performance.
+        # Grain Envelope :
+            The amplitude envelope of each grain.
+
+    Popups & Toggles
+
+        # Neighbor Mode :
+            Play the closest match, cycle through nearby matches, or choose
+            among them randomly.
+        # Hold Slice :
+            Keep feeding grains from the current slice while enabled.
+        # Match Source :
+            Live Max uses the companion OSC bridge for Mosaïque exports during
+            playback. Cecilia-built corpora, offline renders and unanswered
+            live queries use local matching.
+        # Bridge Ports :
+            The Max receive port followed by the Cecilia receive port.
+    """
+
+    MIN_GRAIN_DURATION = 0.0001  # Particle2's native minimum.
+
+    def __init__(self):
+        super().__init__()
+        path, _ = self.getFileinSource("manifest")
+        if not path:
+            raise ValueError("Build or select a Mosaïque corpus in Corpus JSON.")
+        self.corpus = MosaiqueCorpus.load_corpus(path)
+        self.bank = MosaiqueGranular.CorpusBank(self.corpus)
+        self.table = self.bank.load_table(SndTable, self.sr)
+
+        self.query = None
+        self.local_candidates = ()
+        self.live_candidates = ()
+        self.pending = None
+        self.selection = -1
+        self.random = Random(0)
+        self.choice_mode = self.neighbormode_index
+        self.held = bool(self.hold_value)
+        self.bridge = None
+        self.clock = Metro(time=1 / self.matchrate).stop()
+        self.dispatch = TrigFunc(self.clock, self._advance)
+        self.reply_clock = Metro(time=0.02).stop()
+        self.receive = TrigFunc(self.reply_clock, self._receive)
+        # Dispatch precedes these signals in the DSP graph, so every grain
+        # reads position, span and source rate from the same selection.
+        self.region = Sig(self._region(self.corpus.slices[0]))
+        start, span, source_rate = (Sig(self.region[index]) for index in range(3))
+
+        self.pitch_choice = Choice(self._ratios(self.discreet_value), freq=1000)
+        self.filter_choice = Choice(self._ratios(self.ffchoice_value), freq=1000, mul=self.ffreq)
+        transposition = CentsToTranspo(self.transp, mul=self.polyphony_spread)
+        # For slices too short to fit Particle2's minimum duration at the
+        # requested pitch, reduce playback speed to preserve the slice bounds.
+        pitch = Clip(transposition * Noise(self.pitrnd, add=1) * self.pitch_choice * source_rate,
+                     min=0.000001, max=span / (self.sr * self.MIN_GRAIN_DURATION))
+        speed = pitch * self.sr
+        duration = Clip(self.dur * Noise(self.durrnd, add=1), min=self.MIN_GRAIN_DURATION, max=span / speed)
+        scan = Clip(Noise(self.posrnd, add=self.pos), min=0, max=1)
+        position = start + scan * Max(span - duration * speed, comp=0)
+        density = Clip(self.dens * Randi(-self.dnsrnd, self.dnsrnd, freq=1, add=1), min=1, max=1000)
+        pan = Clip(Noise(self.pan, add=self.pancenter), min=0, max=1)
+        cutoff = Clip(self.filter_choice * Noise(self.ffrnd, add=1), min=1, max=self.sr * 0.49)
+        q = Clip(self.filterq * Noise(self.fqrnd, add=1), min=0.1, max=40)
+        gain = 0.25 * self.polyphony_scaling / Sqrt(Max(density * duration, comp=1))
+        self.gr = Particle2(table=self.table, env=self.grainenv, dens=density, pitch=pitch,
+                            pos=position, dur=duration, dev=self.dev, pan=pan, filterfreq=cutoff,
+                            filterq=q, filtertype=self.filtertype_index, chnls=self.nchnls, mul=gain)
+        grmix = self.gr.mix(self.nchnls)
+        reference = Sine(min(10000, self.sr * 0.4), mul=0.1)
+        self.out = Interp(grmix, Balance(grmix, reference, freq=10), interp=self.balance_index,
+                          mul=self.env * self.level)
+
+        if (self.matchsource_value == "Live Max" and not self.corpus.native
+                and os.environ.get("CECILIA_OFFLINE_WORKER") != "1"):
+            ports = MosaiqueBridge.validate_ports(self.bridgeports_value)
+            try:
+                self.bridge = MosaiqueBridge.BridgeClient(*ports)
+            except OSError as error:
+                print(f"Mosaïque bridge unavailable ({error}). Using Local Corpus.")
+        warmup = getattr(CeciliaLib.getVar("audioServer"), "analysis_warmup", 0.0)
+        self.clock.play(delay=warmup)
+        if self.bridge is not None:
+            self.reply_clock.play(delay=warmup)
+        self.gr.play(delay=warmup)
+
+    def _region(self, entry):
+        return [self.bank.offset(entry), max(1, entry.frame_count - 1), entry.sample_rate / self.sr]
+
+    def _choose(self, candidates):
+        if self.choice_mode == 1:
+            index = self.selection % len(candidates)
+        elif self.choice_mode == 2:
+            index = int(self.draw * len(candidates))
+        else:
+            index = 0
+        self.region.value = self._region(candidates[index])
+
+    def _advance(self):
+        if self.held and self.query is not None:
+            return
+        self._receive()
+        point = (self.x.get(), self.y.get(), self.z.get())
+        count = round(self.neighbors.get())
+        query = (point, count)
+        if self.query != query:
+            self.local_candidates = tuple(entry for entry, _ in self.corpus.nearest(point, count))
+            self.live_candidates = ()
+            self.query = query
+        self.selection += 1
+        self.draw = self.random.random()
+        self._choose(self.live_candidates or self.local_candidates)
+        if self.bridge is not None:
+            self.live_candidates = ()
+            self.pending = self.bridge.request(point, count)
+
+    def _receive(self):
+        if self.pending is None:
+            return
+        reply = self.bridge.result
+        if reply is None or reply[0] != self.pending:
+            return
+        self.pending = None
+        self.live_candidates = tuple(entry for key in dict.fromkeys(reply[1])
+                                     if (entry := self.corpus.get(*key)) is not None)
+        self._choose(self.live_candidates or self.local_candidates)
+
+    def hold(self, value):
+        if value and not self.held:
+            self.pending = None
+            self.live_candidates = ()
+        self.held = bool(value)
+
+    def neighbormode(self, index, value):
+        self.choice_mode = index
+
+    def balance(self, index, value):
+        self.out.interp = index
+
+    def filtertype(self, index, value):
+        self.gr.filtertype = index
+
+    @staticmethod
+    def _ratios(values):
+        return [value for value in values if isfinite(value) and value > 0] or [1]
+
+    def ffchoice(self, values):
+        self.filter_choice.choice = self._ratios(values)
+
+    def discreet(self, values):
+        self.pitch_choice.choice = self._ratios(values)
+
+    def _cleanup(self):
+        bridge = getattr(self, "bridge", None)
+        if bridge is not None:
+            bridge.close()
+        super()._cleanup()
+
+
+Interface = [
+    cfilein(name="manifest", label="Corpus JSON", file_type="json", corpus=True),
+    cgraph(name="env", label="Overall Amplitude", func=[(0, 1), (1, 1)], col="blue1"),
+    cgraph(name="grainenv", label="Grain Envelope", func=[(0, 0), (0.5, 1), (1, 0)],
+           table=True, curved=True, col="purple1"),
+    cslider(name="x", label="X", min=-1, max=1, init=0, half=True, col="green"),
+    cslider(name="y", label="Y", min=-1, max=1, init=0, half=True, col="green"),
+    cslider(name="z", label="Z", min=-1, max=1, init=0, half=True, col="green"),
+    cslider(name="neighbors", label="Neighbors", min=1, max=16, init=1, res="int", half=True, col="green"),
+    cslider(name="matchrate", label="Match Rate", min=0.5, max=40, init=6, rel="log", unit="Hz", col="green"),
+    cslider(name="dens", label="Density per Sec", min=1, max=1000, init=100, rel="log", gliss=0, res="int", col="blue1"),
+    cslider(name="transp", label="Transpose", min=-4800, max=4800, init=0, unit="cents", col="red1"),
+    cslider(name="pos", label="Grain Position", min=0, max=1, init=0.3, col="purple1"),
+    cslider(name="dur", label="Grain Duration", min=0.0001, max=10, init=0.12, rel="log", unit="s", col="orange1"),
+    cslider(name="dev", label="Start Time Dev", min=0.0001, max=1, init=0.01, rel="log", col="purple3"),
+    cslider(name="ffreq", label="Filter Freq", min=20, max=18000, init=10000, rel="log", unit="Hz", col="green1"),
+    cslider(name="filterq", label="Filter Q", min=0.5, max=20, init=0.7, rel="log", col="green2"),
+    cslider(name="pancenter", label="Pan Center", min=0, max=1, init=0.5, half=True, col="purple4"),
+    cslider(name="pan", label="Panning Random", min=0, max=1, init=0.45, half=True, col="purple4"),
+    cslider(name="dnsrnd", label="Density Random", min=0.00001, max=1, init=0.001, rel="log", half=True, col="blue2"),
+    cslider(name="pitrnd", label="Pitch Random", min=0.00001, max=0.5, init=0.001, rel="log", half=True, col="red2"),
+    cslider(name="posrnd", label="Position Random", min=0.00001, max=0.5, init=0.05, rel="log", half=True, col="purple2"),
+    cslider(name="durrnd", label="Duration Random", min=0.00001, max=1, init=0.01, rel="log", half=True, col="orange2"),
+    cslider(name="ffrnd", label="Filter Freq Random", min=0.00001, max=1, init=0.001, rel="log", half=True, col="green1"),
+    cslider(name="fqrnd", label="Filter Q Random", min=0.00001, max=1, init=0.001, rel="log", half=True, col="green2"),
+    cslider(name="level", label="Level", min=0, max=1, init=0.7, col="blue1"),
+    cpopup(name="matchsource", label="Match Source", value=["Local Corpus", "Live Max"], init="Local Corpus", rate="i"),
+    cpopup(name="neighbormode", label="Neighbor Mode", value=["Closest", "Cycle", "Random"], init="Cycle"),
+    ctoggle(name="hold", label="Hold Slice", init=False, col="green1"),
+    cgen(name="bridgeports", label="Bridge Ports", init=list(MosaiqueBridge.DEFAULT_PORTS), rate="i"),
+    cpopup(name="balance", label="Balance", value=["Off", "Compress"], init="Off", col="blue1"),
+    cpopup(name="filtertype", label="Filter Type", init="Lowpass", col="green1",
+           value=["Lowpass", "Highpass", "Bandpass", "Bandstop", "Allpass"]),
+    cgen(name="ffchoice", label="Filter Freq Ratio", init=[1], col="green1"),
+    cgen(name="discreet", label="Discrete Transpo", init=[1], col="red1"),
+    cpoly(),
+]

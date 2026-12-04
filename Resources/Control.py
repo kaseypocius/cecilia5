@@ -303,7 +303,8 @@ class CECControl(scrolled.ScrolledPanel):
                 cFileIn = Cfilein(self.inputPanel, label=widgets[w].get('label', ''), name=widgets[w]['name'],
                                   optional=widgets[w].get('optional', False),
                                   file_only=widgets[w].get('file_only', False),
-                                  file_type=widgets[w].get('file_type', 'audio'))
+                                  file_type=widgets[w].get('file_type', 'audio'),
+                                  corpus=widgets[w].get('corpus', False))
                 self.cfileinList.append(cFileIn)
             elif widgets[w]['type'] == 'csampler':
                 cSampler = CSampler(self.inputPanel, label=widgets[w].get('label', ''), name=widgets[w]['name'])
@@ -681,7 +682,8 @@ class CECControl(scrolled.ScrolledPanel):
         self.vuMeter.resetMax()
 
 class CInputBase(wx.Panel):
-    def __init__(self, parent, id=-1, label='', size=(-1, -1), style=wx.BORDER_NONE, name='', file_type='audio'):
+    def __init__(self, parent, id=-1, label='', size=(-1, -1), style=wx.BORDER_NONE, name='', file_type='audio',
+                 corpus=False):
         wx.Panel.__init__(self, parent, id, size=size, style=style, name=name)
         self.SetBackgroundColour(BACKGROUND_COLOUR)
 
@@ -723,7 +725,12 @@ class CInputBase(wx.Panel):
         line2.Add(self.modebutton, 0, wx.ALIGN_CENTER | wx.TOP, 2)
         line2.AddStretchSpacer()
 
-        if file_type == 'audio':
+        if corpus:
+            self.build_corpus_button = wx.Button(self, label='Build…', style=wx.BU_EXACTFIT)
+            self.build_corpus_button.SetToolTip('Build a Mosaïque corpus from audio files.')
+            self.build_corpus_button.Bind(wx.EVT_BUTTON, self.onBuildCorpus)
+            line2.Add(self.build_corpus_button, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 2)
+        elif file_type == 'audio':
             self.toolbox = ToolBox(self, tools=['play', 'edit', 'open'],
                                    outFunction=[self.listenSoundfile, self.editSoundfile, self.onShowSampler])
             CeciliaLib.setToolTip(self.toolbox, TT_INPUT_TOOLS)
@@ -854,6 +861,16 @@ class CInputBase(wx.Panel):
         else:
             return False
 
+    def onBuildCorpus(self, _event):
+        if CeciliaLib.getVar('audioServer').isAudioServerRunning():
+            return
+        from .MosaiqueCorpusDialog import CorpusBuildDialog
+
+        directory = os.path.dirname(self.filePath) or CeciliaLib.getVar('openAudioFilePath', unicode=True)
+        with CorpusBuildDialog(self, directory) as dialog:
+            if dialog.ShowModal() == wx.ID_OK:
+                return self.onLoadFile(dialog.corpus_path)
+
     def updateMenuFromPath(self, path):
         if self.file_type == 'json':
             path = os.path.abspath(path)
@@ -935,8 +952,9 @@ class CInputBase(wx.Panel):
 
 class Cfilein(CInputBase):
     def __init__(self, parent, id=-1, label='', size=(-1, -1), style=wx.BORDER_NONE, name='',
-                 optional=False, file_only=False, file_type='audio'):
-        CInputBase.__init__(self, parent, id, label=label, size=size, style=style, name=name, file_type=file_type)
+                 optional=False, file_only=False, file_type='audio', corpus=False):
+        CInputBase.__init__(self, parent, id, label=label, size=size, style=style, name=name,
+                            file_type=file_type, corpus=corpus)
         info = CeciliaLib.getVar("userInputs")[self.name]
         info['type'] = 'cfilein'
         self.optional = optional

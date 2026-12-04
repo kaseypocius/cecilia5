@@ -15,11 +15,14 @@ Cecilia comes with a rich library of original built-in modules for pitch shiftin
 This build includes upstream 5.5.1 session-path fixes and desktop registration,
 along with new synthesis, polyphony, spectral processing and offline-render features.
 
-- **MosaiqueConcat** browses a Mosaïque corpus under **Synthesis**. It reads
-  exported JSON for local playback and rendering and supports live XYZ queries
-  through a companion Max patch. [Setup and sources](integrations/mosaique/README.md)
+- **MosaiqueUltimateGrainer** uses Mosaïque matches as the source for Ultimate
+  Grainer's per-grain envelopes, filters, pitch and panning. **MosaiqueConcat**
+  plays slices directly. Open either under **Synthesis** and click **Build…**
+  beside **Corpus JSON** to analyze recordings inside Cecilia. Both modules can
+  also load Mosaïque exports and query the companion Max patch.
+  [Corpus builder and sources](integrations/mosaique/README.md)
 
-- The library has 90 built-in modules. **StringResonator**, **MaterialResonator**
+- The library has 91 built-in modules. **StringResonator**, **MaterialResonator**
   and **ScannedBody** are under **File → Modules → Resonators & Verbs**. Their
   four-band counterparts are under **Multiband**.
   [Physical-modeling effects and sources](whatsnew.md#physical-modeling-effects-and-multichannel-synthesis--december-3-2026)

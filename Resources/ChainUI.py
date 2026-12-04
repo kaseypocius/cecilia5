@@ -173,7 +173,7 @@ def refresh(frame):
                 widget.modebutton.Hide()
                 widget.onChangeMode(0)
             elif not downstream:
-                widget.modebutton.Show(not getattr(widget, 'optional', False))
+                widget.modebutton.Show(not getattr(widget, 'file_only', False))
     frame.controlPanel.pluginsPanel.Enable(bool(session.modules))
     frame.controlPanel.transportButtons.Enable(bool(session.modules))
     if hasattr(frame.controlPanel, "offlineRenderBtn"):
@@ -313,9 +313,10 @@ def playback_state(frame, running):
     for module in CeciliaLib.session.modules:
         module.editor.presets.presetChoice.setEnable(not running)
         for widget in module.inputs.cfileinList:
-            # Optional file assets such as wavetables are loaded at initialization.
+            # Wavetables and corpora are loaded when playback starts.
             downstream = module.id not in CeciliaLib.session.source_ids and widget.name == module.primary_input
-            widget.Enable(not downstream and not (running and getattr(widget, 'optional', False)))
+            asset = getattr(widget, 'optional', False) or widget.file_type == 'json'
+            widget.Enable(not downstream and not (running and asset))
     for item in frame.chainMenuItems:
         item.Enable(not running)
 

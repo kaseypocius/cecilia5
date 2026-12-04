@@ -1,5 +1,29 @@
 # Changes #
 
+## Native Mosaïque corpus builder — December 4, 2026
+
+**Build…** beside **Corpus JSON** now creates a corpus in **MosaiqueConcat**
+and **MosaiqueUltimateGrainer**. Choose audio files or a folder, then use whole
+files, fixed-length slices, or onset slicing. Cecilia analyzes the slices and
+loads the saved XYZ map. The same corpus works in both modules for live
+playback and offline renders. The JSON refers back to the original recordings.
+[Corpus builder workflow and analysis sources](integrations/mosaique/README.md#build-a-corpus-in-cecilia)
+
+## Mosaïque Ultimate Grainer — December 4, 2026
+
+**MosaiqueUltimateGrainer** turns the slices selected by Mosaïque into granular
+clouds. **Match Rate** sets how often to choose a slice. **Density per Sec**
+controls the grains independently. Cycle through nearby matches, choose them
+randomly, or freeze the current match with **Hold Slice**. The native
+`Particle2` engine applies Ultimate Grainer's grain envelope, pitch, filter,
+randomization, and polyphony controls. Each grain finishes within its own
+slice as the corpus selection moves. The existing bridge supplies live Max
+matches, and offline renders use the saved export.
+[Module](Resources/modules/Synthesis/MosaiqueUltimateGrainer.c5)
+[Ultimate Grainer](Resources/modules/Time/UltimateGrainer.c5)
+[pyo Particle2](https://belangeo.github.io/pyo/api/classes/tableprocess.html#pyo.Particle2)
+[Mosaïque setup and sources](integrations/mosaique/README.md)
+
 ## Mosaïque concatenative synthesis — December 4, 2026
 
 **MosaiqueConcat** plays slices from an exported Mosaïque corpus. Automate XYZ
