@@ -27,6 +27,7 @@ import Resources.Variables as vars
 import wx.lib.agw.supertooltip as STT
 import xmlrpc.client as xmlrpclib
 from .Session import ChainSession, INSTANCE_KEYS, active_instance, instance_context, normalize_snapshot
+from .MosaiqueSource import replaced_inputs
 
 from .SessionHistory import SessionHistory
 
@@ -1255,7 +1256,10 @@ def openChainSession(parent, path=None):
         for module, entry in zip(candidates, document['modules']):
             if module.id not in active_ids:
                 continue
+            corpus_inputs = replaced_inputs(entry, is_source=module.id in proposed.source_ids)
             for name, info in entry['settings'].get('userInputs', {}).items():
+                if name in corpus_inputs:
+                    continue
                 required = name in module.auxiliary_inputs or (module.id in proposed.source_ids and info.get('mode', 0) == 0)
                 if required and info.get('path') and not os.path.isfile(info['path']):
                     errors.append('Missing asset: ' + info['path'])

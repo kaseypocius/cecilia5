@@ -1,0 +1,141 @@
+from math import pi, sqrt
+
+import numpy as np
+
+
+class Module(MosaiqueSource.SliceSources, BaseModule):
+    """
+    "Recording resynthesis with independent sinusoidal and noise layers"
+
+    Description
+
+    Analyzes a recording at its original sample rate when playback starts.
+    Linked spectral peaks drive sine oscillators. Filtered noise follows
+    the energy left after subtracting those partials. The two layers have
+    their own playback speed, position and level.
+
+    With Corpus JSON loaded, set X, Y and Z before playback to analyze
+    the nearest slice. Analysis Length caps the number of seconds within it.
+
+    Sliders
+
+        # Partial Rate :
+            Playback speed for the partials. Zero freezes them and negative values scan backward.
+        # Partial Position :
+            Offset through the analyzed segment. Scrub the partials with Partial Rate at zero.
+        # Partial Pitch :
+            Frequency multiplier of the partials. Leaves the noise spectrum in place.
+        # Sine Level :
+            Gain of the sinusoidal layer.
+        # Sine Tones :
+            Number of strongest analyzed partials to play per voice. Zero mutes the sine bank.
+        # Noise Rate :
+            Playback speed for the noise envelopes. Zero freezes them and negative values scan backward.
+        # Noise Position :
+            Offset through the analyzed segment. Scrub the noise with Noise Rate at zero.
+        # Noise Level :
+            Gain of the filtered noise layer.
+
+    Graph Only
+
+        # Overall Amplitude :
+            Amplitude curve over the performance duration.
+
+    Popups & Toggles
+
+        # FFT Size :
+            Analysis window length in samples. Larger windows resolve closer pitches.
+        # Analysis Tracks :
+            Maximum number of sinusoidal trajectories prepared when playback starts.
+        # Analysis Length :
+            Maximum seconds to analyze, starting at the recording's file offset.
+    """
+
+    def __init__(self):
+        super().__init__()
+        corpus = self.open_corpus()
+        frame_limit = None
+        if corpus is not None:
+            entry, = self.fixed_slices(corpus, 1)
+            path, offset = entry.path, entry.start_frame / entry.sample_rate
+            frame_limit = entry.frame_count
+        else:
+            path, offset = self.getFileinSource("recording")
+        if not path:
+            raise ValueError("Open a recording to resynthesize.")
+        analysis = SinusoidalAnalysis.analyze_recording(
+            path, offset, int(self.length_value), int(self.fftsize_value), int(self.tracks_value), self.sr,
+            frame_limit=frame_limit,
+            progress=lambda fraction: self.reportPreparation("Analyzing partials and noise", fraction))
+        self.reportPreparation("Building resynthesis tables")
+        self.tables = []
+        partial_index = self._index(analysis, self.partialrate, self.partialposition)
+        noise_index = self._index(analysis, self.noiserate, self.noiseposition)
+
+        frequencies = self._read_tracks(analysis.frequencies, partial_index)
+        levels = self._read_tracks(analysis.amplitudes, partial_index)
+        order = np.argsort(-analysis.amplitudes, axis=0, kind="stable")
+        ranks = np.argsort(order, axis=0)
+        priority = self._read_tracks(ranks, partial_index, interp=1)
+        audible = Port(Clip(self.sinetones - priority, min=0, max=1), risetime=0.008, falltime=0.008)
+        levels = Sig(levels, mul=audible)
+        sinusoids = []
+        limit = 0.48 * self.sr
+        for ratio in self.polyphony_spread:
+            pitch = Sig(frequencies, mul=ratio * self.partialpitch)
+            fade = Clip((limit - pitch) / (0.04 * self.sr), min=0, max=1)
+            sinusoids.append(Sine(Clip(pitch, min=1, max=limit), mul=levels * fade))
+        tonal = Mix(sinusoids, voices=1, mul=self.partiallevel * self.polyphony_scaling)
+
+        noise_levels = self._read_tracks(analysis.noise_rms, noise_index)
+        noise_bands = []
+        edges = analysis.band_edges.tolist()
+        for i, (low, high) in enumerate(zip(edges, edges[1:])):
+            # Approximate each unity-peak Butterworth band's equivalent noise
+            # bandwidth to convert the measured RMS to gain on white noise.
+            gain = sqrt(3 * self.sr / (pi * (high - low)))
+            white = Noise()
+            if low == 0:
+                band = ButLP(white, freq=high, mul=noise_levels[i] * gain)
+            else:
+                center = sqrt(low * high)
+                band = ButBP(white, freq=center, q=center / (high - low), mul=noise_levels[i] * gain)
+            noise_bands.append(band)
+        residual = Mix(noise_bands, voices=1, mul=self.noiselevel)
+        mono = Mix([tonal, residual], voices=1, mul=0.85 * self.env)
+        self.out = Sig([mono] * self.nchnls)
+
+    def _index(self, analysis, rate, position):
+        frames = analysis.frequencies.shape[1]
+        segment = (frames - 1) / frames
+        clock = Phasor(Sig(rate, mul=segment / analysis.duration))
+        return Wrap(Sig(clock, add=position * segment), min=0, max=1)
+
+    def _read_tracks(self, data, index, interp=2):
+        # One extra frame interpolates back to the start across the loop seam.
+        tracks, frames = data.shape
+        table = DataTable(frames + 1, chnls=tracks, init=np.hstack((data, data[:, :1])).tolist())
+        self.tables.append(table)
+        return Pointer2(table, Sig(index, mul=frames / (frames + 1)), interp=interp, autosmooth=False)
+
+
+Interface = [
+    cfilein(name="recording", label="Recording", help="Open a sound file to analyze.", file_only=True),
+    MosaiqueSource.corpus_input(),
+    cgraph(name="env", label="Overall Amplitude", func=[(0, 1), (1, 1)], col="blue"),
+    cslider(name="partialrate", label="Partial Rate", min=-4, max=4, init=1, half=True, col="blue"),
+    cslider(name="partialposition", label="Partial Position", min=0, max=1, init=0, half=True, col="orange"),
+    cslider(name="partialpitch", label="Partial Pitch", min=0.125, max=8, init=1,
+            rel="log", half=True, col="blue"),
+    cslider(name="sinetones", label="Sine Tones", min=0, max=32, init=32, res="int", half=True,
+            col="blue", help="Play up to this many of the strongest tracks per voice."),
+    cslider(name="noiserate", label="Noise Rate", min=-4, max=4, init=1, half=True, col="blue"),
+    cslider(name="noiseposition", label="Noise Position", min=0, max=1, init=0, half=True, col="orange"),
+    cslider(name="partiallevel", label="Sine Level", min=0, max=2, init=1, col="green"),
+    cslider(name="noiselevel", label="Noise Level", min=0, max=2, init=1, col="green"),
+    cpopup(name="fftsize", label="FFT Size", value=FFT_SIZES, init="2048", rate="i"),
+    cpopup(name="tracks", label="Analysis Tracks", value=["8", "16", "32"], init="32", rate="i"),
+    cpopup(name="length", label="Analysis Length", value=["2", "5", "10", "20", "30", "60"], init="10", rate="i"),
+    cpoly(),
+    *MosaiqueSource.controls(live=False),
+]

@@ -142,6 +142,21 @@ class ShippedModuleCatalogTests(unittest.TestCase):
                 self.assertIsNotNone(inst.module_class)
                 self.assertTrue(inst.state.get("interfaceWidgets"))
 
+    def test_corpus_variants_have_separate_stock_modules(self):
+        from Resources.MosaiqueSource import SPECTRAL_PAIR, SPECTRAL_SINGLE
+
+        synthesis = ('WaveScanSynth', 'WavetableMorph', 'UltimateWavetable', 'SpectralPad',
+                     'SinusoidalNoiseResynth')
+        for category, names in (('Spectral', SPECTRAL_SINGLE + SPECTRAL_PAIR), ('Synthesis', synthesis)):
+            for name in names:
+                with self.subTest(module=name):
+                    stock = self.compiled[f'{category}/{name}.c5']
+                    variant = self.compiled[f'Mosaique/Mosaique{name}.c5']
+                    self.assertNotIn('manifest', {widget['name'] for widget in stock.interface})
+                    manifest = next(widget for widget in variant.interface if widget['name'] == 'manifest')
+                    self.assertEqual(manifest['file_type'], 'json')
+                    self.assertTrue(manifest['corpus'])
+
     def test_all_module_interface_widgets_follow_contract(self):
         for rel, inst in self.compiled.items():
             with self.subTest(module=rel):

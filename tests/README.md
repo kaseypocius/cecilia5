@@ -7,7 +7,7 @@ CECILIA_DSP_TESTS=1 cecillia/bin/python -B -m unittest discover -s tests -p test
 CECILIA_DSP_TESTS=1 cecillia/bin/python -B -m unittest discover -s tests -p test_shipped_modules.py -v
 ```
 
-The catalog checks compile all 91 built-in modules and validate their widget
+The catalog checks compile all 109 built-in modules and validate their widget
 declarations, routing metadata, and factory presets. The audio suite compares
 single-pass and chunked output for 35 modules using stereo fixtures that exceed
 the chunking threshold. Each chunked case must reach the stitching stage.
@@ -19,6 +19,20 @@ finished with **242 passed and 70 skipped** out of 312 tests.
 [Catalog and audio tests](test_shipped_modules.py) · [Core tests](test_core_dsp_utilities.py)
 
 ## Mosaïque corpus and bridge tests
+
+Native audio checks exercise all 18 dedicated corpus variants through offline
+workers and Cecilia's realtime DSP graph at four channels. They also move
+between two distinguishable packed wavetable slices using XYZ automation,
+compare a wavetable bounce to chunked replay, and check the exact range loaded
+into MosaiqueBinWarper's FFT source. A simulated Max reply selects a wavetable slice
+before an axis warp returns the module to local matching. Smoke bounces
+exercised both corpus-fed warpers at 65,536 samples and MosaiqueWaveScanSynth at
+50 channels and 96 kHz. Catalog tests verify separate stock and corpus entries.
+Session tests confirm that old **Synthesis** and **Spectral** paths resolve to
+stock modules, and earlier **Mosaique** paths resolve to the named variants.
+All 109 built-in modules completed a four-channel FLAC bounce after the split.
+Native DSP discovery finished with **254 passed and 70 skipped** out of 324 tests.
+[Corpus tests](test_mosaique.py) · [Session tests](test_session.py)
 
 The December 4 native DSP discovery run completed with **218 passed and 70
 skipped** out of 288 tests. The corpus builder GUI test passed separately.
@@ -250,8 +264,9 @@ separate progress for spectral analysis, start-offset playback, chunk replay,
 stitching, and branch mixing. A native 50-channel, 96 kHz chunked render checks
 Mosaïque corpus preparation, replay, and stitching.
 
-All 91 shipped modules completed a four-channel offline bounce to FLAC and
-reported preparation, rendering, and encoding. Additional native bounces
+The 91 modules shipped at the time of the render monitor audit completed
+four-channel offline bounces to FLAC and reported preparation, rendering, and
+encoding. Additional native bounces
 checked the 65,536-sample FFT and start offset in BinWarper, custom wavetable
 loading in UltimateWavetable and SpectralPad, and branch mixing, master output
 writing, and normalization. Native DSP discovery completed with **249 passed

@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
-MODULES = ROOT / 'Resources/modules/Synthesis'
+MODULES = ROOT / 'Resources/modules'
 RATE = 48000
 BUFFER = 256
 DSP_AVAILABLE = (os.environ.get('CECILIA_DSP_TESTS') == '1'
@@ -23,10 +23,10 @@ if importlib.util.find_spec('numpy'):
     import numpy as np
 
 
-def snapshot_for(name, *, seconds=2, channels=2, source=None, popups=None, **sliders):
+def snapshot_for(name, *, category='Synthesis', seconds=2, channels=2, source=None, popups=None, **sliders):
     from check_all_modules import snapshot
 
-    session = snapshot(MODULES / (name + '.c5'), source)
+    session = snapshot(MODULES / category / (name + '.c5'), source)
     session['output'].update(totalTime=seconds, nchnls=channels)
     settings = session['modules'][0]['settings']
     settings['userSliders'].update({key: [value, 0] for key, value in sliders.items()})

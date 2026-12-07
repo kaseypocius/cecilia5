@@ -15,25 +15,26 @@ Cecilia comes with a rich library of original built-in modules for pitch shiftin
 This build includes upstream 5.5.1 session-path fixes and desktop registration,
 along with new synthesis, polyphony, spectral processing and offline-render features.
 
-- **MosaiqueUltimateGrainer** uses Mosaïque matches as the source for Ultimate
-  Grainer's per-grain envelopes, filters, pitch and panning. **MosaiqueConcat**
-  plays slices directly. Open either under **Synthesis** and click **Build…**
-  beside **Corpus JSON** to analyze recordings inside Cecilia. Use **Warp X**,
-  **Warp Y**, and **Warp Z** to spread clusters across the axis range. Both
-  modules can also load Mosaïque exports and query the companion Max patch.
-  [Corpus builder and sources](integrations/mosaique/README.md)
+- **File → Modules → Mosaique** groups 20 corpus-compatible modules. Load or
+  build a corpus to scan waveforms, morph wavetables, resynthesize partials
+  and noise, or feed matched slices into spectral processors. The category
+  contains 18 dedicated `Mosaique…` variants alongside MosaiqueConcat and
+  MosaiqueUltimateGrainer. Modules with **Match Source** support live Max
+  queries and local XYZ matching with independent axis warps.
+  [Corpus module guide and sources](integrations/mosaique/README.md#use-slices-as-waveforms-and-spectral-input)
 
-- The library has 91 built-in modules. **StringResonator**, **MaterialResonator**
+- The library has 109 built-in modules. **StringResonator**, **MaterialResonator**
   and **ScannedBody** are under **File → Modules → Resonators & Verbs**. Their
   four-band counterparts are under **Multiband**.
   [Physical-modeling effects and sources](whatsnew.md#physical-modeling-effects-and-multichannel-synthesis--december-3-2026)
 
 - Open **File → Modules → Synthesis**
-  for **PluckedString**, **SpectralPad**, **PartialMorph**, **ChaosSynth**,
-  **ScannedSynth** and **SinusoidalNoiseResynth**. SpectralPad reads user
-  wavetables at both morph endpoints. SpectralPad and ChaosSynth can distribute
-  and rotate their output across channels. SinusoidalNoiseResynth has separate
-  **Sine Level** and **Noise Level** faders and a live **Sine Tones** count.
+  for **PluckedString**, **PartialMorph**, **ChaosSynth**, **ScannedSynth**,
+  **SpectralPad**, and **SinusoidalNoiseResynth**.
+  SpectralPad reads user wavetables at both morph endpoints. SpectralPad and
+  ChaosSynth can distribute and rotate their output across channels.
+  SinusoidalNoiseResynth has separate **Sine Level** and **Noise Level** faders
+  and a live **Sine Tones** count.
   [Synthesis controls and sources](whatsnew.md#updated-synthesis-controls)
   [December 1 changes](whatsnew.md#synthesis-polyphony-and-fft-windows--december-1-2026)
 

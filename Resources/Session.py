@@ -371,6 +371,27 @@ def serial_routing(modules):
                 output_connections=ids[-1:], positions={})
 
 
+def builtin_module_path(path, modules_path):
+    """Resolve built-in IDs, including the old locations of corpus modules."""
+    parts = path.replace('\\', '/').split('/')[-2:]
+    if len(parts) != 2 or any(part in ('', '.', '..') for part in parts):
+        raise ValueError('Invalid built-in module reference: ' + path)
+    category, filename = parts
+    original = os.path.join(modules_path, category, filename)
+    if os.path.isfile(original):
+        return os.path.abspath(original)
+    if category == 'Synthesis' and filename in ('MosaiqueConcat.c5', 'MosaiqueUltimateGrainer.c5'):
+        moved = os.path.join(modules_path, 'Mosaique', filename)
+    elif category == 'Mosaique':
+        # Previously saved corpus sessions used the stock filenames here.
+        moved = os.path.join(modules_path, category, 'Mosaique' + filename)
+    else:
+        return os.path.abspath(original)
+    if os.path.isfile(moved):
+        return os.path.abspath(moved)
+    return os.path.abspath(original)
+
+
 def encode_paths(data, base, encode, modules_path=None):
     """Store built-in IDs and absolute assets; resolve legacy paths on load."""
     if isinstance(data, list):
@@ -383,14 +404,10 @@ def encode_paths(data, base, encode, modules_path=None):
             if key == 'module_path' and data.get('builtin', False):
                 # Old sessions include installation paths (also Windows paths).
                 # Only the category and filename identify a built-in module.
-                parts = value.replace('\\', '/').split('/')[-2:]
-                if len(parts) != 2 or any(part in ('', '.', '..') for part in parts):
-                    raise ValueError('Invalid built-in module reference: ' + value)
+                root = modules_path if modules_path is not None else os.path.join(os.path.dirname(__file__), 'modules')
+                value = builtin_module_path(value, root)
                 if encode:
-                    value = '/'.join(parts)
-                else:
-                    root = modules_path if modules_path is not None else os.path.join(os.path.dirname(__file__), 'modules')
-                    value = os.path.abspath(os.path.join(root, *parts))
+                    value = '/'.join(value.replace('\\', '/').split('/')[-2:])
             elif encode and key == 'path':
                 value = os.path.abspath(value)
             elif encode:

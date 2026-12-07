@@ -25,6 +25,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import wx
 
 import Resources.CeciliaLib as CeciliaLib
+from .MosaiqueSource import replaced_inputs
 from .constants import (
     AUDIO_FILE_FORMATS,
     BACKGROUND_COLOUR,
@@ -1354,9 +1355,12 @@ class OfflineRenderDialog(wx.Frame):
             if mod["id"] in muted_ids:
                 continue
             uinputs = mod.get("settings", {}).get("userInputs", {})
+            corpus_inputs = replaced_inputs(mod, is_source=mod["id"] in source_ids)
             if not uinputs:
                 continue
             for in_idx, (name, info) in enumerate(uinputs.items()):
+                if name in corpus_inputs:
+                    continue
                 path = info.get("path") or ""
                 if info.get("optional") and not path:
                     continue

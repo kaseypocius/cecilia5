@@ -1,0 +1,109 @@
+class Module(MosaiqueSource.SliceSources, BaseModule):
+    """
+    "Morphing wavetable oscillator"
+
+    Description
+
+    Interpolates between single-cycle waveforms at a fixed pitch. Load one
+    or two audio files in the Wavetable A and B input slots, or use the
+    built-in sine, triangle, square and saw bank. In Auto, imported frames
+    scan in file order from A to B. If both slots are empty, Auto uses the
+    built-in bank.
+
+    A file can contain one cycle or consecutive frames of a chosen length.
+    Short files count as one frame and trailing incomplete frames are ignored.
+    The first channel of each file supplies the waveform. Banks over 512
+    frames per file are sampled across their full length. DC is removed and
+    high pitches use versions of the tables with fewer harmonics.
+
+    With Corpus JSON loaded, each slice supplies one cycle. X, Y and Z
+    find neighboring slices, and Position morphs between the matched pair.
+
+    Sliders
+
+        # Frequency :
+            Fundamental pitch in Hz.
+        # Position :
+            Scans from the first frame at 0 to the last frame at 1.
+        # Scan Rate :
+            Speed of the sine modulation applied to Position.
+        # Scan Depth :
+            Maximum displacement from Position. At zero the scan follows
+            Position alone.
+
+    Graph Only
+
+        # Overall Amplitude :
+            Amplitude curve over the performance duration.
+
+    Popups & Toggles
+
+        # Bank :
+            Auto uses any loaded tables in A-to-B order. Built-in uses the
+            factory waveforms. A Only and B Only select a single file bank.
+        # A Frame Size / B Frame Size :
+            Number of samples per cycle. Choose Single Cycle to use a whole
+            file as one waveform. File and bank changes take effect on Play.
+    """
+
+    def __init__(self):
+        super().__init__()
+        frequencies = Clip(Sig([self.frequency * ratio for ratio in self.polyphony_spread]),
+                           min=1, max=0.46 * self.sr)
+        scan = Sine(self.scanrate, mul=self.scandepth)
+        position = Clip(self.position + scan, min=0, max=1)
+
+        corpus = self.open_corpus()
+        if corpus is not None:
+            self.corpus_bank = Wavetable.CorpusWavetableBank(self, corpus, self.framesizea_value)
+            signal = self.corpus_bank.read(Phasor(frequencies), position, frequencies)
+        elif (harmonics := Wavetable.load_wavetable(self)) is not None:
+            bank = Wavetable.WavetableBank(
+                harmonics, self.sr, progress=lambda fraction: self.reportPreparation("Building wavetable bank", fraction))
+            signal = bank.read(Phasor(frequencies), position, frequencies)
+        else:
+            signal = self.builtin_bank(frequencies, position)
+
+        mono = Mix(signal, voices=1, mul=0.20 * self.polyphony_scaling * self.env)
+        self.out = Sig([mono] * self.nchnls)
+
+    def blend_band(self, signal, band, frequencies, count):
+        # Finish the fade before this band's highest partial can alias.
+        limit = 0.46 * self.sr / count
+        blend = Clip((limit - frequencies) / (0.25 * limit), min=0, max=1)
+        return Interp(signal, band, blend)
+
+    def builtin_bank(self, frequencies, position):
+        frames = Wavetable.BUILTIN_PARTIALS
+        position = position * (len(frames) - 1)
+
+        signal = Sine(frequencies)
+        for count in (6, 24):
+            tables = [HarmTable(frame[:count], size=2048) for frame in frames]
+            oscillators = [Osc(table, freq=frequencies, interp=4) for table in tables]
+            band = Selector(oscillators, voice=position)
+            band.setMode(1)
+            signal = self.blend_band(signal, band, frequencies, count)
+        return signal
+
+Interface = [
+    cfilein(name="tablea", label="Wavetable A", optional=True),
+    cfilein(name="tableb", label="Wavetable B", optional=True),
+    MosaiqueSource.corpus_input(),
+    cgraph(name="env", label="Overall Amplitude", func=[(0, 1), (1, 1)], col="blue"),
+    cslider(name="frequency", label="Frequency", min=20, max=6000, init=110,
+            rel="log", unit="Hz", col="blue"),
+    cslider(name="position", label="Position", min=0, max=1, init=0.55, col="green"),
+    cslider(name="scanrate", label="Scan Rate", min=0.02, max=12, init=0.4,
+            rel="log", unit="Hz", half=True, col="orange"),
+    cslider(name="scandepth", label="Scan Depth", min=0, max=0.5, init=0.23,
+            half=True, col="orange"),
+    cpopup(name="bank", label="Bank", value=Wavetable.WAVETABLE_BANK_CHOICES,
+           init="Auto", rate="i"),
+    cpopup(name="framesizea", label="A Frame Size", value=Wavetable.FRAME_SIZES, init="2048", rate="i",
+           help="Samples per cycle in Wavetable A. Choose Single Cycle to read the whole file as one cycle."),
+    cpopup(name="framesizeb", label="B Frame Size", value=Wavetable.FRAME_SIZES, init="2048", rate="i",
+           help="Samples per cycle in Wavetable B. Choose Single Cycle to read the whole file as one cycle."),
+    cpoly(),
+    *MosaiqueSource.controls(neighbors=2),
+]

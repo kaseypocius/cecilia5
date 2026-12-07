@@ -41,7 +41,14 @@ def automate(snap, control, points, *, curved):
             if options['name'] == control:
                 break
     else:
-        raise AssertionError(f'Missing slider {control}')
+        from Resources.MosaiqueSource import controls
+
+        shared_controls = any(isinstance(node, ast.Attribute) and node.attr == 'controls'
+                              and isinstance(node.value, ast.Name) and node.value.id == 'MosaiqueSource'
+                              for node in ast.walk(tree))
+        options = next((widget for widget in controls() if widget['name'] == control), None) if shared_controls else None
+        if options is None:
+            raise AssertionError(f'Missing slider {control}')
 
     normalized = rescale([value for _, value in points], xmin=options['min'], xmax=options['max'],
                          xlog=options.get('rel') == 'log')

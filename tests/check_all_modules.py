@@ -25,8 +25,9 @@ CHANNELS = 4
 TOLERANCE = 2e-6
 REPEAT_MODULES = {'Pitch/RandomAccumulator.c5', 'Resonators&Verbs/WGuideBank.c5',
                   'Synthesis/StochGrains.c5', 'Synthesis/StochGrains2.c5', 'Time/Stutterer.c5'}
-SILENT_DIAGNOSTICS = {'Spectral/BinWarper.c5', 'Spectral/SpectralWarper.c5',
-                      'Spectral/SpectralGate.c5', 'Spectral/Vectral.c5'}
+SILENT_DIAGNOSTICS = {f'{category}/{prefix}{name}.c5'
+                      for category, prefix in (('Spectral', ''), ('Mosaique', 'Mosaique'))
+                      for name in ('BinWarper', 'SpectralWarper', 'SpectralGate', 'Vectral')}
 
 
 def inputs_for(path):
@@ -44,6 +45,9 @@ def inputs_for(path):
                     inputs[name]['file_type'] = ast.literal_eval(keyword.value)
             if any(k.arg == 'optional' and ast.literal_eval(k.value) for k in node.keywords):
                 inputs[name]['optional'] = True
+    if any(isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+           and node.func.attr == 'corpus_input' for node in ast.walk(tree)):
+        inputs['manifest'] = {'type': 'cfilein', 'mode': 0, 'file_type': 'json', 'optional': True}
     return inputs
 
 

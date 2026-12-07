@@ -2224,7 +2224,7 @@ class ChainIntegrationTests(unittest.TestCase):
         from Resources.MosaiqueCorpusDialog import CorpusBuildDialog
 
         wx = self.wx
-        path = Path(self.lib.MODULES_PATH) / 'Synthesis' / 'MosaiqueUltimateGrainer.c5'
+        path = Path(self.lib.MODULES_PATH) / 'Mosaique' / 'MosaiqueUltimateGrainer.c5'
         self.assertTrue(self.lib.openCeciliaFile(self.frame, str(path), builtin=True, replace=True), self.errors)
         module = self.lib.session.selected
         widget = module.inputs.getCfileinFromName('manifest')

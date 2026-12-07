@@ -243,6 +243,10 @@ _CATEGORY_OVERVIEW = {'Dynamics': """
 "Artificial spaces generation modules"
 
 """,
+                        'Mosaique': """
+"Corpus-based synthesis and spectral processing"
+
+""",
                         'Spectral': """
 "Spectral streaming processing modules"
 
@@ -256,7 +260,7 @@ _CATEGORY_OVERVIEW = {'Dynamics': """
 
 """}
 
-_MODULE_CATEGORIES = ['Dynamics', 'Filters', 'Multiband', 'Pitch', 'Resonators&Verbs', 'Spectral', 'Synthesis', 'Time']
+_MODULE_CATEGORIES = ['Dynamics', 'Filters', 'Mosaique', 'Multiband', 'Pitch', 'Resonators&Verbs', 'Spectral', 'Synthesis', 'Time']
 _DOC_KEYWORDS = ['Attributes', 'Examples', 'Parameters', 'Methods', 'Notes', 'Methods details', 'Public', "BaseModule_API", "Interface_API",
                  'Notes', 'Overview', 'Initline', 'Description', 'Sliders', 'Graph Only', 'Popups & Toggles', 'Template', 'Colours',
                  'Public Attributes', 'Public Methods']

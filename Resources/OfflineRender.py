@@ -1438,7 +1438,7 @@ class _HeadlessRenderWorker:
             if not instances:
                 raise RuntimeError("No active module connected to Output.")
             signals = {}
-            self.srv_shell._plan_spectral_analysis(instances)
+            self.srv_shell._plan_spectral_analysis(instances, reporter.prepare)
             analysis = self.srv_shell.analysis_warmup
             # Build the fade before its consumers. Creating it after an output
             # Sig makes that Sig read the previous DSP buffer's envelope.

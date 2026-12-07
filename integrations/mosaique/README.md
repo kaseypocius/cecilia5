@@ -2,18 +2,19 @@
 
 ## Build a corpus in Cecilia
 
-1. Open **File → Modules → Synthesis → MosaiqueConcat** or
-   **MosaiqueUltimateGrainer**. Click **Build…** beside **Corpus JSON**.
+1. Open a module under **File → Modules → Mosaique**. Click **Build…** beside
+   **Corpus JSON** or select an existing corpus.
 2. Choose one or more audio files or a folder. Cecilia scans an audio folder
    and its subfolders for supported recordings. Choose **Whole files** for one
    slice per recording, **Fixed length** for regular cuts, or **Onsets** for cuts
    around transients. In **Onsets** mode, **Max slice length** subdivides long
    gaps and higher **Onset sensitivity** responds to smaller changes.
-3. Click **Build and Load…** and save the corpus JSON. Press Play and use
-   **X**, **Y**, and **Z** to browse the analyzed space from −1 to 1.
+3. Click **Build and Load…** and save the corpus JSON. Use **X**, **Y**, and **Z**
+   to browse the analyzed space from −1 to 1. The table below shows which
+   modules take a match on Play and which continue matching during playback.
 
 Cecilia runs the analysis in the background and saves the source paths, sample
-rates, and slice boundaries. Both modules can reopen the resulting JSON.
+rates, and slice boundaries. Every module in **Mosaique** can use the resulting JSON.
 Recordings beneath the JSON's folder use relative paths. Keep those recordings
 in the same layout if you move the corpus. Recordings outside that folder use
 absolute paths. Cecilia-built corpora always use local matching, including
@@ -36,7 +37,7 @@ descriptors and offers PCA and UMAP for dimensionality reduction.
 up to 16 matches. **Slices per Second**, **Slice Length**, **Transpose**, and
 **Edge Fade** shape playback. The module loads the corpus audio into memory and
 overlaps up to 12 slices.
-[MosaiqueConcat](../../Resources/modules/Synthesis/MosaiqueConcat.c5)
+[MosaiqueConcat](../../Resources/modules/Mosaique/MosaiqueConcat.c5)
 
 **MosaiqueUltimateGrainer** uses each match as the source for Ultimate Grainer's
 granular engine. **Match Rate** controls slice selection. **Density per Sec**
@@ -53,9 +54,45 @@ would carry them past its end. Grains already playing keep their slice when the
 selection changes. Cecilia averages the source channels into a mono grain
 source at startup. **Pan Center** and **Panning Random** place the grains across
 the session's output channels.
-[MosaiqueUltimateGrainer](../../Resources/modules/Synthesis/MosaiqueUltimateGrainer.c5)
+[MosaiqueUltimateGrainer](../../Resources/modules/Mosaique/MosaiqueUltimateGrainer.c5)
 [Ultimate Grainer](../../Resources/modules/Time/UltimateGrainer.c5)
 [pyo Particle2](https://belangeo.github.io/pyo/api/classes/tableprocess.html#pyo.Particle2)
+
+## Use slices as waveforms and spectral input
+
+**Mosaique** contains 20 modules. The two original Mosaïque players and 18
+dedicated variants share the same Corpus JSON format. Choose the `Mosaique…`
+variant for corpus controls. The stock versions are in **Synthesis** and
+**Spectral**. Earlier sessions saved from the **Mosaique** category open the
+corresponding `Mosaique…` variant. [Module directory](../../Resources/modules/Mosaique) · [Session path resolution](../../Resources/Session.py)
+
+| Modules | What the selected slices supply | When Cecilia selects |
+| --- | --- | --- |
+| MosaiqueConcat, MosaiqueUltimateGrainer | Slice playback or the source of each grain | During playback |
+| MosaiqueWaveScanSynth | The audio region that **Position**, **Window Size**, and the LFO scan | During playback |
+| MosaiqueWavetableMorph, MosaiqueUltimateWavetable | One band-limited cycle per slice. **A Frame Size** sets the cycle length from the start of each slice. **Position** or **Wave Position** blends the current match with the next nearest one. | During playback |
+| MosaiqueAddResynth, MosaiqueBinModulator, MosaiqueShifter, MosaiqueSpectralDelay, MosaiqueSpectralFilter, MosaiqueSpectralGate, MosaiqueTranspose, MosaiqueVectral | Looped slice audio entering the FFT. **FFT Size**, **FFT Envelope**, and overlaps set the analysis. | During playback |
+| MosaiqueCrossSynth, MosaiqueCrossSynth2, MosaiqueMorphing | Looped slice audio routed to the first input, the second, or both. **Both** uses the current match and the next neighbor when available. | During playback |
+| MosaiqueBinWarper, MosaiqueSpectralWarper | One slice analyzed into the phase-vocoder history | On Play |
+| MosaiqueSinusoidalNoiseResynth | One slice analyzed into independent sinusoidal and noise tracks. **Analysis Length** caps analysis within the slice. | On Play |
+| MosaiqueSpectralPad | A matching slice for each timbre set to **Corpus Slice**. With both timbres set, A uses the closest match and B uses the next. The strongest frequency in each slice sets that profile's pitch reference. | On Play |
+
+For live matching, **Match Rate** controls how often Cecilia updates the match.
+**Neighbor Choice** picks the closest one, cycles through **Neighbors**, or
+selects among them in a repeatable random order. **Hold Match** keeps the
+current selection. The new live readers crossfade as matches change. In
+MosaiqueUltimateWavetable, the **Wavetable** shape for either pitch or amplitude
+modulation reads the same matched pair at **Mod Wave Position**.
+[Slice readers and matching](../../Resources/MosaiqueSource.py) · [Wavetable banks](../../Resources/Wavetable.py)
+
+For modules that select on Play, set the coordinates and axis warps before
+starting playback. MosaiqueSpectralPad's **Morph** slider and the resynthesis
+and spectral history controls are available during playback. [Pad timbres](../../Resources/modules/Mosaique/MosaiqueSpectralPad.c5) · [Sinusoidal analysis](../../Resources/SinusoidalAnalysis.py)
+
+Use **Clear** beside an optional **Corpus JSON** input to return to the
+module's usual file, factory-bank, or routed source. A connected primary
+input feeds the single-input spectral processors from the routing graph.
+[Render and input behavior](../../OFFLINE_RENDER.md#mosaique-corpus-inputs)
 
 ## Warp the timbre space
 
@@ -67,10 +104,11 @@ and their settings travel with the session and its offline renders.
 [Quantile transformation](https://scikit-learn.org/stable/modules/generated/sklearn.preprocessing.QuantileTransformer.html)
 [Average ranks for ties](https://docs.scipy.org/doc/scipy/reference/generated/scipy.stats.rankdata.html)
 
-Changes apply at the next slice or grain match. In MosaiqueUltimateGrainer,
-**Hold Slice** keeps the current match until released. Warped matching runs in
-Cecilia and pauses Live Max queries. Turn off all three warps to resume queries
-in a session connected to Max.
+For live matching, changes apply at the next match. The modules that select on
+Play use the saved warp settings when choosing their slices. In
+MosaiqueUltimateGrainer, **Hold Slice** keeps the current match until released.
+Warped matching runs in Cecilia and pauses Live Max queries. Turn off all three
+warps to resume queries in a session connected to Max.
 
 ## Import Mosaïque exports and query Max
 
@@ -92,13 +130,12 @@ with **Local Corpus**. To query the same corpus live in Max, follow these steps.
    `udpreceive` and `udpsend` ports and match them in Cecilia. Each live Cecilia
    module instance needs its own reply port.
 
-MosaiqueConcat consumes completed replies at slice events. MosaiqueUltimateGrainer
-checks for replies between selections and can use a match as soon as the reply
-is complete. It returns to locally ranked matches when the bridge stops replying
-or its receive port is unavailable. Both modules use the saved corpus for
-offline renders. Keep the Max corpus and Cecilia export in sync so both use the
-same slice IDs. OSC carries coordinates and slice IDs. Cecilia plays the
-referenced audio with its own envelopes and output routing.
+Modules with **Match Source** set to **Live Max** consume completed replies
+while playing. MosaiqueUltimateGrainer also checks for replies between matches.
+Cecilia falls back to locally ranked matches when the bridge stops replying.
+Offline workers and the modules that select on Play use local matching. Keep the
+Max corpus and Cecilia export in sync so the slice IDs agree. OSC carries the
+coordinates and IDs. Cecilia reads the referenced audio from the corpus files.
 [Mosaïque query patch](https://github.com/LFO-lab/Mosaique/blob/v0.2b/_mosaique.queries.maxpat#L2326-L2439)
 [FluCoMa DataSet](https://learn.flucoma.org/reference/dataset/)
 [Max UDP receive](https://docs.cycling74.com/reference/udpreceive/)

@@ -260,15 +260,24 @@ All offline render settings are fully decoupled from real-time audio DAC server 
 
 ## 9. Verification & Test Suites
 
-MosaiqueConcat and MosaiqueUltimateGrainer render from the corpus JSON and its
-source audio even when a session is set to **Live Max**. Create the JSON with
-**Build…** beside **Corpus JSON** or load a Mosaïque export. Render workers use
-the saved coordinates and original audio ranges. **Warp X**, **Warp Y**, and
-**Warp Z** apply the saved per-axis rank spacing during matching. Both
-single-pass and chunked runs follow XYZ automation on the render timeline.
-For MosaiqueUltimateGrainer, worker memory admission accounts for the packed
-mono grain source in each render.
-[Mosaïque setup](integrations/mosaique/README.md)
+### Mosaique corpus inputs
+
+The **Mosaique** category contains dedicated corpus variants. With **Corpus
+JSON** loaded, render workers use the saved corpus and its source audio. Live
+matching follows the render timeline's XYZ automation and saved axis warps in
+single-pass and chunked renders. A saved **Live Max** setting uses the local
+matcher in render workers. MosaiqueBinWarper, MosaiqueSpectralWarper,
+MosaiqueSpectralPad, and MosaiqueSinusoidalNoiseResynth choose from the saved
+coordinates when the render starts. Spectral history fills from the selected
+slice before the performance clock begins. [Corpus module guide](integrations/mosaique/README.md#use-slices-as-waveforms-and-spectral-input)
+
+Worker memory estimates include the packed audio used by live slice readers
+and the band-limited tables built by the wavetable modules. The Render Monitor
+shows index reading, slice packing, wavetable construction, or analysis as
+applicable. Each chunk prepares the inputs needed to replay its part of the
+timeline. [Memory estimates](Resources/RenderMemory.py) · [Render monitor](#render-monitor)
+
+### DSP verification
 
 The six physical effects were verified in single-pass and chunk renders with
 four-channel sources and in a serial effects chain. SpectralPad's two wavetable

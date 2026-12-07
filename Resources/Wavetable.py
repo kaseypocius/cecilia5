@@ -1,5 +1,7 @@
 """Shared audio-file import and phase-driven wavetable playback."""
 
+from collections import defaultdict
+
 import numpy as np
 
 from .AudioFileIO import AudioReader
@@ -39,6 +41,24 @@ def _read_cycle(source, start, length, progress=None):
     return sums / counts
 
 
+def _cycle_harmonics(cycle, path, *, maximum=HARMONIC_BANDS[-1]):
+    if not np.isfinite(cycle).all():
+        raise ValueError(f"Wavetable samples must be finite: {path}")
+    spectrum = np.fft.rfft(cycle) / len(cycle)
+    spectrum[0] = 0
+    if len(cycle) % 2 == 0:
+        # The source's Nyquist bin has no negative-frequency partner.
+        spectrum[-1] *= 0.5
+    return spectrum if maximum is None else spectrum[:maximum + 1]
+
+
+def read_slice_spectrum(entry, frame_size):
+    """Read one complete spectrum within the selected slice bounds."""
+    length = entry.frame_count if frame_size == "Single Cycle" else min(int(frame_size), entry.frame_count)
+    with AudioReader(entry.path) as source:
+        return _cycle_harmonics(_read_cycle(source, entry.start_frame, length), entry.path, maximum=None)
+
+
 def read_bank(path, offset, frame_size, *, max_frames=MAX_FRAMES, progress=None):
     """Read the first channel of a file into a bank of harmonic spectra."""
     if progress is not None:
@@ -56,15 +76,8 @@ def read_bank(path, offset, frame_size, *, max_frames=MAX_FRAMES, progress=None)
         cycle_progress = progress if len(rows) == 1 else None
         for row, frame in enumerate(rows):
             cycle = _read_cycle(source, start + int(frame) * length, length, cycle_progress)
-            if not np.isfinite(cycle).all():
-                raise ValueError(f"Wavetable samples must be finite: {path}")
-            spectrum = np.fft.rfft(cycle) / len(cycle)
-            spectrum[0] = 0
-            if len(cycle) % 2 == 0:
-                # The source's Nyquist bin has no negative-frequency partner.
-                spectrum[-1] *= 0.5
-            bins = min(len(spectrum), harmonics.shape[1])
-            harmonics[row, :bins] = spectrum[:bins]
+            spectrum = _cycle_harmonics(cycle, path)
+            harmonics[row, :len(spectrum)] = spectrum
             if progress is not None:
                 progress((row + 1) / len(rows))
         return harmonics
@@ -136,3 +149,38 @@ class WavetableBank:
             blend = Clip((limit - frequency) / (0.25 * limit), min=0, max=1)
             signal = Interp(signal, band, blend)
         return signal
+
+
+class CorpusWavetableBank:
+    """One band-limited cycle per slice, morphing between neighboring matches."""
+
+    def __init__(self, module, corpus, frame_size):
+        self.selection = module.live_slices(corpus)
+        self.rows = {entry: index / max(1, len(corpus.slices) - 1) for index, entry in enumerate(corpus.slices)}
+        ranges = defaultdict(dict)
+        for row, entry in enumerate(corpus.slices):
+            length = entry.frame_count if frame_size == "Single Cycle" else min(int(frame_size), entry.frame_count)
+            ranges[entry.path].setdefault((entry.start_frame, length), []).append(row)
+
+        harmonics = np.zeros((len(corpus.slices), HARMONIC_BANDS[-1] + 1), dtype=np.complex128)
+        module.reportPreparation("Reading corpus wavetable cycles", 0.0)
+        completed = 0
+        for path, spans in ranges.items():
+            with AudioReader(path) as source:
+                for (start, length), rows in spans.items():
+                    spectrum = _cycle_harmonics(_read_cycle(source, start, length), path)
+                    harmonics[rows, :len(spectrum)] = spectrum
+                    completed += len(rows)
+                    module.reportPreparation("Reading corpus wavetable cycles", completed / len(corpus.slices))
+        self.bank = WavetableBank(harmonics, module.sr,
+                                  progress=lambda fraction: module.reportPreparation("Building corpus wavetables", fraction))
+
+    def read(self, phase, position, frequency):
+        from .audio import Interp
+
+        def render(rows):
+            near = self.bank.read(phase, rows[0], frequency)
+            next_match = self.bank.read(phase, rows[1], frequency)
+            return Interp(near, next_match, position)
+
+        return self.selection.read(lambda pair: [self.rows[entry] for entry in pair], render)

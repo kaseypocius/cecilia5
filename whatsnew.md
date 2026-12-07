@@ -1,5 +1,16 @@
 # Changes #
 
+## Mosaïque corpus inputs for synthesis and spectral processing — December 7, 2026
+
+The **Mosaique** category contains MosaiqueConcat, MosaiqueUltimateGrainer,
+and 18 separate `Mosaique…` variants. MosaiqueWaveScanSynth scans within matched
+slices. MosaiqueWavetableMorph and MosaiqueUltimateWavetable morph between
+slice-derived cycles. Spectral variants accept selected slices as FFT input.
+MosaiqueSpectralPad and MosaiqueSinusoidalNoiseResynth build timbres or tracks
+from a matched slice. The stock modules are in **Synthesis** and **Spectral**.
+Sessions saved with the earlier **Mosaique** paths open the corresponding variants.
+[Corpus module guide and sources](integrations/mosaique/README.md#use-slices-as-waveforms-and-spectral-input) · [Offline rendering](OFFLINE_RENDER.md#mosaique-corpus-inputs)
+
 ## Offline render visibility across modules — December 7, 2026
 
 Worker lanes identify sample loading, FFT setup and analysis, wavetable
@@ -43,7 +54,7 @@ randomly, or freeze the current match with **Hold Slice**. The native
 randomization, and polyphony controls. Each grain finishes within its own
 slice as the corpus selection moves. The existing bridge supplies live Max
 matches, and offline renders use the saved export.
-[Module](Resources/modules/Synthesis/MosaiqueUltimateGrainer.c5)
+[Module](Resources/modules/Mosaique/MosaiqueUltimateGrainer.c5)
 [Ultimate Grainer](Resources/modules/Time/UltimateGrainer.c5)
 [pyo Particle2](https://belangeo.github.io/pyo/api/classes/tableprocess.html#pyo.Particle2)
 [Mosaïque setup and sources](integrations/mosaique/README.md)
@@ -55,7 +66,7 @@ position, neighbor count, slice rate, duration, transposition, and edge fades.
 A companion Max patch can look up live matches using the Server's shared
 `Corpus3D` dataset. Cecilia plays the source audio, and offline renders match
 against the saved export using the same controls.
-[Module](Resources/modules/Synthesis/MosaiqueConcat.c5)
+[Module](Resources/modules/Mosaique/MosaiqueConcat.c5)
 [Bridge setup and sources](integrations/mosaique/README.md)
 
 ## Physical-modeling effects and multichannel synthesis — December 3, 2026

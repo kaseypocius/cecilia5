@@ -90,7 +90,7 @@ def _subtract_partials(spectrum, peaks, positions, size):
     return np.hypot(a, b), residual
 
 
-def analyze_recording(path, offset, seconds, size, tracks, output_rate, *, progress=None):
+def analyze_recording(path, offset, seconds, size, tracks, output_rate, *, frame_limit=None, progress=None):
     """Analyze a mono mixdown with a uniformly spaced grid at the source rate."""
     if progress is not None:
         progress(0.0)
@@ -98,6 +98,8 @@ def analyze_recording(path, offset, seconds, size, tracks, output_rate, *, progr
         rate = source.info.sample_rate
         offset = max(0, round(offset * rate))
         length = min(source.info.frames - offset, round(seconds * rate))
+        if frame_limit is not None:
+            length = min(length, frame_limit)
         if length < 1:
             raise ValueError("The analysis needs audio after the recording's start offset.")
 

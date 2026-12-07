@@ -1,0 +1,300 @@
+"""Use Mosaïque slices as oscillator tables and inputs to Cecilia DSP graphs."""
+
+import os
+import random
+
+from . import MosaiqueBridge, MosaiqueCorpus, MosaiqueGranular
+from .API_interface import cfilein, cgen, cpopup, cslider, ctoggle
+
+
+SPECTRAL_PAIR = ("CrossSynth", "CrossSynth2", "Morphing")
+SPECTRAL_SINGLE = ("AddResynth", "BinModulator", "BinWarper", "Shifter", "SpectralDelay",
+                   "SpectralFilter", "SpectralGate", "SpectralWarper", "Transpose", "Vectral")
+AXES = ("x", "y", "z")
+
+
+def corpus_input():
+    return cfilein(name="manifest", label="Corpus JSON", file_type="json", corpus=True, optional=True)
+
+
+def controls(*, live=True, pair=False, neighbors=1):
+    choices = [cslider(name=axis, label=axis.upper(), min=-1, max=1, init=0, half=True, col="green",
+                      help="Coordinate used when playback starts." if not live else "Coordinate in the corpus.")
+               for axis in AXES]
+    choices += [ctoggle(name="warp" + axis, label="Warp " + axis.upper(), init=False,
+                        rate="k" if live else "i", col="green1") for axis in AXES]
+    if pair:
+        choices.append(cpopup(name="corpusinput", label="Corpus Input", value=["First", "Second", "Both"],
+                              init="Second", rate="i"))
+    if live:
+        choices += [
+            cslider(name="neighbors", label="Neighbors", min=1, max=16, init=neighbors, res="int", half=True, col="green"),
+            cslider(name="matchrate", label="Match Rate", min=.5, max=40, init=6, rel="log", unit="Hz", col="green"),
+            cpopup(name="neighbormode", label="Neighbor Choice", value=["Closest", "Cycle", "Random"],
+                   init="Closest", rate="k"),
+            ctoggle(name="hold", label="Hold Match", init=False, col="green1"),
+            cpopup(name="matchsource", label="Match Source", value=["Local Corpus", "Live Max"],
+                   init="Local Corpus", rate="i"),
+            cgen(name="bridgeports", label="Bridge Ports", init=list(MosaiqueBridge.DEFAULT_PORTS), rate="i"),
+        ]
+    return choices
+
+
+def paired_inputs(index):
+    return (("snd1",), ("snd2",), ("snd1", "snd2"))[max(0, min(2, int(index)))]
+
+
+def corpus_variant_base(path):
+    """Identify the processor behind a corpus variant, including saved names."""
+    parts = os.fspath(path).replace("\\", "/").split("/")[-2:]
+    if len(parts) == 2 and parts[0] == "Mosaique":
+        return os.path.splitext(parts[1])[0].removeprefix("Mosaique")
+    return ""
+
+
+def replaced_inputs(module, *, is_source):
+    """Audio slots supplied by the corpus in a serialized render snapshot."""
+    settings = module.get("settings", {})
+    inputs = settings.get("userInputs", {})
+    if not module.get("builtin") or not inputs.get("manifest", {}).get("path"):
+        return ()
+    name = corpus_variant_base(module["module_path"])
+    if name in SPECTRAL_PAIR:
+        return paired_inputs(settings.get("userTogglePopups", {}).get("corpusinput", 1))
+    if name == "WaveScanSynth":
+        return ("table",)
+    if name == "SinusoidalNoiseResynth":
+        return ("recording",)
+    return ("snd",) if is_source and name in SPECTRAL_SINGLE else ()
+
+
+def initial_matches(corpus, state, count):
+    sliders = {widget.getName(): widget.getValue() for widget in state["userSliders"]}
+    popups = {widget.getName(): widget.getValue() for widget in state["userTogglePopups"]}
+    point = tuple(sliders.get(axis, 0) for axis in AXES)
+    warp = tuple(bool(popups.get("warp" + axis, False)) for axis in AXES)
+    return tuple(entry for entry, _ in corpus.nearest(point, count, warp_axes=warp))
+
+
+def prepare_spectral_slice(instance, report=None):
+    """Resolve one bounded source before planning a spectral-history warmup."""
+    path = instance.state["userInputs"].get("manifest", {}).get("path")
+    if not path or not getattr(instance.module_class, "uses_corpus_spectrum", False):
+        return None
+    if report is not None:
+        report("Reading corpus index")
+    corpus = MosaiqueCorpus.load_corpus(path)
+    return initial_matches(corpus, instance.state, 1)[0]
+
+
+class SliceSelection:
+    """Move among preloaded slice readers without rebuilding DSP on a match."""
+
+    def __init__(self, module, corpus, *, minimum_neighbors=1):
+        from .audio import CeciliaLib, Metro, TrigFunc
+
+        self.module = module
+        self.corpus = corpus
+        self.minimum_neighbors = minimum_neighbors
+        self.warp = [bool(getattr(module, "warp" + axis + "_value")) for axis in AXES]
+        self.held = bool(module.hold_value)
+        self.mode = module.neighbormode_index
+        self.random = random.Random(0x4D4F53)
+        self.event = 0
+        self.query = None
+        self.bridge = None
+        self.pending = None
+        self.bindings = []
+        count = max(minimum_neighbors, round(module._sliders["neighbors"].widget.getValue()))
+        self.matches = initial_matches(corpus, CeciliaLib.moduleOwner().state, count)
+        self.selected = self._pair(self.matches, 0)
+        if (module.matchsource_value == "Live Max" and not corpus.native
+                and os.environ.get("CECILIA_OFFLINE_WORKER") != "1"):
+            ports = MosaiqueBridge.validate_ports(module.bridgeports_value)
+            try:
+                self.bridge = MosaiqueBridge.BridgeClient(*ports)
+            except OSError as error:
+                print(f"Mosaïque bridge unavailable ({error}). Using Local Corpus.")
+
+        self.clock = Metro(time=1 / module.matchrate).stop()
+        self.trigger = TrigFunc(self.clock, self._advance)
+        delay = getattr(CeciliaLib.getVar("audioServer"), "analysis_warmup", 0.0)
+        self.clock.play(delay=delay)
+
+    @staticmethod
+    def _pair(matches, index):
+        return matches[index], matches[(index + 1) % len(matches)]
+
+    def _advance(self):
+        if self.held:
+            return
+        point = tuple(getattr(self.module, axis).get() for axis in AXES)
+        count = max(self.minimum_neighbors, round(self.module.neighbors.get()))
+        warp = tuple(self.warp)
+        query = point, count, warp
+        if self.query != query:
+            self.matches = tuple(entry for entry, _ in self.corpus.nearest(point, count, warp_axes=warp))
+            self.query = query
+        matches = self.matches
+        if self.bridge is not None and not any(warp):
+            reply = self.bridge.result
+            if reply is not None and reply[0] == self.pending:
+                returned = tuple(entry for key in dict.fromkeys(reply[1])
+                                 if (entry := self.corpus.get(*key)) is not None)
+                if returned:
+                    matches = returned + tuple(entry for entry in matches if entry not in returned)
+                    matches = matches[:count]
+            self.pending = self.bridge.request(point, count)
+        else:
+            self.pending = None
+        if self.mode == 1:
+            index = self.event % len(matches)
+        elif self.mode == 2:
+            index = self.random.randrange(len(matches))
+        else:
+            index = 0
+        self.event += 1
+        selected = self._pair(matches, index)
+        if self.selected != selected:
+            self.selected = selected
+            for update in self.bindings:
+                update(selected)
+
+    def read(self, describe, render):
+        from .audio import Interp, Sig, SigTo
+
+        value = describe(self.selected)
+        regions = [Sig(value), Sig(value)]
+        fade = SigTo(0, time=.012, init=0)
+        lane = 0
+
+        def update(selected):
+            nonlocal lane, value
+            target = describe(selected)
+            if value != target:
+                lane = 1 - lane
+                regions[lane].value = target
+                fade.value = lane
+                value = target
+
+        self.bindings.append(update)
+        return Interp(render(regions[0]), render(regions[1]), fade)
+
+    def close(self):
+        self.clock.stop()
+        self.trigger.stop()
+        self.bindings.clear()
+        if self.bridge is not None:
+            self.bridge.close()
+
+
+class SliceSources:
+    def open_corpus(self):
+        path, _ = self.getFileinSource("manifest")
+        if path:
+            self.reportPreparation("Reading corpus index")
+            return MosaiqueCorpus.load_corpus(path)
+        return None
+
+    def live_slices(self, corpus, *, minimum_neighbors=1):
+        self._slice_selection = SliceSelection(self, corpus, minimum_neighbors=minimum_neighbors)
+        return self._slice_selection
+
+    def fixed_slices(self, corpus, count):
+        from .audio import CeciliaLib
+
+        return initial_matches(corpus, CeciliaLib.moduleOwner().state, count)
+
+    def warpx(self, value):
+        self._warp_axis(0, value)
+
+    def warpy(self, value):
+        self._warp_axis(1, value)
+
+    def warpz(self, value):
+        self._warp_axis(2, value)
+
+    def _warp_axis(self, axis, value):
+        if (selection := getattr(self, "_slice_selection", None)) is not None:
+            selection.warp[axis] = bool(value)
+            selection.pending = None
+
+    def hold(self, value):
+        if (selection := getattr(self, "_slice_selection", None)) is not None:
+            selection.held = bool(value)
+            selection.pending = None
+
+    def neighbormode(self, index, value):
+        if (selection := getattr(self, "_slice_selection", None)) is not None:
+            selection.mode = index
+
+    def _cleanup(self):
+        if (selection := getattr(self, "_slice_selection", None)) is not None:
+            selection.close()
+        super()._cleanup()
+
+
+class PackedSlices:
+    def __init__(self, module, corpus):
+        from .audio import SndTable
+
+        channels = min(module.nchnls, max(entry.channels for entry in corpus.slices))
+        self.bank = MosaiqueGranular.CorpusBank(corpus, channels=channels)
+        self.table = self.bank.load_table(SndTable, module.sr, progress=module.reportPreparation,
+                                          detail="Loading corpus slice table")
+
+    def region(self, entry):
+        return [self.bank.offset(entry) / self.bank.frames, max(0, entry.frame_count - 1) / self.bank.frames,
+                entry.duration, entry.frame_count]
+
+
+def loop_region(table, region):
+    from .audio import Clip, Phasor, Pointer2, Sig
+
+    start, span, duration = (Sig(region[index]) for index in range(3))
+    phase = Phasor(1 / duration)
+    edge = Clip(duration * 200, min=8, max=400)
+    fade = Clip(phase * edge, min=0, max=1) * Clip((1 - phase) * edge, min=0, max=1)
+    position = start + Clip(phase * (span + 1 / table.getSize()), min=0, max=span)
+    return Pointer2(table, position, interp=2, autosmooth=False, mul=fade), phase
+
+
+class SpectralInputs(SliceSources):
+    uses_corpus_spectrum = True
+
+    def addSampler(self, name, pitch=1, amp=1):
+        from .audio import CeciliaLib, Sig, SndTable
+
+        instance = CeciliaLib.moduleOwner()
+        if instance.upstream is not None and name == instance.primary_input:
+            return super().addSampler(name, pitch, amp)
+        path, _ = self.getFileinSource("manifest")
+        inputs = paired_inputs(self.corpusinput_index) if hasattr(self, "corpusinput_index") else ("snd",)
+        if not path or name not in inputs:
+            return super().addSampler(name, pitch, amp)
+        if getattr(self, "spectral_buffer_input", None):
+            entry = instance.state["_corpus_spectral_slice"]
+            self.reportPreparation("Loading selected spectral slice")
+            # Half-open frame bounds, with a fractional-sample margin for the
+            # sound-table loader's conversion from seconds to integer frames.
+            self._corpus_spectral_table = SndTable(entry.path, start=(entry.start_frame + .25) / entry.sample_rate,
+                stop=(entry.start_frame + entry.frame_count + .25) / entry.sample_rate)
+            size = self._corpus_spectral_table.getSize()
+            region = Sig([0, (size - 1) / size, entry.duration])
+            signal, self._corpus_spectral_phase = loop_region(self._corpus_spectral_table, region)
+            self._corpus_spectral_duration = entry.duration
+        else:
+            if not hasattr(self, "_corpus_spectral_bank"):
+                corpus = self.open_corpus()
+                self._corpus_spectral_bank = PackedSlices(self, corpus)
+                self.live_slices(corpus, minimum_neighbors=len(inputs))
+            bank = self._corpus_spectral_bank
+            rank = inputs.index(name)
+            signal = self._slice_selection.read(lambda pair: bank.region(pair[rank]),
+                                                lambda region: loop_region(bank.table, region)[0])
+        return Sig(signal, mul=amp)
+
+    def getSamplerDur(self, name):
+        if hasattr(self, "_corpus_spectral_duration"):
+            return self._corpus_spectral_duration
+        return super().getSamplerDur(name)

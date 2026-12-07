@@ -134,6 +134,7 @@ def delay_buffer_seconds(maximum, values, sample_rate):
 def estimate_snapshot_memory(snapshot, output_channels, sample_rate=None):
     """Include decoded inputs, mono cfilein replication, and native-copy headroom."""
     from .AudioFileIO import AudioReader
+    from .MosaiqueSource import SPECTRAL_PAIR, SPECTRAL_SINGLE, corpus_variant_base
     # File encoding (16/24/32-bit PCM) does not determine native table precision.
     # Normal pyo tables are float32; pyo64 tables use float64. Keep the larger
     # analysis/IR allowances until those module-specific buffers are measured.
@@ -148,7 +149,9 @@ def estimate_snapshot_memory(snapshot, output_channels, sample_rate=None):
     working_set = 0
     rate = int(sample_rate or snapshot.get('output', {}).get('sr', 44100))
     for module in snapshot.get('modules',[]):
-        module_name = os.path.basename(module.get('module_path',''))
+        path = module.get('module_path', '')
+        module_name = os.path.basename(path)
+        corpus_base = corpus_variant_base(path)
         # Delay capacity grows with output sample rate/channel count, even for
         # a tiny input. Include the largest fixed delay banks in shipped modules.
         delay_seconds = {'4Delays.c5': 20, 'DelayMod.c5': 20,
@@ -185,13 +188,33 @@ def estimate_snapshot_memory(snapshot, output_channels, sample_rate=None):
                     bank = CorpusBank(load_corpus(path))
                     working_set += bank.frames * sample_bytes * 2
                     continue
+                if name == 'manifest' and corpus_base in (*SPECTRAL_SINGLE, *SPECTRAL_PAIR, 'WaveScanSynth',
+                                                          'WavetableMorph', 'UltimateWavetable'):
+                    from .MosaiqueCorpus import load_corpus
+                    from .MosaiqueGranular import CorpusBank
+
+                    corpus = load_corpus(path)
+                    if corpus_base in ('WavetableMorph', 'UltimateWavetable'):
+                        from .Wavetable import HARMONIC_BANDS, TABLE_SIZE
+
+                        # Harmonic data, native matrices, and one temporary
+                        # double-precision bank with its Python-list copy.
+                        row_bytes = (HARMONIC_BANDS[-1] + 1) * 16 + (TABLE_SIZE + 1) * (5 * sample_bytes + 56)
+                        working_set += len(corpus.slices) * row_bytes
+                    elif corpus_base in ('BinWarper', 'SpectralWarper'):
+                        working_set += max(entry.frame_count * entry.channels * 24 for entry in corpus.slices)
+                    else:
+                        channels = min(output_channels, max(entry.channels for entry in corpus.slices))
+                        bank = CorpusBank(corpus, channels=channels)
+                        working_set += bank.frames * channels * sample_bytes * 2
+                    continue
                 with AudioReader(path) as source:
                     info = source.info
                 frames = max(0, info.frames-int(float(slot.get('off'+name,0))*info.sample_rate))
                 channels = output_channels if info.channels == 1 and slot.get('type') == 'cfilein' else info.channels
                 copies = 2
                 native_bytes = sample_bytes
-                if module_name in ('BinWarper.c5','SpectralWarper.c5'):
+                if module_name in ('BinWarper.c5', 'SpectralWarper.c5') or corpus_base in ('BinWarper', 'SpectralWarper'):
                     # Full-input spectral histories exist for every output stream.
                     channels = max(channels, output_channels)
                     copies = 3

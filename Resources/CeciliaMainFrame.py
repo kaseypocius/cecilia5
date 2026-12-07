@@ -25,6 +25,7 @@ import Resources.CeciliaInterface as CeciliaInterface
 from .menubar import InterfaceMenuBar
 from .Widgets import *
 from .DocFrame import ManualFrame
+from .Session import builtin_module_path
 
 class CeciliaMainFrame(wx.Frame):
     def __init__(self, parent, ID):
@@ -142,12 +143,14 @@ class CeciliaMainFrame(wx.Frame):
     def openRecent(self, event):
         menu = self.GetMenuBar()
         id = event.GetId()
-        file = menu.FindItemById(id).GetItemLabelText().replace("\n", "").strip()
+        recent = menu.FindItemById(id).GetItemLabelText().replace("\n", "").strip()
+        builtin = os.path.abspath(recent).startswith(os.path.abspath(MODULES_PATH) + os.sep)
+        file = builtin_module_path(recent, MODULES_PATH) if builtin else recent
         if os.path.isfile(file):
-            self.openModuleFromMenu(file)
+            self.openModuleFromMenu(file, builtin)
         else:
             CeciliaLib.showErrorDialog("Error while trying to open a file!", "No such file : %s" % file[:-1])
-            self.newRecent(file, remove=True)
+            self.newRecent(recent, remove=True)
 
     def onOpenBuiltin(self, event):
         menu = self.GetMenuBar()

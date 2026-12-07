@@ -21,8 +21,8 @@ import Resources.CeciliaLib as CeciliaLib
 from .constants import *
 from .API_interface import *
 from .Polyphony import HASEGAWA_POPUPS, hasegawa_spread
-from .Session import ModuleInstance, bind_instance, instance_context
-from . import MosaiqueBridge, MosaiqueCorpus, MosaiqueGranular
+from .Session import ModuleInstance, bind_instance, builtin_module_path, instance_context
+from . import MosaiqueBridge, MosaiqueCorpus, MosaiqueGranular, MosaiqueSource
 from . import PhysicalModeling, SinusoidalAnalysis, Spatial, Wavetable
 
 if CeciliaLib.getVar("samplePrecision") == '64 bit':
@@ -1593,7 +1593,7 @@ class CeciliaChaosModPlugin(CeciliaPlugin):
             self.out.interp = 1
 
 class AudioServer():
-    def _plan_spectral_analysis(self, instances):
+    def _plan_spectral_analysis(self, instances, report=None):
         """Separate file-buffer analysis time from the audible performance clock."""
         self.analysis_warmup = 0.0
         self.analysis_control_start = 0.0
@@ -1607,15 +1607,21 @@ class AudioServer():
             name = getattr(instance.module_class, 'spectral_buffer_input', None)
             instance.state['_analysis_delay'] = inherited
             instance.state['_analysis_ready'] = inherited
+            instance.state.pop('_corpus_spectral_slice', None)
             if name:
                 slot = instance.state['userInputs'].get(name, {})
                 duration = 0.0
                 if any(b == instance.id for a, b in graph.connections):
                     duration = float(CeciliaLib.getVar('totalTime'))
-                elif slot.get('path') and int(slot.get('mode', 0)) == 0:
-                    from .AudioFileIO import AudioReader
-                    with AudioReader(slot['path']) as source:
-                        duration = max(0.0, source.info.frames/source.info.sample_rate - float(slot.get('off'+name, 0)))
+                else:
+                    entry = MosaiqueSource.prepare_spectral_slice(instance, report)
+                    if entry is not None:
+                        instance.state['_corpus_spectral_slice'] = entry
+                        duration = entry.duration
+                    elif slot.get('path') and int(slot.get('mode', 0)) == 0:
+                        from .AudioFileIO import AudioReader
+                        with AudioReader(slot['path']) as source:
+                            duration = max(0.0, source.info.frames/source.info.sample_rate - float(slot.get('off'+name, 0)))
                 if duration > 0:
                     fft_size = 1024
                     for popup in instance.state['userTogglePopups']:
@@ -1637,6 +1643,8 @@ class AudioServer():
                     reader.reset()
                     reader.play()
             for module in self.runtimeModules:
+                if hasattr(module, '_corpus_spectral_phase'):
+                    module._corpus_spectral_phase.reset()
                 for sampler in module._samplers.values():
                     if sampler.mode == 0 and hasattr(sampler, 'looper'):
                         sampler.looper.reset()
@@ -1918,6 +1926,8 @@ class AudioServer():
         # A few existing modules define waveform tables at module scope.
         if not self.isAudioServerBooted():
             self.boot()
+        if builtin and not os.path.isfile(filepath):
+            filepath = builtin_module_path(os.fspath(filepath), MODULES_PATH)
         # A separate namespace preserves globals and helper functions per instance.
         namespace = dict(globals())
         namespace.pop('Module', None)

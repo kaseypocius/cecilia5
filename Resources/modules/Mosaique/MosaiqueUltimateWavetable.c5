@@ -1,0 +1,351 @@
+PITCH_MODES = ["Off", "FM", "Cross FM", "Phase Mod", "Hard Sync", "Feedback"]
+AMPLITUDE_MODES = ["Off", "AM", "Ring Mod", "Upper Sideband", "Lower Sideband"]
+CYCLE_MODES = ["Continuous", "Pulse Width", "Pulsar"]
+FILTER_TYPES = ["Off", "Lowpass", "Highpass", "Bandpass", "Bandstop", "Allpass"]
+LFO_TYPES = {"Saw Up": 0, "Saw Down": 1, "Square": 2, "Triangle": 3,
+             "Pulse": 4, "Bipolar Pulse": 5, "Sample and Hold": 6}
+LFO_WAVES = ["Sine", *LFO_TYPES, "Drawn"]
+MOD_WAVES = [*LFO_WAVES, "Wavetable", "Wavetable File"]
+OVERSAMPLE = 4
+
+
+def valid_ratios(values):
+    return [float(value) for value in values
+            if isinstance(value, (int, float)) and math.isfinite(value) and value > 0] or [1.0]
+
+
+class Module(MosaiqueSource.SliceSources, BaseModule):
+    """
+    "Wavetable synthesis with independent pitch and amplitude modulation"
+
+    Description
+
+    Scans a factory bank or one or two audio files while allowing pitch and
+    amplitude modulation at the same time. Auto scans all loaded frames
+    from Wavetable A into B. Set each frame size to the samples per cycle,
+    or choose Single Cycle to use the whole file. Import uses the first
+    channel and samples large banks down to 512 frames per file.
+
+    Corpus JSON enables XYZ selection of neighboring slices as single
+    cycles. Wave Position morphs between the pair, and Wavetable modulation
+    reads that same pair at Mod Wave Position.
+
+    Pitch Mode offers FM, reciprocal Cross FM, phase modulation, hard sync
+    and phase feedback. The return path in Cross FM and Feedback uses the
+    actual wavetable signal delayed by one DSP block. Amplitude Mode offers
+    AM, ring modulation and separate upper and lower sidebands. Pitch and
+    amplitude modulators have independent shapes and speeds. Drawn reads
+    the Modulator Wave graph. Wavetable reads the carrier bank at Mod Wave
+    Position. For FM, Cross FM or Phase Mod, set Pitch Wave to Wavetable
+    File to use Pitch Mod Table. Set Amplitude Wave to Wavetable File to
+    use Amp Mod Table. Each file has its own frame size and automatable
+    position. An empty slot uses the carrier bank. The oscillator stage
+    runs at four times the session rate.
+
+    Sliders
+
+        # Frequency and Transpose :
+            Carrier pitch in Hz and an offset in cents. Positive Pitch Ratios
+            and the polyphony spread apply independently to each voice.
+        # Wave Position, Scan Rate and Scan Depth :
+            Table index and the speed and amount of its scan oscillator.
+        # Pitch Ratio, Pitch Index and Cross Return :
+            Pitch modulator frequency relative to the carrier, modulation
+            strength and reciprocal FM strength. In Hard Sync, the ratio
+            sets how many slave cycles fit inside one carrier cycle. The
+            index blends from unsynced pitch to this ratio.
+        # Amp Frequency, Amp Ratio and Amp Depth :
+            Amplitude modulator speed in Hz or as a pitch ratio, and the
+            mix between the carrier and the amplitude modulation result.
+        # Pulse Width :
+            Duty cycle in Pulse Width mode. In Pulsar mode it is the fraction
+            of each cycle occupied by the windowed wavetable.
+        # Filter Cutoff, Filter Q and Filter Mix :
+            The per-voice filter frequency, resonance and wet amount.
+        # Filter LFO Rate and Filter LFO Depth :
+            Periodic cutoff motion, measured in octaves on either side of the cutoff.
+        # Ratio Rate :
+            How often voices draw from the Pitch Ratios and Filter Ratios lists.
+        # Jitter controls :
+            Independent smooth random movement per voice. Pitch jitter is in
+            cents, position and pan jitter are offsets, and the other depths
+            are relative. Jitter Rate sets their nominal speed.
+        # Voice Spread :
+            Blends the centered mix into the spatially spread voices.
+
+    Graph Only
+
+        # Overall Amplitude :
+            Output amplitude across the performance.
+        # Modulation Depth :
+            Scales the pitch and amplitude modulation amounts on the timeline.
+        # Modulator Wave :
+            Cycle used by a modulator set to Drawn.
+        # Pulsar Window :
+            Window applied to each compressed wave cycle in Pulsar mode.
+
+    Popups & Toggles
+
+        # Bank, Frame Sizes and Modulation Modes :
+            File, waveform, rate source and oscillator mode choices apply on Play.
+        # Filter Type and Level Balance :
+            Select the filter response and output balancing during playback.
+            Match Dry balances the filtered signal to the unfiltered oscillator.
+        # Pitch Ratios and Filter Ratios :
+            Positive multipliers randomly selected per voice.
+        # Polyphony :
+            Standard Cecilia voice count and spread, including Hasegawa.
+    """
+
+    def __init__(self):
+        super().__init__()
+        self.return_signal = None
+        corpus = self.open_corpus()
+        if corpus is not None:
+            self.bank_tables = Wavetable.CorpusWavetableBank(self, corpus, self.framesizea_value)
+        else:
+            self.bank_tables = Wavetable.WavetableBank(
+                Wavetable.load_wavetable(self), self.sr,
+                progress=lambda fraction: self.reportPreparation("Building carrier wavetables", fraction))
+        self.pitch_choice = Choice([valid_ratios(self.pitchratios_value)] * self.number_of_voices,
+                                   freq=self.choicerate)
+        self.filter_choice = Choice([valid_ratios(self.filterratios_value)] * self.number_of_voices,
+                                    freq=self.choicerate)
+
+        transposition = CentsToTranspo(self.transpose + self.jitter(self.pitchjitter))
+        pitch = Clip(self.frequency * transposition * self.pitch_choice * self.polyphony_spread,
+                     min=1, max=0.43 * self.sr)
+        scan = self.modulator(self.scanwave_value, self.scanrate, self.modsharp)
+        position = Clip(self.position + self.scandepth * scan + self.jitter(self.positionjitter), min=0, max=1)
+        pitch_index = Clip(self.pitchindex * self.modenv * (1 + self.jitter(self.indexjitter)), min=0, max=12)
+        pitch_ratio = Clip(self.pitchratio * (1 + self.jitter(self.ratiojitter)), min=.001, max=24)
+        amp_depth = Clip(self.ampdepth * self.modenv * (1 + self.jitter(self.ampjitter)), min=0, max=1)
+        amp_rate = self.ampfreq if self.ampratesource_value == "Hz" else pitch * self.ampratio
+
+        self.server.beginResamplingBlock(OVERSAMPLE)
+        try:
+            sharpness = Resample(self.modsharp)
+            carrier = self.build_carrier(
+                Resample(pitch), Resample(position), Resample(pitch_ratio), Resample(pitch_index),
+                Resample(self.crossreturn), Resample(self.width), sharpness)
+            voice = self.modulate_amplitude(carrier, Resample(amp_rate), Resample(amp_depth), sharpness)
+        finally:
+            self.server.endResamplingBlock()
+        dry = DCBlock(Resample(voice, mode=32))
+
+        filter_lfo = self.modulator(self.filterwave_value, self.filterrate, self.modsharp)
+        sweep = CentsToTranspo(1200 * self.filtersweep * filter_lfo)
+        cutoff = Clip(self.cutoff * self.filter_choice * sweep * (1 + self.jitter(self.cutoffjitter)),
+                      min=20, max=0.46 * self.sr)
+        q = Clip(self.filterq * (1 + self.jitter(self.qjitter)), min=0.5, max=20)
+        self.filter = Biquad(dry, freq=cutoff, q=q, type=max(0, self.filtertype_index - 1))
+        self.filter_on = SigTo(float(self.filtertype_index != 0), init=float(self.filtertype_index != 0))
+        filtered = Interp(dry, self.filter, self.filtermix * self.filter_on)
+        compressed = Compress(filtered, thresh=-14, ratio=3, risetime=.008, falltime=.1)
+        balanced = Balance(filtered, dry, freq=10)
+        self.balance_select = SigTo(self.balance_index, init=self.balance_index)
+        levels = Selector([filtered, compressed, balanced], voice=self.balance_select)
+        levels.setMode(1)
+        voices = Sig(levels, mul=1 + self.jitter(self.leveljitter))
+        mono = Mix(voices, voices=1)
+        if self.nchnls == 1:
+            signal = mono
+        else:
+            offsets = ([0.0] if self.number_of_voices == 1 else
+                       [i / (self.number_of_voices - 1) - 0.5 for i in range(self.number_of_voices)])
+            positions = Clip(0.5 + self.panjitter * self.jitter(1) + self.spread * offsets, min=0, max=1)
+            positioned = Mix(SPan(voices, outs=self.nchnls, pan=positions), voices=self.nchnls)
+            center = Mix(mono, voices=self.nchnls, mul=1.0 / math.sqrt(self.nchnls))
+            signal = Interp(center, positioned, Max(self.spread, comp=self.panjitter))
+        gain = Sig(signal, mul=0.34 * self.polyphony_scaling * self.env)
+        self.out = Tanh(gain, mul=0.9)
+
+    def jitter(self, depth):
+        return Randi(min=[-1.0] * self.number_of_voices, max=1.0, freq=self.jitterrate, mul=depth)
+
+    def modulator(self, wave, frequency, sharpness):
+        if wave == "Sine":
+            return Sine(frequency)
+        if wave == "Drawn":
+            return Pointer2(self.modwave, Phasor(frequency), interp=4)
+        return LFO(frequency, sharp=sharpness, type=LFO_TYPES[wave])
+
+    def voice_modulator(self, wave, frequency, sharpness, slot, frame_size, file_position):
+        bank = self.bank_tables
+        if wave == "Wavetable":
+            position = self.modposition
+        elif wave == "Wavetable File":
+            path, offset = self.getFileinSource(slot)
+            if path:
+                modulator = "pitch modulator" if slot == "pitchtable" else "amplitude modulator"
+                harmonics = Wavetable.read_bank(path, offset, frame_size,
+                    progress=lambda fraction: self.reportPreparation(f"Reading {modulator} wavetable", fraction))
+                bank = Wavetable.WavetableBank(harmonics, self.sr,
+                    progress=lambda fraction: self.reportPreparation(f"Building {modulator} bank", fraction))
+            position = file_position
+        else:
+            return self.modulator(wave, frequency, sharpness)
+        return bank.read(Phasor(frequency), Resample(position), Abs(frequency))
+
+    def build_carrier(self, pitch, position, ratio, index, cross_return, width, sharpness):
+        mode = self.pitchmode_value
+        limit = 0.43 * OVERSAMPLE * self.sr
+        rate = Clip(pitch * ratio, min=.001, max=limit)
+        bandwidth = pitch
+
+        if mode in ("Cross FM", "Feedback"):
+            # The bus is computed before its input, so it reads the previous block.
+            self.return_signal = Sig([0.0] * self.number_of_voices)
+
+        if mode in ("FM", "Cross FM", "Phase Mod"):
+            mod_frequency = rate
+            if mode == "Cross FM":
+                mod_frequency = Clip(rate + self.return_signal * pitch * cross_return, min=-limit, max=limit)
+            modulation = self.voice_modulator(self.pitchwave_value, mod_frequency, sharpness,
+                                              "pitchtable", self.pitchframesize_value, self.pitchmodposition)
+            bandwidth = pitch + index * (Abs(mod_frequency) if mode == "Cross FM" else rate)
+            if mode == "Phase Mod":
+                phase = Wrap(Sig(modulation, mul=index / math.tau, add=Phasor(pitch)))
+            else:
+                frequency = Sig(Sig(modulation, mul=rate), mul=index, add=pitch)
+                phase = Phasor(Clip(frequency, min=-limit, max=limit))
+        elif mode == "Hard Sync":
+            sync_ratio = 1 + (rate / pitch - 1) * Clip(index, min=0, max=1)
+            phase = Wrap(Phasor(pitch) * sync_ratio)
+            bandwidth = Max(pitch, comp=pitch * sync_ratio)
+        elif mode == "Feedback":
+            phase = Wrap(Phasor(pitch) + self.return_signal * (index / math.tau))
+            bandwidth = pitch * (1 + index)
+        else:
+            phase = Phasor(pitch)
+
+        cycle = self.cyclemode_value
+        if cycle == "Pulse Width":
+            first_half = Div(Min(phase, comp=width), width)
+            second_half = Div(Max(Sub(phase, width), comp=0), 1 - width)
+            phase = Sig(Sig(first_half, add=second_half), mul=0.5)
+            bandwidth = bandwidth * 0.5 / Min(width, comp=1 - width)
+        elif cycle == "Pulsar":
+            window_phase = Clip(Div(phase, width), min=0, max=0.999999)
+            window = Pointer2(self.pulseenv, window_phase, interp=4,
+                              mul=Compare(phase, comp=width, mode="<"))
+            phase = window_phase
+            bandwidth = bandwidth / width
+
+        carrier = self.bank_tables.read(phase, position, bandwidth)
+        if cycle == "Pulsar":
+            carrier = Sig(carrier, mul=window)
+        if self.return_signal is not None:
+            self.return_signal.value = Clip(carrier, min=-1, max=1)
+        return carrier
+
+    def modulate_amplitude(self, carrier, rate, depth, sharpness):
+        mode = self.ampmode_value
+        if mode == "Off":
+            return carrier
+        rate = Clip(rate, min=.001, max=0.43 * OVERSAMPLE * self.sr)
+        modulator = self.voice_modulator(self.ampwave_value, rate, sharpness,
+                                         "amptable", self.ampframesize_value, self.ampmodposition)
+        if mode == "AM":
+            modulator = Sig(modulator, mul=0.5, add=0.5)
+        if mode in ("AM", "Ring Mod"):
+            return Interp(carrier, Sig(carrier, mul=modulator), depth)
+
+        quadrature_carrier = Hilbert(carrier)
+        quadrature_modulator = Hilbert(modulator)
+        real = quadrature_carrier['real'] * quadrature_modulator['real']
+        imag = quadrature_carrier['imag'] * quadrature_modulator['imag']
+        modulated = real - imag if mode == "Upper Sideband" else real + imag
+        output = Interp(carrier, modulated, depth)
+        # Keep the parent filters with their quadrature streams.
+        output.quadrature = (quadrature_carrier, quadrature_modulator)
+        return output
+
+    def filtertype(self, index, value):
+        self.filter.type = max(0, index - 1)
+        self.filter_on.value = float(index != 0)
+
+    def balance(self, index, value):
+        self.balance_select.value = index
+
+    def pitchratios(self, values):
+        self.pitch_choice.choice = [valid_ratios(values)] * self.number_of_voices
+
+    def filterratios(self, values):
+        self.filter_choice.choice = [valid_ratios(values)] * self.number_of_voices
+
+    def _cleanup(self):
+        if getattr(self, 'return_signal', None) is not None:
+            self.return_signal.value = 0.0
+        super()._cleanup()
+
+
+Interface = [
+    cfilein(name="tablea", label="Wavetable A", optional=True),
+    cfilein(name="tableb", label="Wavetable B", optional=True),
+    cfilein(name="pitchtable", label="Pitch Mod Table", optional=True),
+    cfilein(name="amptable", label="Amp Mod Table", optional=True),
+    MosaiqueSource.corpus_input(),
+    cgraph(name="env", label="Overall Amplitude", func=[(0, 1), (1, 1)], col="blue1"),
+    cgraph(name="modenv", label="Modulation Depth", func=[(0, 1), (1, 1)], col="orange1"),
+    cgraph(name="modwave", label="Modulator Wave", min=-1, max=1, table=True, size=1024,
+           func=[(0, 0), (.25, 1), (.5, 0), (.75, -1), (1, 0)], curved=True, col="purple1"),
+    cgraph(name="pulseenv", label="Pulsar Window", table=True, size=1024,
+           func=[(0, 0), (.5, 1), (1, 0)], curved=True, col="red1"),
+
+    cslider(name="frequency", label="Frequency", min=10, max=6000, init=110, rel="log", unit="Hz", col="blue1"),
+    cslider(name="position", label="Wave Position", min=0, max=1, init=.55, col="purple1"),
+    cslider(name="transpose", label="Transpose", min=-4800, max=4800, init=0, unit="cnts", half=True, col="blue1"),
+    cslider(name="pitchjitter", label="Pitch Jitter", min=0, max=2400, init=0, unit="cnts", half=True, col="blue2"),
+    cslider(name="scanrate", label="Scan Rate", min=.01, max=50, init=.4, rel="log", unit="Hz", half=True, col="purple1"),
+    cslider(name="scandepth", label="Scan Depth", min=0, max=.5, init=.13, half=True, col="purple1"),
+    cslider(name="pitchratio", label="Pitch Ratio", min=.001, max=16, init=.5, rel="log", half=True, col="orange1"),
+    cslider(name="pitchindex", label="Pitch Index", min=0, max=12, init=1, half=True, col="orange1"),
+    cslider(name="crossreturn", label="Cross Return", min=0, max=4, init=.5, half=True, col="orange2"),
+    cslider(name="width", label="Pulse Width", min=.05, max=.95, init=.5, half=True, col="red1"),
+    cslider(name="ampfreq", label="Amp Frequency", min=.02, max=8000, init=3, rel="log", unit="Hz", half=True, col="red1"),
+    cslider(name="ampratio", label="Amp Ratio", min=.001, max=16, init=.67, rel="log", half=True, col="red1"),
+    cslider(name="ampdepth", label="Amp Depth", min=0, max=1, init=.7, half=True, col="red1"),
+    cslider(name="modposition", label="Mod Wave Position", min=0, max=1, init=.33, half=True, col="purple2"),
+    cslider(name="modsharp", label="Mod Sharpness", min=0, max=1, init=.5, half=True, col="purple2"),
+    cslider(name="pitchmodposition", label="Pitch Mod Position", min=0, max=1, init=0, half=True, col="orange1"),
+    cslider(name="ampmodposition", label="Amp Mod Position", min=0, max=1, init=0, half=True, col="red1"),
+    cslider(name="positionjitter", label="Position Jitter", min=0, max=.5, init=0, half=True, col="purple1"),
+    cslider(name="ratiojitter", label="Ratio Jitter", min=0, max=.99, init=0, half=True, col="orange2"),
+    cslider(name="indexjitter", label="Index Jitter", min=0, max=1, init=0, half=True, col="orange2"),
+    cslider(name="ampjitter", label="Amp Jitter", min=0, max=1, init=0, half=True, col="red2"),
+    cslider(name="leveljitter", label="Level Jitter", min=0, max=1, init=0, half=True, col="red2"),
+    cslider(name="cutoff", label="Filter Cutoff", min=20, max=20000, init=2500, rel="log", unit="Hz", half=True, col="green1"),
+    cslider(name="filterq", label="Filter Q", min=.5, max=20, init=.707, rel="log", half=True, col="green1"),
+    cslider(name="filterrate", label="Filter LFO Rate", min=.01, max=2000, init=.3, rel="log", unit="Hz", half=True, col="green2"),
+    cslider(name="filtersweep", label="Filter LFO Depth", min=0, max=6, init=0, unit="oct", half=True, col="green2"),
+    cslider(name="cutoffjitter", label="Cutoff Jitter", min=0, max=.99, init=0, half=True, col="green2"),
+    cslider(name="qjitter", label="Q Jitter", min=0, max=.99, init=0, half=True, col="green2"),
+    cslider(name="filtermix", label="Filter Mix", min=0, max=1, init=1, half=True, col="green1"),
+    cslider(name="choicerate", label="Ratio Rate", min=.05, max=100, init=2, rel="log", unit="Hz", half=True, col="green1"),
+    cslider(name="jitterrate", label="Jitter Rate", min=.01, max=100, init=1, rel="log", unit="Hz", half=True, col="blue2"),
+    cslider(name="panjitter", label="Pan Jitter", min=0, max=1, init=0, half=True, col="blue2"),
+    cslider(name="spread", label="Voice Spread", min=0, max=1, init=.5, col="blue1"),
+
+    cpopup(name="bank", label="Bank", value=Wavetable.WAVETABLE_BANK_CHOICES, init="Auto", rate="i"),
+    cpopup(name="framesizea", label="A Frame Size", value=Wavetable.FRAME_SIZES, init="2048", rate="i"),
+    cpopup(name="framesizeb", label="B Frame Size", value=Wavetable.FRAME_SIZES, init="2048", rate="i"),
+    cpopup(name="pitchmode", label="Pitch Mode", value=PITCH_MODES, init="Off", rate="i"),
+    cpopup(name="pitchwave", label="Pitch Wave", value=MOD_WAVES, init="Sine", rate="i"),
+    cpopup(name="pitchframesize", label="Pitch Frame Size", value=Wavetable.FRAME_SIZES, init="2048", rate="i",
+           help="Samples per cycle in Pitch Mod Table. Choose Single Cycle to use the whole file as one cycle."),
+    cpopup(name="ampmode", label="Amplitude Mode", value=AMPLITUDE_MODES, init="Off", rate="i"),
+    cpopup(name="ampwave", label="Amplitude Wave", value=MOD_WAVES, init="Sine", rate="i"),
+    cpopup(name="ampframesize", label="Amp Frame Size", value=Wavetable.FRAME_SIZES, init="2048", rate="i",
+           help="Samples per cycle in Amp Mod Table. Choose Single Cycle to use the whole file as one cycle."),
+    cpopup(name="ampratesource", label="Amp Rate Source", value=["Hz", "Ratio"], init="Hz", rate="i"),
+    cpopup(name="scanwave", label="Scan Wave", value=LFO_WAVES, init="Sine", rate="i"),
+    cpopup(name="cyclemode", label="Cycle Mode", value=CYCLE_MODES, init="Continuous", rate="i"),
+    cpopup(name="filtertype", label="Filter Type", value=FILTER_TYPES, init="Off", col="green1"),
+    cpopup(name="filterwave", label="Filter LFO Wave", value=LFO_WAVES, init="Sine", rate="i"),
+    cpopup(name="balance", label="Level Balance", value=["Off", "Compress", "Match Dry"], init="Off", col="blue1"),
+    cgen(name="pitchratios", label="Pitch Ratios", init=[1], col="blue1"),
+    cgen(name="filterratios", label="Filter Ratios", init=[1], col="green1"),
+    cpoly(),
+    *MosaiqueSource.controls(neighbors=2),
+]

@@ -683,7 +683,7 @@ class CECControl(scrolled.ScrolledPanel):
 
 class CInputBase(wx.Panel):
     def __init__(self, parent, id=-1, label='', size=(-1, -1), style=wx.BORDER_NONE, name='', file_type='audio',
-                 corpus=False):
+                 corpus=False, clearable=False):
         wx.Panel.__init__(self, parent, id, size=size, style=style, name=name)
         self.SetBackgroundColour(BACKGROUND_COLOUR)
 
@@ -730,6 +730,11 @@ class CInputBase(wx.Panel):
             self.build_corpus_button.SetToolTip('Build a Mosaïque corpus from audio files.')
             self.build_corpus_button.Bind(wx.EVT_BUTTON, self.onBuildCorpus)
             line2.Add(self.build_corpus_button, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 2)
+            if clearable:
+                clear = wx.Button(self, label='Clear', style=wx.BU_EXACTFIT)
+                clear.SetToolTip('Remove the selected corpus from this input.')
+                clear.Bind(wx.EVT_BUTTON, self.onClearCorpus)
+                line2.Add(clear, 0, wx.ALIGN_CENTER_VERTICAL)
         elif file_type == 'audio':
             self.toolbox = ToolBox(self, tools=['play', 'edit', 'open'],
                                    outFunction=[self.listenSoundfile, self.editSoundfile, self.onShowSampler])
@@ -871,6 +876,10 @@ class CInputBase(wx.Panel):
             if dialog.ShowModal() == wx.ID_OK:
                 return self.onLoadFile(dialog.corpus_path)
 
+    def onClearCorpus(self, _event):
+        if not CeciliaLib.getVar('audioServer').isAudioServerRunning():
+            self.reset()
+
     def updateMenuFromPath(self, path):
         if self.file_type == 'json':
             path = os.path.abspath(path)
@@ -954,7 +963,7 @@ class Cfilein(CInputBase):
     def __init__(self, parent, id=-1, label='', size=(-1, -1), style=wx.BORDER_NONE, name='',
                  optional=False, file_only=False, file_type='audio', corpus=False):
         CInputBase.__init__(self, parent, id, label=label, size=size, style=style, name=name,
-                            file_type=file_type, corpus=corpus)
+                            file_type=file_type, corpus=corpus, clearable=optional)
         info = CeciliaLib.getVar("userInputs")[self.name]
         info['type'] = 'cfilein'
         self.optional = optional

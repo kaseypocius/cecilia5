@@ -1,0 +1,200 @@
+import numpy as np
+
+
+TABLE_SIZES = FFT_SIZES[FFT_SIZES.index("4096"):]
+TIMBRES = ["Warm Strings", "Hollow Choir", "Glass", "Air", "Wavetable File", "Corpus Slice"]
+BANDWIDTHS = ["4", "8", "16", "25", "36", "50", "75", "105", "150", "200", "250"]
+
+
+def factory_profile(timbre):
+    harmonic = np.arange(1, 41, dtype=float)
+    if timbre == "Warm Strings":
+        levels = harmonic ** -1.12
+    elif timbre == "Hollow Choir":
+        levels = (0.3 + 1.8 * np.exp(-((harmonic - 4) / 1.8) ** 2)
+                  + 1.2 * np.exp(-((harmonic - 12) / 3) ** 2)) / harmonic ** 0.85
+    elif timbre == "Glass":
+        levels = harmonic ** -0.72
+        harmonic = harmonic ** 1.06
+    else:
+        levels = (0.18 + np.exp(-((harmonic - 9) / 5) ** 2)) / harmonic ** 0.58
+    return harmonic, levels
+
+
+def pad_spectrum(size, reference_bin, harmonic, levels, bandwidth):
+    # Spread partials over Gaussian bands with a fixed phase per bin and channel.
+    amplitude = np.zeros(size // 2 + 1)
+    relative_width = 2 ** (bandwidth / 1200) - 1
+    for ratio, level in zip(harmonic, levels):
+        center = reference_bin * ratio
+        sigma = max(0.4, 0.5 * reference_bin * relative_width * ratio ** 0.85)
+        lo = max(1, int(center - 4 * sigma))
+        hi = min(len(amplitude) - 1, int(center + 4 * sigma) + 1)
+        if hi > lo:
+            profile = np.exp(-0.5 * ((np.arange(lo, hi) - center) / sigma) ** 2)
+            # Normalize the energy before overlap with neighboring partials.
+            amplitude[lo:hi] += level * profile / np.linalg.norm(profile)
+
+    rng = np.random.default_rng(7523)
+    phase = rng.uniform(0, 2 * np.pi, size=(2, len(amplitude)))
+    return amplitude * np.exp(1j * phase)
+
+
+class Module(MosaiqueSource.SliceSources, BaseModule):
+    """
+    "PADsynth with two spectral profiles and multichannel rotation"
+
+    Description
+
+    Spreads the partials of two timbres into frequency bands and gives
+    each bin its own phase. Choose a factory profile or derive the harmonics
+    from a wavetable file at each endpoint. The generated waves loop at the
+    chosen pitch. Both timbres keep their place during a morph.
+
+    Sliders
+
+        # Frequency :
+            Nominal pitch in Hz.
+        # Morph :
+            Moves from Timbre A at 0 to Timbre B at 1.
+        # Channel Width :
+            At 0 all channels receive the same blend. Higher values restore the different phases.
+        # Rotation :
+            Rotate the sound in output-channel order. One turn returns to the starting layout.
+        # Orbit Rate :
+            Rotate automatically in either direction, in turns per second.
+
+    Graph Only
+
+        # Overall Amplitude :
+            Amplitude curve over the performance duration.
+
+    Popups & Toggles
+
+        # Timbre A :
+            Partial profile at morph position 0. Corpus Slice uses the nearest XYZ match.
+        # Timbre B :
+            Partial profile at morph position 1. If both timbres use Corpus Slice, B uses the next match.
+        # Frame Size A :
+            Samples per cycle in Wavetable A. The file offset selects the start of the cycle.
+        # Frame Size B :
+            Samples per cycle in Wavetable B.
+        # Bandwidth A :
+            Partial spread of Timbre A in cents.
+        # Bandwidth B :
+            Partial spread of Timbre B in cents.
+        # Table Size :
+            Number of samples in each loop. Larger tables resolve narrower bands.
+        # Channel Layout :
+            Distributed uses a different phase on each output. Stereo Pairs repeats the stereo image.
+    """
+
+    def __init__(self):
+        super().__init__()
+        size = int(self.tablesize_value)
+        reference_bin = max(1, round(220 * size / self.sr))
+        ceiling = 0.12 * self.sr
+        pitches = [pitch for pitch in (420, 1040) if pitch < ceiling] + [ceiling]
+        # Use an even number of readers per voice so the two tables stay in
+        # the same order for each voice, including when the output count is odd.
+        lanes = self.nchnls + self.nchnls % 2 if self.layout_value == "Distributed" else 2
+        lanes = max(2, lanes)
+        phases = [0, 0] + [((channel - 1) * 0.61803398875) % 1 for channel in range(2, lanes)]
+        pitch = Clip(Sig(self.duplicate([self.frequency * ratio for ratio in self.polyphony_spread], lanes)),
+                     min=1, max=ceiling)
+        loop_rate = Sig(pitch, mul=1 / reference_bin)
+
+        self.tables = []
+        choices = [name for name in ("a", "b") if getattr(self, f"timbre_{name}_value") == "Corpus Slice"]
+        self._pad_slices = {}
+        if choices:
+            corpus = self.open_corpus()
+            if corpus is None:
+                raise ValueError("Load Corpus JSON to use a Corpus Slice timbre.")
+            entries = self.fixed_slices(corpus, len(choices))
+            self._pad_slices = {name: entries[index % len(entries)] for index, name in enumerate(choices)}
+        a = self._read_timbre("a", size, reference_bin, pitches, pitch, loop_rate, phases)
+        b = self._read_timbre("b", size, reference_bin, pitches, pitch, loop_rate, phases)
+        self.voices = Mix(Interp(a, b, self.morph), voices=lanes, mul=0.48 * self.polyphony_scaling)
+        mono = Mix(Sig(self.voices[:2]), voices=1, mul=0.5)
+        if self.nchnls == 1:
+            self.out = Sig(mono, mul=self.env)
+        else:
+            self.field = Sig([self.voices[ch % lanes] for ch in range(self.nchnls)])
+            rotated = Spatial.rotate_channels(self.field, self.rotation, self.orbit)
+            self.out = Interp(mono, rotated, self.width, mul=self.env)
+
+    def _profile(self, endpoint):
+        timbre = getattr(self, f"timbre_{endpoint}_value")
+        frame_size = getattr(self, f"framesize_{endpoint}_value")
+        if timbre == "Corpus Slice":
+            self.reportPreparation(f"Reading corpus timbre {endpoint.upper()}")
+            entry = self._pad_slices[endpoint]
+            levels = np.abs(Wavetable.read_slice_spectrum(entry, frame_size)[1:])
+            if not levels.size:
+                return np.empty(0), np.empty(0)
+            strongest = np.argsort(-levels, kind="stable")[:Wavetable.HARMONIC_BANDS[-1]]
+            peak = strongest[0]
+            present = np.sort(strongest[levels[strongest] > levels[peak] * 1e-6])
+            # Map the strongest frequency in the excerpt to the pad's pitch.
+            return (present + 1) / (peak + 1), levels[present]
+        if timbre != "Wavetable File":
+            return factory_profile(timbre)
+        path, offset = self.getFileinSource("table" + endpoint)
+        if not path:
+            raise ValueError(f"Load Wavetable {endpoint.upper()} or choose a factory timbre.")
+        spectrum = Wavetable.read_bank(path, offset, frame_size, max_frames=1,
+            progress=lambda fraction: self.reportPreparation(f"Reading wavetable {endpoint.upper()}", fraction))[0, 1:]
+        levels = np.abs(spectrum)
+        present = levels > levels.max() * 1e-6
+        return np.flatnonzero(present) + 1, levels[present]
+
+    def _read_timbre(self, endpoint, size, reference_bin, pitches, pitch, loop_rate, phases):
+        profile = self._profile(endpoint)
+        bandwidth = int(getattr(self, f"bandwidth_{endpoint}_value"))
+        self.reportPreparation(f"Building pad timbre {endpoint.upper()}")
+        spectrum = pad_spectrum(size, reference_bin, *profile, bandwidth)
+        bins = np.arange(spectrum.shape[1])
+        waves = []
+        for note in pitches:
+            cutoff = 0.46 * self.sr * reference_bin / note
+            taper = np.clip((cutoff - bins) / (0.08 * cutoff), 0, 1)
+            waves.append(np.fft.irfft(spectrum * taper, n=size, axis=1))
+
+        peak = max(max(float(np.max(np.abs(wave))) for wave in waves), 1e-12)
+        readers = []
+        for wave in waves:
+            table = DataTable(size=size, chnls=2, init=(wave * (0.9 / peak)).tolist())
+            self.tables.append(table)
+            readers.append(Osc(table, freq=loop_rate, phase=phases, interp=4))
+
+        result = readers[-1]
+        for note, warmer in reversed(list(zip(pitches[:-1], readers[:-1]))):
+            blend = Clip((note - pitch) / (0.22 * note), min=0, max=1)
+            result = Interp(result, warmer, blend)
+        return result
+
+
+Interface = [
+    cfilein(name="tablea", label="Wavetable A", optional=True),
+    cfilein(name="tableb", label="Wavetable B", optional=True),
+    MosaiqueSource.corpus_input(),
+    cgraph(name="env", label="Overall Amplitude", func=[(0, 1), (1, 1)], col="blue"),
+    cslider(name="frequency", label="Frequency", min=20, max=2000, init=110, rel="log", unit="Hz", col="blue"),
+    cslider(name="morph", label="Morph", min=0, max=1, init=0.32, col="green"),
+    cslider(name="width", label="Channel Width", min=0, max=1, init=0.9, col="green"),
+    cslider(name="rotation", label="Rotation", min=0, max=1, init=0, unit="turn", half=True, col="blue"),
+    cslider(name="orbit", label="Orbit Rate", min=-2, max=2, init=0, unit="Hz", half=True, col="blue"),
+    cpopup(name="timbre_a", label="Timbre A", value=TIMBRES, init="Warm Strings", rate="i"),
+    cpopup(name="framesize_a", label="Frame Size A", value=Wavetable.FRAME_SIZES, init="Single Cycle", rate="i"),
+    cpopup(name="bandwidth_a", label="Bandwidth A", value=BANDWIDTHS, init="36", rate="i",
+           help="Partial spread of Timbre A in cents."),
+    cpopup(name="timbre_b", label="Timbre B", value=TIMBRES, init="Hollow Choir", rate="i"),
+    cpopup(name="framesize_b", label="Frame Size B", value=Wavetable.FRAME_SIZES, init="Single Cycle", rate="i"),
+    cpopup(name="bandwidth_b", label="Bandwidth B", value=BANDWIDTHS, init="105", rate="i",
+           help="Partial spread of Timbre B in cents."),
+    cpopup(name="tablesize", label="Table Size", value=TABLE_SIZES, init="65536", rate="i"),
+    cpopup(name="layout", label="Channel Layout", value=Spatial.CHANNEL_LAYOUTS, init="Distributed", rate="i"),
+    cpoly(),
+    *MosaiqueSource.controls(live=False),
+]

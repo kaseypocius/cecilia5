@@ -25,6 +25,7 @@ from Resources.constants import *
 from Resources.Variables import loadBitmaps
 from Resources import audio, CeciliaMainFrame
 from Resources.splash import CeciliaSplashScreen
+from Resources.Session import builtin_module_path
 import Resources.CeciliaLib as CeciliaLib
 
 class CeciliaApp(wx.App):
@@ -53,11 +54,14 @@ def onStart():
     if len(sys.argv) > 1:
         file = sys.argv[1]
 
+    last = CeciliaLib.getVar("lastCeciliaFile")
+    builtin = bool(last and os.path.abspath(last).startswith(os.path.abspath(MODULES_PATH) + os.sep))
+    if builtin:
+        last = builtin_module_path(last, MODULES_PATH)
     if os.path.isfile(file):
         ceciliaMainFrame.onOpen(file)
-    elif CeciliaLib.getVar("lastCeciliaFile") != '' and os.path.isfile(CeciliaLib.getVar("lastCeciliaFile")):
-        ceciliaMainFrame.onOpen(CeciliaLib.getVar("lastCeciliaFile"),
-                                MODULES_PATH in CeciliaLib.getVar("lastCeciliaFile"))
+    elif os.path.isfile(last):
+        ceciliaMainFrame.onOpen(last, builtin)
     else:
         categories = [folder for folder in os.listdir(MODULES_PATH) if not folder.startswith(".")]
         category = random.choice(categories)

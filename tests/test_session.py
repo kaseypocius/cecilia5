@@ -279,6 +279,27 @@ class SessionTests(unittest.TestCase):
                         self.assertEqual(decoded['modules'][0]['settings']['userInputs']['snd']['path'],
                                          str(root / 'sound.wav'))
 
+    def test_stock_and_legacy_corpus_module_ids_resolve_separately(self):
+        names = [(r'C:\old\modules\Spectral\BinWarper.c5', 'Spectral/BinWarper.c5'),
+                 ('/old/modules/Synthesis/WavetableMorph.c5', 'Synthesis/WavetableMorph.c5'),
+                 (r'C:\old\modules\Mosaique\BinWarper.c5', 'Mosaique/MosaiqueBinWarper.c5'),
+                 ('Mosaique/WavetableMorph.c5', 'Mosaique/MosaiqueWavetableMorph.c5'),
+                 ('Mosaique/MosaiqueWaveScanSynth.c5', 'Mosaique/MosaiqueWaveScanSynth.c5'),
+                 ('Synthesis/MosaiqueUltimateGrainer.c5', 'Mosaique/MosaiqueUltimateGrainer.c5')]
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'session.c5chain'
+            modules = [{'id': str(i), 'builtin': True, 'module_path': legacy}
+                       for i, (legacy, _) in enumerate(names)]
+            path.write_text(json.dumps(dict(format='cecilia-chain', version=4, modules=modules, output={},
+                                            **serial_routing(modules))))
+            snapshot = read_session(path)
+            self.assertEqual(['/'.join(Path(entry['module_path']).parts[-2:]) for entry in snapshot['modules']],
+                             [canonical for _, canonical in names])
+            self.assertTrue(all(Path(entry['module_path']).is_file() for entry in snapshot['modules']))
+            write_session(path, snapshot)
+            self.assertEqual([entry['module_path'] for entry in json.loads(path.read_text())['modules']],
+                             [canonical for _, canonical in names])
+
     def test_relative_inputs_save_as_absolute_and_survive_cwd_and_session_move(self):
         with tempfile.TemporaryDirectory() as root:
             root = Path(root).resolve()

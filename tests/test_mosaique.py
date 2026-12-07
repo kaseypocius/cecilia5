@@ -22,7 +22,7 @@ from test_new_synthesis_audio import (
 )
 
 
-MODULE = ROOT / 'Resources/modules/Synthesis/MosaiqueConcat.c5'
+MODULE = ROOT / 'Resources/modules/Mosaique/MosaiqueConcat.c5'
 RATE = 48000
 CHANNELS = 4
 
@@ -72,7 +72,7 @@ def _snapshot(manifest):
 def granular_snapshot(manifest, **sliders):
     controls = dict(x=-0.9, dens=127, matchrate=8, dev=0.1, pitrnd=0.00001, dur=0.13)
     controls.update(sliders)
-    snap = snapshot_for('MosaiqueUltimateGrainer', seconds=2.3, channels=CHANNELS, **controls)
+    snap = snapshot_for('MosaiqueUltimateGrainer', category='Mosaique', seconds=2.3, channels=CHANNELS, **controls)
     snap['modules'][0]['settings']['userInputs']['manifest']['path'] = str(manifest)
     return snap
 
@@ -252,6 +252,142 @@ class MosaiqueCorpusBuilderTests(unittest.TestCase):
 
 
 class _AudioChecks(unittest.TestCase):
+    def check_corpus_inputs_in_synthesis_and_spectral_modules(self):
+        from check_all_modules import snapshot
+        from check_spectral_audio import live_render, render
+        from Resources.MosaiqueSource import SPECTRAL_PAIR, SPECTRAL_SINGLE
+        from Resources.OfflineRenderDialog import OfflineRenderDialog
+
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            manifest, _, _ = corpus_fixture(folder)
+            synthesis = ('WaveScanSynth', 'WavetableMorph', 'UltimateWavetable', 'SpectralPad',
+                         'SinusoidalNoiseResynth')
+            modules = SPECTRAL_SINGLE + SPECTRAL_PAIR + synthesis
+            self.assertEqual(len(modules), 18)
+            for name in modules:
+                module = MODULE.with_name(f'Mosaique{name}.c5')
+                snap = snapshot(module, None)
+                snap['output'].update(totalTime=.85, nchnls=CHANNELS)
+                cfg = snap['modules'][0]['settings']
+                cfg['userInputs']['manifest']['path'] = str(manifest)
+                cfg['userSliders']['x'] = [-.9, 0]
+                if name in SPECTRAL_PAIR:
+                    cfg['userTogglePopups']['corpusinput'] = 2
+                if name in ('SpectralGate', 'Vectral'):
+                    cfg['userSliders']['gthresh'] = [-90, 0]
+                if name == 'SpectralPad':
+                    cfg['userTogglePopups'].update(timbre_a=5, timbre_b=5)
+                if name == 'UltimateWavetable':
+                    cfg['userTogglePopups'].update(pitchmode=1, pitchwave=9, ampmode=2, ampwave=9)
+                primary = 'snd' if name in SPECTRAL_SINGLE else None
+                self.assertIsNone(OfflineRenderDialog._validate_snapshot_inputs(None, snap), module.stem)
+
+                def check_routing(_shell, chain, index):
+                    if index == 0:
+                        self.assertEqual(chain.modules[0].primary_input, primary, module.stem)
+
+                offline, _ = render(snap, folder, module.stem, channels=CHANNELS)
+                live, _ = live_render(snap, folder, module.stem + '_live', channels=CHANNELS,
+                                      before_buffer=check_routing)
+                for metrics in (offline['master'], live['master']):
+                    self.assertTrue(metrics['audible'], (module.stem, metrics))
+                    self.assertLess(max(metrics['peak']), 1, (module.stem, metrics))
+
+    def check_wavetable_matching_and_bounded_spectral_analysis(self):
+        import numpy as np
+        from check_all_modules import snapshot
+        from check_spectral_audio import live_render
+        from Resources.AudioFileIO import AudioWriter
+
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            length = 2048 * 8
+            phase = 2 * np.pi * np.arange(length) / 2048
+            a = .35 * np.sin(7 * phase)
+            b = .35 * np.sin(23 * phase)
+            guard = np.full(37, .98)
+            packed = np.r_[guard, a, guard, b, guard]
+            with AudioWriter(folder / 'bank.wav', RATE, 1, len(packed)) as writer:
+                writer.write(packed[:, None])
+            start_a = len(guard)
+            start_b = 2 * len(guard) + length
+            manifest = folder / 'bank.json'
+            manifest.write_text(json.dumps({
+                'Corpus3D': {'data': {'1 1': [-1, 0, 0], '1 2': [1, 0, 0]}},
+                'CorpusInfos': {'data': {f'1 {i}': [1, RATE, length*1000/RATE, start, start+length-1, 1]
+                                         for i, start in enumerate((start_a, start_b), 1)}},
+                'CeciliaAudioBanks': {'1': 'bank.wav'},
+            }))
+            wavetable = snapshot_for('MosaiqueWavetableMorph', category='Mosaique', seconds=2.3,
+                                     channels=CHANNELS, x=-.9, matchrate=16,
+                                     scandepth=0, position=0, frequency=110)
+            wavetable['modules'][0]['settings']['userInputs']['manifest']['path'] = str(manifest)
+
+            def check_match(audio):
+                first = spectrum(audio, .25, .92)
+                second = spectrum(audio, 1.45, 2.1)
+                self.assertGreater(peak(first, 770), 30 * peak(first, 2530))
+                self.assertGreater(peak(second, 2530), 30 * peak(second, 770))
+
+            exercise_slider_changes(wavetable, folder, [(1.1, 'x', .9)], check_match)
+            compare_engines(wavetable, folder, 'corpus_wavetable_replay', chunked=True)
+
+            spectral = snapshot(MODULE.with_name('MosaiqueBinWarper.c5'), None)
+            spectral['output'].update(totalTime=.7, nchnls=CHANNELS)
+            cfg = spectral['modules'][0]['settings']
+            cfg['userInputs']['manifest']['path'] = str(manifest)
+            cfg['userSliders']['x'] = [.9, 0]
+
+            def check_table(shell, _chain, index):
+                if not index:
+                    table = shell.runtimeModules[0]._corpus_spectral_table
+                    self.assertEqual(table.getSize(), length)
+                    np.testing.assert_allclose(table.getTable(), b, atol=5e-8, rtol=0)
+
+            live_render(spectral, folder, 'corpus_fft_bounds', channels=CHANNELS, before_buffer=check_table)
+
+    def check_live_wavetable_match_uses_bridge_then_warped_corpus(self):
+        from check_spectral_audio import live_render
+
+        class ReplyingClient:
+            result = None
+            requests = 0
+            closed = False
+
+            def request(self, point, count):
+                self.requests += 1
+                self.result = self.requests, ((1, 2),)
+                return self.requests
+
+            def close(self):
+                self.closed = True
+
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            path, _, _ = corpus_fixture(folder)
+            snap = snapshot_for('MosaiqueWavetableMorph', category='Mosaique', seconds=.75,
+                                channels=CHANNELS, x=-.9, matchrate=10,
+                                popups={'matchsource': 1})
+            snap['modules'][0]['settings']['userInputs']['manifest']['path'] = str(path)
+            client = ReplyingClient()
+            queries = None
+
+            def check_selection(shell, _chain, index):
+                nonlocal queries
+                module = shell.runtimeModules[0]
+                if index == round(.30 * RATE / 256):
+                    self.assertEqual(module._slice_selection.selected[0].slice_id, 2)
+                    queries = client.requests
+                    module.warpx(True)
+                if index == round(.55 * RATE / 256):
+                    self.assertEqual(module._slice_selection.selected[0].slice_id, 1)
+                    self.assertEqual(client.requests, queries)
+
+            with patch.object(osc, 'BridgeClient', return_value=client):
+                live_render(snap, folder, 'live_wavetable_bridge', channels=CHANNELS, before_buffer=check_selection)
+            self.assertTrue(client.closed)
+
     def check_load_original_files_and_packed_ranges(self):
         import numpy as np
         from Resources.AudioFileIO import AudioWriter
@@ -616,6 +752,15 @@ class MosaiqueAudioTests(unittest.TestCase):
 
     def test_load_original_files_and_packed_ranges(self):
         self.run_audio('load_original_files_and_packed_ranges')
+
+    def test_corpus_inputs_in_synthesis_and_spectral_modules(self):
+        self.run_audio('corpus_inputs_in_synthesis_and_spectral_modules')
+
+    def test_wavetable_matching_and_bounded_spectral_analysis(self):
+        self.run_audio('wavetable_matching_and_bounded_spectral_analysis')
+
+    def test_live_wavetable_match_uses_bridge_then_warped_corpus(self):
+        self.run_audio('live_wavetable_match_uses_bridge_then_warped_corpus')
 
     def test_corpus_audio_local_live_chunked_and_automated(self):
         self.run_audio('corpus_audio_local_live_chunked_and_automated')
