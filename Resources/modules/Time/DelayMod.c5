@@ -57,6 +57,7 @@ class Module(BaseModule):
         self.lfor = LFO(self.speedr, sharp=self.sharp, mul=self.depthr, type=self.waver_index, add=1)
         self.ampl = DBToA(self.gainl)
         self.ampr = DBToA(self.gainr)
+        self.reportPreparation("Allocating delay buffers")
         self.delay = Delay(self.snd, delay=[self.dell*self.lfol,self.delr*self.lfor], feedback=self.fb, maxdelay=20, mul=[self.ampl, self.ampr])
         self.out = Interp(self.snd, self.delay, self.drywet, mul=self.env*0.5)
 

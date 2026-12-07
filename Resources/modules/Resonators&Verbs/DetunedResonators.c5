@@ -82,6 +82,7 @@ class Module(BaseModule):
         self.wg_period = self.sr / (Clip(self.all_freqs, min=1, max=self.sr*0.45) * self.wg_shift)
         self.safe_period = self.wg_period + Clip(guard - (self.wg_period - Floor(self.wg_period)), min=0, max=guard)
         self.safe_freqs = self.sr / (self.safe_period * self.wg_shift)
+        self.reportPreparation("Allocating waveguide buffers")
         self.wgs = AllpassWG(input=self.snd*0.05, freq=self.safe_freqs, feed=self.fb, detune=self.detune, minfreq=1, mul=self.ra*self.defamp)
         self.out = Interp(self.snd, self.wgs.mix(chnls), self.drywet, mul=self.env)
         

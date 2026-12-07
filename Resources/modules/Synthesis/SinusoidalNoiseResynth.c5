@@ -54,7 +54,9 @@ class Module(BaseModule):
         if not path:
             raise ValueError("Open a recording to resynthesize.")
         analysis = SinusoidalAnalysis.analyze_recording(
-            path, offset, int(self.length_value), int(self.fftsize_value), int(self.tracks_value), self.sr)
+            path, offset, int(self.length_value), int(self.fftsize_value), int(self.tracks_value), self.sr,
+            progress=lambda fraction: self.reportPreparation("Analyzing partials and noise", fraction))
+        self.reportPreparation("Building resynthesis tables")
         self.tables = []
         partial_index = self._index(analysis, self.partialrate, self.partialposition)
         noise_index = self._index(analysis, self.noiserate, self.noiseposition)

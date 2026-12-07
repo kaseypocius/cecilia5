@@ -46,6 +46,7 @@ class Module(BaseModule):
         size = 128
         coordinates = [tau * point / size for point in range(size)]
         surface = TERRAINS[self.terrain_value]
+        self.reportPreparation("Building waveform terrain")
         terrain = NewMatrix(size, size, [[surface(x, y) for x in coordinates] for y in coordinates])
 
         pitch = Clip(Sig([self.frequency * ratio for ratio in self.polyphony_spread]),

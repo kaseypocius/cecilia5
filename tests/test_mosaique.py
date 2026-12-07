@@ -1,6 +1,7 @@
 """Mosaïque metadata, OSC replies and native playback regressions."""
 
 from concurrent.futures import CancelledError
+from importlib.util import find_spec
 import json
 import os
 from pathlib import Path
@@ -76,6 +77,13 @@ def granular_snapshot(manifest, **sliders):
     return snap
 
 
+def clustered_corpus_fixture(folder):
+    path, document, _ = corpus_fixture(folder)
+    document['Corpus3D']['data'] = {'1 1': [0.55, 0, 0], '1 2': [0.80, 0, 0]}
+    path.write_text(json.dumps(document), encoding='utf-8')
+    return path
+
+
 class MosaiqueOscTests(unittest.TestCase):
     def test_osc_message_types_and_padding(self):
         packet = osc._query_packet(44, (-1, 0.5, 1), 7)
@@ -114,6 +122,40 @@ class MosaiqueOscTests(unittest.TestCase):
                 self.assertEqual(client.result, (request, ((1, 2),)))
             finally:
                 client.close()
+
+
+@unittest.skipUnless(find_spec('numpy'), 'Requires NumPy')
+class MosaiqueWarpTests(unittest.TestCase):
+    def test_each_axis_uses_even_rank_spacing_independently(self):
+        from Resources.MosaiqueCorpus import Corpus, Slice
+
+        original = [(-0.91, 0.76, 0.22), (0.49, 0.11, 0.91), (-0.93, 0.72, -0.7), (-0.788, -0.85, 0.42)]
+        warped = [(-1 / 3, 1, -1 / 3), (1, -1 / 3, 1), (-1, 1 / 3, -1), (1 / 3, -1, 1 / 3)]
+        entries = [Slice(1, i, 'source.wav', i, 1, RATE, 1, point) for i, point in enumerate(original)]
+        corpus = Corpus(reversed(entries), {})
+        for axes in ((False, False, False), (True, False, False), (False, True, False),
+                     (False, False, True), (True, True, True)):
+            for entry, equalized in zip(entries, warped):
+                point = tuple(new if enabled else old for enabled, old, new in zip(axes, entry.xyz, equalized))
+                with self.subTest(axes=axes, point=point):
+                    (match, distance), = corpus.nearest(point, warp_axes=axes)
+                    self.assertEqual(match, entry)
+                    self.assertAlmostEqual(distance, 0)
+        self.assertEqual([entry.xyz for entry in corpus.slices], original)
+
+    def test_warp_keeps_ties_and_centers_degenerate_axes(self):
+        from Resources.MosaiqueCorpus import Corpus, Slice
+
+        coords = [(-0.9, -0.3, 1e-16), (-0.9, -0.3, -1e-16), (0.0, -0.3, 0.0), (0.75, -0.3, 0.0)]
+        slices = [Slice(1, i, 'source.wav', i, 1, RATE, 1, point) for i, point in enumerate(coords)]
+        corpus = Corpus(slices, {})
+        warp = (True, True, True)
+        self.assertEqual(corpus.nearest((-1, 0, 0), 2, warp_axes=warp), ((slices[0], 0), (slices[1], 0)))
+        # The tied ranks are 0.5, 0.5, 2, 3 before scaling against the end ranks.
+        (middle, distance), = corpus.nearest((0.2, 0, 0), warp_axes=warp)
+        self.assertEqual(middle, slices[2])
+        self.assertAlmostEqual(distance, 0)
+        self.assertEqual(Corpus(slices[:1], {}).nearest((0, 0, 0), warp_axes=warp), ((slices[0], 0),))
 
 
 @unittest.skipUnless(DSP_AVAILABLE, 'Requires native Cecilia audio fixtures')
@@ -270,6 +312,7 @@ class _AudioChecks(unittest.TestCase):
             def request(self, point, count):
                 self.requests += 1
                 self.result = (self.requests, ((1, 2),))
+                return self.requests
 
             def close(self):
                 self.closed = True
@@ -467,6 +510,99 @@ class _AudioChecks(unittest.TestCase):
                     bins = spectrum(samples, 0.5, 1.8)
                     self.assertGreater(peak(bins, 660), 15 * peak(bins, 220))
 
+    def check_saved_axis_warp_agrees_in_live_single_and_chunked_renders(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            manifest = clustered_corpus_fixture(folder)
+            for label, snapshot in (('concat', _snapshot(manifest)), ('grains', granular_snapshot(manifest))):
+                settings = snapshot['modules'][0]['settings']
+                settings['userSliders']['x'] = [0.3, 0]
+                settings['userTogglePopups']['warpx'] = 1
+                samples = compare_engines(snapshot, folder, f'{label}_warped', chunked=True)
+                bins = spectrum(samples, 0.5, 1.8)
+                self.assertGreater(peak(bins, 660), 15 * peak(bins, 220))
+
+    def check_toggling_warp_changes_matches_and_pauses_max_queries(self):
+        from check_spectral_audio import live_render, load_samples
+
+        class ReplyingClient:
+            result = None
+            requests = 0
+
+            def request(self, point, count):
+                self.requests += 1
+                self.result = (self.requests, ((1, 1),))
+                return self.requests
+
+            def close(self):
+                pass
+
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            manifest = clustered_corpus_fixture(folder)
+            for label, snapshot in (('concat', _snapshot(manifest)), ('grains', granular_snapshot(manifest))):
+                settings = snapshot['modules'][0]['settings']
+                settings['userSliders']['x'] = [0.3, 0]
+                settings['userTogglePopups']['matchsource'] = 1
+                client = ReplyingClient()
+                before_warp = 0
+
+                def toggle_warp(shell, _chain, index):
+                    nonlocal before_warp
+                    module = shell.runtimeModules[0]
+                    if index == round(0.55 * RATE / 256):
+                        before_warp = client.requests
+                        self.assertGreater(before_warp, 0)
+                        module.warpx(True)
+                    elif index == round(1.42 * RATE / 256):
+                        self.assertEqual(client.requests, before_warp)
+                        module.warpx(False)
+
+                with patch.object(osc, 'BridgeClient', return_value=client):
+                    _, files = live_render(snapshot, folder, label + '_toggle_warp', channels=CHANNELS,
+                                           before_buffer=toggle_warp)
+                self.assertGreater(client.requests, before_warp)
+                samples = load_samples(files['master'])
+                for start, end, freq in ((0.25, 0.52, 220), (0.95, 1.34, 660), (1.82, 2.19, 220)):
+                    bins = spectrum(samples, start, end)
+                    self.assertGreater(peak(bins, freq), 15 * peak(bins, 880 - freq), f'{label}, {start}s')
+
+    def check_granular_chunk_monitor_reports_corpus_preparation(self):
+        from Resources.AudioFileIO import AudioReader
+        from Resources.OfflineRender import OfflineRenderManager, RenderJob, RenderSettings
+
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            manifest, _, _ = corpus_fixture(folder)
+            snapshot = granular_snapshot(manifest)
+            channels, rate = 50, 96000
+            snapshot['output']['nchnls'] = channels
+            settings = RenderSettings(sr=rate, nchnls=channels, buffersize=512, num_threads=2,
+                                      accel_mode='chunks', samp_size=3)
+            target = folder / 'monitor.wav'
+            job = RenderJob('mosaique-monitor', 'Mosaïque Ultimate Grainer', str(target), snapshot)
+            events = []
+            result = OfflineRenderManager(settings, on_progress=events.append).run_blocking([job])
+            self.assertEqual((result.completed, result.failed), (1, 0), job.error)
+            with AudioReader(target) as reader:
+                self.assertEqual((reader.info.channels, reader.info.sample_rate, reader.info.frames),
+                                 (channels, rate, round(snapshot['output']['totalTime'] * rate)))
+
+            for part in ('Chunk 1/2', 'Chunk 2/2'):
+                states = [worker for event in events for worker in event['workers'] if worker.get('part') == part]
+                details = [state['detail'] for state in states]
+                phases = [state['phase'] for state in states]
+                self.assertLess(details.index('Reading corpus index'), details.index('Packing corpus audio'))
+                self.assertLess(details.index('Packing corpus audio'), details.index('Loading grain table'))
+                self.assertLess(details.index('Loading grain table'), phases.index('rendering'))
+                packed = [state for state in states if state['detail'] == 'Packing corpus audio']
+                self.assertTrue(any(state['phase_fraction'] > 0 for state in packed))
+                self.assertTrue(all(state['fraction'] == 0.0 for state in packed))
+                if part == 'Chunk 2/2':
+                    self.assertLess(details.index('Replaying earlier audio'), details.index('Rendering audio'))
+            self.assertTrue(any(worker.get('detail') == 'Stitching master' and worker.get('phase_fraction') == 1.0
+                                for event in events for worker in event['workers']))
+
 
 @unittest.skipUnless(DSP_AVAILABLE, 'Requires native Cecilia audio fixtures')
 class MosaiqueAudioTests(unittest.TestCase):
@@ -504,6 +640,15 @@ class MosaiqueAudioTests(unittest.TestCase):
 
     def test_native_corpus_plays_both_modules_without_a_bridge(self):
         self.run_audio('native_corpus_plays_both_modules_without_a_bridge')
+
+    def test_saved_axis_warp_agrees_in_live_single_and_chunked_renders(self):
+        self.run_audio('saved_axis_warp_agrees_in_live_single_and_chunked_renders')
+
+    def test_toggling_warp_changes_matches_and_pauses_max_queries(self):
+        self.run_audio('toggling_warp_changes_matches_and_pauses_max_queries')
+
+    def test_granular_chunk_monitor_reports_corpus_preparation(self):
+        self.run_audio('granular_chunk_monitor_reports_corpus_preparation')
 
 
 if __name__ == '__main__':

@@ -124,6 +124,7 @@ def process(module, model, *, multiband=False):
     from .audio import Clip, DCBlock, FourBand, Interp, Mix, Sig, Tanh
 
     dry = module.addSampler("snd")
+    module.reportPreparation("Building multiband resonators" if multiband else "Building resonator bank")
     if not multiband:
         wet = Tanh(DCBlock(model(module, dry, module.frequency)), mul=0.85)
         return Interp(dry, wet, module.mix, mul=module.env)

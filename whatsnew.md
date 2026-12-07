@@ -1,5 +1,29 @@
 # Changes #
 
+## Offline render visibility across modules — December 7, 2026
+
+Worker lanes identify sample loading, FFT setup and analysis, wavetable
+construction, corpus loading, and filter and effect setup. Later chunks show
+when they replay earlier audio. The monitor also shows progress through
+stitching, branch mixing, file encoding, and normalization.
+[Render monitor](OFFLINE_RENDER.md#render-monitor)
+
+## Offline render preparation — December 7, 2026
+
+The Render Monitor shows input checks and worker preparation before audio
+rendering. **MosaiqueUltimateGrainer** reports corpus indexing, packing
+progress, and grain table loading for each worker. The elapsed clock keeps
+running during setup.
+[Render monitor](OFFLINE_RENDER.md#render-monitor)
+
+## Mosaïque axis warping — December 7, 2026
+
+**Warp X**, **Warp Y**, and **Warp Z** independently space slices along the
+corresponding axis in **MosaiqueConcat** and **MosaiqueUltimateGrainer**. The
+toggles apply at the next match during playback and are saved for offline
+renders. Cecilia pauses Live Max queries while any axis is warped.
+[Warp controls and sources](integrations/mosaique/README.md#warp-the-timbre-space)
+
 ## Native Mosaïque corpus builder — December 4, 2026
 
 **Build…** beside **Corpus JSON** now creates a corpus in **MosaiqueConcat**

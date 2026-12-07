@@ -61,6 +61,7 @@ class Module(BaseModule):
         self.rf = Randi(min=1-self.fdev, max=1+self.fdev, freq=self.fspeed*[random.uniform(0.97,1.03) for i in range(num)])
         self.voices = [self.basefreq*Pow(self.exp, i) for i in range(num)]
         self.frs = self.duplicate(self.voices, chnls)
+        self.reportPreparation("Allocating waveguide buffers")
         self.wgs = Waveguide(input=self.snd, freq=Dummy(self.frs)*self.rf, dur=60*self.fb, minfreq=10, mul=self.ra)
         self.wgsm = self.wgs.mix(chnls)
         self.biquad = Biquadx(self.wgsm, freq=self.filter, q=self.filterq, type=self.filttype_index, stages=2, mul=0.4)

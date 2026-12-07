@@ -422,6 +422,7 @@ class Module(BaseModule):
         self.snd = self.addSampler("snd")
         echoesRange = self.echoesrange.get(True)
         matrixRange = self.matrixrange.get(True)
+        self.reportPreparation("Building reverb delay network")
         self.verb = MatrixVerb(self.snd, liveness=self.liveness, depth=self.depth, crossover=self.crossover,
                                highdamp=self.highdamp, balance=self.balance, numechoes=int(self.earlyrefs.get()),
                                quality=int(self.quality_value), filtorder=int(self.filtorder_value),

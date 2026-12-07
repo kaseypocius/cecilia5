@@ -35,6 +35,13 @@ synthesis modules played a Cecilia-built corpus in live DSP, single-pass export,
 and chunked export with a saved **Live Max** preset. The GUI test uses **Build…**
 and verifies that the completed JSON is loaded into the active module.
 
+Axis warp tests verify even rank spacing, shared ranks for ties, and collapsed
+axes. Both modules match saved warp settings across live, single-pass, and
+chunked renders. Live toggling checks that the chosen slice changes and that
+queries pause and resume with a simulated Max bridge.
+The December 7 native DSP run finished with **246 passed and 70 skipped** out
+of 316 tests.
+
 The Mosaïque v0.2 fixtures cover source files, packed slice bounds, XYZ
 automation, four-channel playback, live reply selection, chunk replay, and
 rendering a session set to **Live Max**. The granular tests also cover all three
@@ -229,6 +236,27 @@ publishes the JSON report as an artifact and in the run summary.
 $env:CECILIA_GUI_TESTS = '1'
 python scripts/check_windows_popup.py --report windows-popup-results.json
 ```
+
+## Offline render monitor
+
+```sh
+cecillia/bin/python -B -m unittest discover -s tests -p test_offline_worker_activity.py -v
+CECILIA_DSP_TESTS=1 cecillia/bin/python -B -m unittest discover -s tests -p test_mosaique.py -k chunk_monitor -v
+```
+
+The monitor tests hold input checking and worker setup open to verify that
+elapsed time advances while audio progress stays at zero. They also verify
+separate progress for spectral analysis, start-offset playback, chunk replay,
+stitching, and branch mixing. A native 50-channel, 96 kHz chunked render checks
+Mosaïque corpus preparation, replay, and stitching.
+
+All 91 shipped modules completed a four-channel offline bounce to FLAC and
+reported preparation, rendering, and encoding. Additional native bounces
+checked the 65,536-sample FFT and start offset in BinWarper, custom wavetable
+loading in UltimateWavetable and SpectralPad, and branch mixing, master output
+writing, and normalization. Native DSP discovery completed with **249 passed
+and 70 skipped** out of 319 tests.
+[Worker activity tests](test_offline_worker_activity.py) · [Mosaïque tests](test_mosaique.py)
 
 ## Sample-level offline correctness regressions
 

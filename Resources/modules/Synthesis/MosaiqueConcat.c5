@@ -65,6 +65,9 @@ class Module(BaseModule):
 
     Popups & Toggles
 
+        # Warp X / Warp Y / Warp Z :
+            Space slices more evenly along each enabled axis. Warped axes use
+            local matching, and each toggle takes effect at the next slice.
         # Match Source :
             Local Corpus searches the selected JSON. Live Max uses the companion
             bridge for Mosaïque exports during playback. Cecilia-built corpora
@@ -78,8 +81,15 @@ class Module(BaseModule):
         path, _ = self.getFileinSource("manifest")
         if not path:
             raise ValueError("Build or select a Mosaïque corpus in Corpus JSON.")
+        self.reportPreparation("Reading corpus index")
         self.corpus = MosaiqueCorpus.load_corpus(path)
-        self.tables = {audio_path: SndTable(audio_path) for audio_path in self.corpus.audio_files}
+        self.tables = {}
+        files = self.corpus.audio_files
+        self.reportPreparation("Loading corpus recordings", 0.0)
+        for index, audio_path in enumerate(files, 1):
+            self.tables[audio_path] = SndTable(audio_path)
+            self.reportPreparation("Loading corpus recordings", index / len(files))
+        self.reportPreparation("Setting up slice playback")
         ramp = LinTable()
         initial = next(iter(self.tables.values()))
         self.voices = [SliceVoice(initial, ramp, self.nchnls) for _ in range(12)]
@@ -87,8 +97,9 @@ class Module(BaseModule):
         normalization = Clip(overlapping, min=1, max=len(self.voices))
         self.out = Mix([voice.signal for voice in self.voices], voices=self.nchnls,
                        mul=self.env * self.level / normalization)
+        self.warp_axes = [bool(self.warpx_value), bool(self.warpy_value), bool(self.warpz_value)]
         self.bridge = None
-        self.last_reply = None
+        self.pending = None
         self.event = 0
         self.block_size = self.server.getBufferSize()
         if (self.matchsource_value == "Live Max" and not self.corpus.native
@@ -97,7 +108,9 @@ class Module(BaseModule):
             try:
                 self.bridge = MosaiqueBridge.BridgeClient(*ports)
             except OSError as error:
-                raise ValueError(f"Could not open Mosaïque Bridge reply port {ports[1]} ({error}).") from error
+                if not any(self.warp_axes):
+                    raise ValueError(f"Could not open Mosaïque Bridge reply port {ports[1]} ({error}).") from error
+                print(f"Mosaïque bridge unavailable ({error}). Using Local Corpus.")
         self.clock = Metro(time=1 / self.rate).stop()
         self.dispatch = TrigFunc(self.clock, self._play_slice)
         self.clock.play(delay=getattr(CeciliaLib.getVar("audioServer"), "analysis_warmup", 0.0))
@@ -105,17 +118,19 @@ class Module(BaseModule):
     def _play_slice(self):
         point = (self.x.get(), self.y.get(), self.z.get())
         count = round(self.neighbors.get())
+        warp_axes = tuple(self.warp_axes)
         candidates = []
-        if self.bridge is not None:
+        if self.bridge is not None and not any(warp_axes):
             # The network worker answers between events. Apply its latest
             # complete response once, and keep playing the export during gaps.
             reply = self.bridge.result
-            if reply is not None and reply is not self.last_reply:
-                self.last_reply = reply
+            if reply is not None and reply[0] == self.pending:
                 candidates = [entry for key in reply[1] if (entry := self.corpus.get(*key)) is not None]
-            self.bridge.request(point, count)
+            self.pending = self.bridge.request(point, count)
+        else:
+            self.pending = None
         if not candidates:
-            candidates = [entry for entry, _ in self.corpus.nearest(point, count)]
+            candidates = [entry for entry, _ in self.corpus.nearest(point, count, warp_axes=warp_axes)]
         entry = candidates[self.event % len(candidates)]
         self.event += 1
         now = self.server.getCurrentTimeInSamples()
@@ -128,6 +143,15 @@ class Module(BaseModule):
         duration = max(2 / self.sr, frames / speed)
         voice.play(self.tables[entry.path], entry.start_frame, frames, duration, self.edgefade.get(),
                    now + ceil(duration * self.sr) + 2 * self.block_size)
+
+    def warpx(self, value):
+        self.warp_axes[0] = bool(value)
+
+    def warpy(self, value):
+        self.warp_axes[1] = bool(value)
+
+    def warpz(self, value):
+        self.warp_axes[2] = bool(value)
 
     def _cleanup(self):
         bridge = getattr(self, "bridge", None)
@@ -151,5 +175,8 @@ Interface = [
     cslider(name="edgefade", label="Edge Fade", min=0.01, max=0.5, init=0.12, half=True, col="orange"),
     cslider(name="level", label="Level", min=0, max=1, init=0.75, half=True, col="orange"),
     cpopup(name="matchsource", label="Match Source", value=["Local Corpus", "Live Max"], init="Local Corpus", rate="i"),
+    ctoggle(name="warpx", label="Warp X", init=False, col="green1"),
+    ctoggle(name="warpy", label="Warp Y", init=False, col="green1"),
+    ctoggle(name="warpz", label="Warp Z", init=False, col="green1"),
     cgen(name="bridgeports", label="Bridge Ports", init=list(MosaiqueBridge.DEFAULT_PORTS), rate="i"),
 ]

@@ -67,6 +67,7 @@ class Module(BaseModule):
         frequency = Clip(Sig([self.frequency * ratio for ratio in self.polyphony_spread]),
                          min=1, max=0.20 * self.sr)
         slave_frequency = Clip(frequency * self.syncratio, min=1, max=0.43 * self.sr)
+        self.reportPreparation(f"Building {self.waveform_value} waveform")
         waveform = make_waveform(self.waveform_value, int(self.wavesize_value))
 
         self.server.beginResamplingBlock(4)

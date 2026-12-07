@@ -50,6 +50,7 @@ class Module(BaseModule):
 
         self.isMonofied = False
 
+        self.reportPreparation("Loading binaural filters")
         self.filterMono = Binaural(self.snd.mix(), azimuth=self.azimuth, elevation=self.elevation,
                                    azispan=self.azispan, elespan=self.elespan, mul=0.7)
         self.mixedFilterMono = Mix(self.filterMono, voices=self.nchnls*2, mul=0.7)

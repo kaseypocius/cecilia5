@@ -44,9 +44,10 @@ class CeciliaFilein:
         if mode == 0:
             snd_chnls = info['nchnls' + self.name]
             if snd_chnls == 1:
-                self.table = SndTable([info['path'] for i in range(chnls)], start=info["off" + self.name])
+                path = [info['path'] for i in range(chnls)]
             else:
-                self.table = SndTable(info['path'], start=info["off" + self.name])
+                path = info['path']
+            self.table = parent._loadInputTable(name, path, info["off" + self.name])
         else:
             self.table = NewTable(length=offset, chnls=chnls, feedback=0.0)
             self.livein = Input(chnl=[x for x in range(chnls)], mul=0.7)
@@ -268,7 +269,7 @@ class CeciliaSampler:
                 self.noteTrigFunc = TrigFunc(self.onNewNote, self.newMidiPitch)
 
             if self.mode == 0:
-                self.table = SndTable(info['path'], start=info["off" + self.name])
+                self.table = parent._loadInputTable(name, info['path'], info["off" + self.name])
             elif self.mode == 2:
                 self.table = NewTable(length=self.sampler.getOffset(), chnls=chnls)
                 self.livein = Input(chnl=[x for x in range(chnls)], mul=0.7)
@@ -874,6 +875,17 @@ class BaseModule:
         """Return a file input's path and starting offset in seconds without loading its audio."""
         info = CeciliaLib.getVar('userInputs').get(name, {})
         return info.get('path') or '', float(info.get('off' + name, 0.0) or 0.0)
+
+    def reportPreparation(self, detail, fraction=None):
+        """Report an offline setup step. Real-time playback needs no progress display."""
+
+    def _loadInputTable(self, name, path, offset):
+        label = next((widget['label'] for widget in CeciliaLib.getVar('interfaceWidgets')
+                      if widget['name'] == name), name)
+        self.reportPreparation(f"Loading {label}")
+        table = SndTable(path, start=offset)
+        self.reportPreparation(f"Preparing {CeciliaLib.getVar('currentModuleName')}")
+        return table
 
     def addFilein(self, name):
         """

@@ -15,6 +15,26 @@ from unittest.mock import Mock, patch
 from Resources import OfflineRender as engine
 
 
+class WorkerProgressReporterTests(unittest.TestCase):
+    def test_analysis_start_offset_and_chunk_replay_report_their_own_progress(self):
+        events = []
+        reporter = engine._WorkerProgressReporter('test', 8.0, 2, events.append, analysis_warmup=2.0,
+                                                   start_offset=1.0, replay_seconds=4.0)
+        with patch.object(engine.time, 'monotonic', side_effect=range(1, 8)):
+            reporter.begin_audio()
+            reporter.setTime(0, 0, 1, 0)
+            reporter.setTime(0, 0, 2, 500)
+            reporter.setTime(0, 0, 4, 0)
+            reporter.setTime(0, 0, 9, 0)
+        self.assertEqual([e['detail'] for e in events], [
+            'Analyzing spectral input', 'Analyzing spectral input', 'Replaying to start offset',
+            'Replaying earlier audio', 'Rendering audio',
+        ])
+        self.assertEqual([e['phase_fraction'] for e in events], [0.0, .5, .5, .25, .5])
+        self.assertTrue(all(e['phase'] == 'preparing' and 'fraction' not in e for e in events[:3]))
+        self.assertEqual([e['fraction'] for e in events[3:]], [.125, .75])
+
+
 class ControlledWork:
     def __init__(self, held_command='render'):
         self.held_command = held_command
@@ -38,6 +58,9 @@ class ControlledWork:
                     with control.lock:
                         control.active.add(self.worker_index)
                     try:
+                        if cmd == 'render' and on_progress:
+                            on_progress(self.worker_index, {'phase':'preparing', 'detail':'Packing corpus audio',
+                                                           'phase_fraction':.4})
                         if cmd == control.held_command:
                             control.entered.set()
                             while not control.release.wait(.01):
@@ -46,7 +69,12 @@ class ControlledWork:
                         if cancel_event.is_set() or self._closed:
                             raise InterruptedError('Controlled cancellation')
                         if on_progress:
-                            on_progress(self.worker_index, {'fraction':1.0,'rms':[.1], 'peak_db':-20.0})
+                            progress = {
+                                'render': {'fraction': 1.0, 'rms': [.1], 'peak_db': -20.0},
+                                'stitch': {'phase': 'stitching', 'phase_fraction': .75, 'detail': 'Stitching master'},
+                                'mix_branches': {'phase': 'mixing', 'fraction': .5, 'detail': 'Rendering master mix'},
+                            }
+                            on_progress(self.worker_index, progress[cmd])
                         duration = spec.get('duration_override', spec.get('total_time', 8.0))
                         return {'duration':duration,'frames':round(duration*spec['sr']),
                                 'peak_db':-20.0,'module_results':{}}
@@ -123,22 +151,72 @@ class WorkerActivityTests(unittest.TestCase):
         self.assert_visible_activity(events)
 
     def test_chunk_startup_visible_before_dsp_progress(self):
-        _, _, _, events, _, _ = self.start_controlled('chunks')
+        control, _, job, events, done, _ = self.start_controlled('chunks')
         self.assert_visible_activity(events)
+        self.assertEqual(job.status, 'Preparing (chunks)')
+        preparing = events[-1][1]
+        self.assertEqual(preparing['phase'], 'Preparing audio')
+        self.assertEqual(preparing['overall_fraction'], 0.0)
+        self.assertIsNone(preparing['eta'])
+        self.assertTrue(any(w.get('detail') == 'Packing corpus audio' and w.get('phase_fraction') == .4
+                            for w in preparing['workers']))
+
+        control.release.set()
+        self.assertTrue(done.wait(3))
+        self.assertTrue(any(ev['phase'] == 'Rendering' and ev['overall_fraction'] > 0 for _, ev in events))
+
+    def test_checking_inputs_is_visible_before_workers_start(self):
+        entered = threading.Event()
+        release = threading.Event()
+        events = []
+        done = threading.Event()
+
+        def estimate(*args):
+            entered.set()
+            release.wait(3)
+            return 256 * 1024**2
+
+        manager = engine.OfflineRenderManager(engine.RenderSettings(), on_progress=events.append,
+                                               on_complete=lambda _: done.set())
+        job = engine.RenderJob('checking', 'Checking fixture', str(Path(self.temp.name)/'master.wav'), self.snapshot())
+        with patch('Resources.RenderMemory.estimate_snapshot_memory', side_effect=estimate):
+            manager.start([job])
+            try:
+                self.assertTrue(entered.wait(3))
+                initial = events[-1]['elapsed']
+                self.assertTrue(self.wait_for(lambda: events[-1]['elapsed'] >= initial+.15))
+                self.assertTrue(all(event['phase'] == 'Checking inputs' for event in events))
+                self.assertTrue(all(event['overall_fraction'] == 0 and event['eta'] is None for event in events))
+            finally:
+                manager.cancel()
+                release.set()
+                self.assertTrue(done.wait(3))
+                manager._thread.join(timeout=3)
+        self.assertEqual(job.status, 'Cancelled')
 
     def test_branch_startup_visible_before_dsp_progress(self):
         _, _, _, events, _, _ = self.start_controlled('branches')
         self.assert_visible_activity(events)
 
     def test_stitch_phase_reports_active_worker(self):
-        _, _, job, events, _, _ = self.start_controlled('chunks', 'stitch')
+        control, _, job, events, done, _ = self.start_controlled('chunks', 'stitch')
         self.assertIn('stitch', job.status.lower())
         self.assert_visible_activity(events)
+        control.release.set()
+        self.assertTrue(done.wait(3))
+        self.assertTrue(any(ev['phase'] == 'Stitching chunks' and ev['overall_fraction'] == .92 and any(
+            w.get('detail') == 'Stitching master' and w.get('phase_fraction') == .75 for w in ev['workers'])
+                            for _, ev in events))
 
     def test_mix_phase_reports_active_worker(self):
-        _, _, job, events, _, _ = self.start_controlled('branches', 'mix_branches')
+        control, _, job, events, done, _ = self.start_controlled('branches', 'mix_branches')
         self.assertIn('mix', job.status.lower())
         self.assert_visible_activity(events)
+        control.release.set()
+        self.assertTrue(done.wait(3))
+        self.assertTrue(any(ev['phase'] == 'Mixing branches' and ev['overall_fraction'] == .9 and any(
+            w.get('detail') == 'Rendering master mix' and w.get('phase_fraction') == .5 for w in ev['workers'])
+                            for _, ev in events))
 
     def test_elapsed_updates_while_no_dsp_progress_arrives(self):
         _, _, _, events, _, _ = self.start_controlled('single')
@@ -183,7 +261,7 @@ class WorkerActivityTests(unittest.TestCase):
             progress_bar=Mock(),worker_lanes=Mock(),_update_peak_badge=Mock())
         first = {'workers':[{'active':False,'label':'Idle','fraction':0.0}]}
         last = {'workers':[{'active':True,'label':'Preparing','fraction':0.0}],
-                'overall_fraction':0,'completed_jobs':0,'total_jobs':1,'elapsed':.5,'eta':None,
+                'phase':'Preparing audio','overall_fraction':0,'completed_jobs':0,'total_jobs':1,'elapsed':.5,'eta':None,
                 'memory_worker_limit':2, 'memory_budget_bytes':6*1024**3}
         with patch('Resources.OfflineRenderDialog.wx.CallAfter') as queued:
             OfflineRenderDialog._on_worker_progress_bg(panel,first)
@@ -191,8 +269,11 @@ class WorkerActivityTests(unittest.TestCase):
             queued.assert_called_once()
         OfflineRenderDialog._flush_progress_ui(panel)
         panel.worker_lanes.update_workers.assert_called_once_with(last['workers'])
-        self.assertIn('RAM budget: up to 2 worker(s)',panel.progress_bar.set_state.call_args.args[1])
-        self.assertIn('6.0 GiB shared RAM', panel.progress_bar.set_state.call_args.args[1])
+        message = panel.progress_bar.set_state.call_args.args[1]
+        self.assertTrue(message.startswith('Preparing audio'))
+        self.assertNotIn('ETA', message)
+        self.assertIn('RAM budget: up to 2 worker(s)', message)
+        self.assertIn('6.0 GiB shared RAM', message)
 
 
 if __name__ == '__main__':

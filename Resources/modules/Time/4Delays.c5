@@ -68,6 +68,7 @@ class Module(BaseModule):
         self.filtChoice = SigTo(0, time=0.005, init=0)
         self.toDelays = Interp(self.prefilt, self.snd, interp=self.filtChoice)
         self.jit = Randi(min=1-self.jitamp, max=1+self.jitamp, freq=self.jitspeed, mul=[1]*4)
+        self.reportPreparation("Allocating delay buffers")
         self.delay1 = Delay(self.toDelays, delay=[self.del1l*self.jit[0],self.del1r*self.jit[1]], 
                             feedback=self.del1f, maxdelay=10, mul=DBToA(self.del1m))
         self.delay2 = Delay(self.toDelays, delay=[self.del2l*self.jit[2],self.del2r*self.jit[3]], 

@@ -76,6 +76,7 @@ class Module(BaseModule):
         self.delsrc = Delay(self.snd, delay=size*self.oneOverSr,
                             maxdelay=MAX_FFT_SIZE*self.oneOverSr)
 
+        self.reportPreparation(f"Setting up {size:,}-sample FFT")
         self.fin = PVAnal(self.snd, size=size, overlaps=olaps, wintype=wintype)
         # pyo compounds spread per bin. Scale it to the same frequency range
         # at larger sizes so the phase doesn't need millions of wraps.

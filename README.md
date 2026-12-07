@@ -18,8 +18,9 @@ along with new synthesis, polyphony, spectral processing and offline-render feat
 - **MosaiqueUltimateGrainer** uses Mosaïque matches as the source for Ultimate
   Grainer's per-grain envelopes, filters, pitch and panning. **MosaiqueConcat**
   plays slices directly. Open either under **Synthesis** and click **Build…**
-  beside **Corpus JSON** to analyze recordings inside Cecilia. Both modules can
-  also load Mosaïque exports and query the companion Max patch.
+  beside **Corpus JSON** to analyze recordings inside Cecilia. Use **Warp X**,
+  **Warp Y**, and **Warp Z** to spread clusters across the axis range. Both
+  modules can also load Mosaïque exports and query the companion Max patch.
   [Corpus builder and sources](integrations/mosaique/README.md)
 
 - The library has 91 built-in modules. **StringResonator**, **MaterialResonator**
@@ -71,7 +72,8 @@ along with new synthesis, polyphony, spectral processing and offline-render feat
 - **Multithreading Acceleration Engine**:
   - Headless multiprocessing pool for offline rendering; throughput depends on the module, strategy and hardware.
   - 4 acceleration strategies: **Auto**, **Single-Pass**, **Parallel Branches**, and **Time Chunks** (with full-history replay and overlap crossfade curves).
-  - Real-time worker lane visualization, ETA progress, and live VU meter feedback.
+  - Worker lanes show setup, rendering and export operations as they happen, with estimated time remaining and live meters during the render.
+    [Render monitor](OFFLINE_RENDER.md#render-monitor)
   - Block-based export/normalization and RAM-aware worker limits, with an explicit UI note when memory reduces concurrency.
 - **Per-Module Output Soundfiles ("Stems")**:
   - Export individual audio tracks for every module in your signal chain during offline bounces.

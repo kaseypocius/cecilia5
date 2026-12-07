@@ -52,7 +52,8 @@ class Module(BaseModule):
 
         harmonics = Wavetable.load_wavetable(self)
         if harmonics is not None:
-            bank = Wavetable.WavetableBank(harmonics, self.sr)
+            bank = Wavetable.WavetableBank(
+                harmonics, self.sr, progress=lambda fraction: self.reportPreparation("Building wavetable bank", fraction))
             signal = bank.read(Phasor(frequencies), position, frequencies)
         else:
             signal = self.builtin_bank(frequencies, position)

@@ -19,7 +19,7 @@ BUILTIN_PARTIALS = (
 )
 
 
-def _read_cycle(source, start, length):
+def _read_cycle(source, start, length, progress=None):
     if length <= MAX_FFT_SIZE:
         source.seek(start)
         return source.read(length)[:, 0]
@@ -34,11 +34,15 @@ def _read_cycle(source, start, length):
         counts += np.bincount(indices, minlength=bins)
         sums += np.bincount(indices, weights=block[:, 0], minlength=bins)
         position += len(block)
+        if progress is not None and position < length:
+            progress(position / length)
     return sums / counts
 
 
-def read_bank(path, offset, frame_size, *, max_frames=MAX_FRAMES):
+def read_bank(path, offset, frame_size, *, max_frames=MAX_FRAMES, progress=None):
     """Read the first channel of a file into a bank of harmonic spectra."""
+    if progress is not None:
+        progress(0.0)
     with AudioReader(path) as source:
         start = max(0, round(offset * source.info.sample_rate))
         available = source.info.frames - start
@@ -49,8 +53,9 @@ def read_bank(path, offset, frame_size, *, max_frames=MAX_FRAMES):
         # Retain both endpoints when reducing a large bank to the scan grid.
         rows = np.linspace(0, count - 1, min(count, max_frames), dtype=np.int64)
         harmonics = np.zeros((len(rows), HARMONIC_BANDS[-1] + 1), dtype=np.complex128)
+        cycle_progress = progress if len(rows) == 1 else None
         for row, frame in enumerate(rows):
-            cycle = _read_cycle(source, start + int(frame) * length, length)
+            cycle = _read_cycle(source, start + int(frame) * length, length, cycle_progress)
             if not np.isfinite(cycle).all():
                 raise ValueError(f"Wavetable samples must be finite: {path}")
             spectrum = np.fft.rfft(cycle) / len(cycle)
@@ -60,6 +65,8 @@ def read_bank(path, offset, frame_size, *, max_frames=MAX_FRAMES):
                 spectrum[-1] *= 0.5
             bins = min(len(spectrum), harmonics.shape[1])
             harmonics[row, :bins] = spectrum[:bins]
+            if progress is not None:
+                progress((row + 1) / len(rows))
         return harmonics
 
 
@@ -72,14 +79,16 @@ def load_wavetable(module):
     for name in slots[module.bank_value]:
         path, offset = module.getFileinSource(name)
         if path:
-            banks.append(read_bank(path, offset, sizes[name]))
+            label = f"Reading wavetable {name[-1].upper()}"
+            banks.append(read_bank(path, offset, sizes[name],
+                                   progress=lambda fraction: module.reportPreparation(label, fraction)))
     return np.concatenate(banks) if banks else None
 
 
 class WavetableBank:
     """One set of band-limited matrices shared by all oscillators and voices."""
 
-    def __init__(self, harmonics, sample_rate):
+    def __init__(self, harmonics, sample_rate, *, progress=None):
         # Use the precision selected by Cecilia's audio server.
         from .audio import NewMatrix
 
@@ -97,6 +106,8 @@ class WavetableBank:
         self.rows = len(harmonics)
         self.width = TABLE_SIZE + 1
         self.matrices = []
+        if progress is not None:
+            progress(0.0)
         full_bank = np.fft.irfft(harmonics, n=TABLE_SIZE, axis=1)
         peak = max(float(np.max(np.abs(full_bank))), np.finfo(float).tiny)
         for count in bands:
@@ -106,6 +117,8 @@ class WavetableBank:
             # the adjacent wavetable frame's first sample.
             periodic = np.concatenate((waves, waves[:, :1]), axis=1)
             self.matrices.append((count, NewMatrix(self.width, self.rows, (periodic / peak).tolist())))
+            if progress is not None:
+                progress(len(self.matrices) / len(bands))
 
     def read(self, phase, position, frequency):
         from .audio import Clip, Interp, MatrixPointer, Sig

@@ -96,7 +96,9 @@ class Module(BaseModule):
     def __init__(self):
         super().__init__()
         self.return_signal = None
-        self.bank_tables = Wavetable.WavetableBank(Wavetable.load_wavetable(self), self.sr)
+        self.bank_tables = Wavetable.WavetableBank(
+            Wavetable.load_wavetable(self), self.sr,
+            progress=lambda fraction: self.reportPreparation("Building carrier wavetables", fraction))
         self.pitch_choice = Choice([valid_ratios(self.pitchratios_value)] * self.number_of_voices,
                                    freq=self.choicerate)
         self.filter_choice = Choice([valid_ratios(self.filterratios_value)] * self.number_of_voices,
@@ -167,7 +169,11 @@ class Module(BaseModule):
         elif wave == "Wavetable File":
             path, offset = self.getFileinSource(slot)
             if path:
-                bank = Wavetable.WavetableBank(Wavetable.read_bank(path, offset, frame_size), self.sr)
+                modulator = "pitch modulator" if slot == "pitchtable" else "amplitude modulator"
+                harmonics = Wavetable.read_bank(path, offset, frame_size,
+                    progress=lambda fraction: self.reportPreparation(f"Reading {modulator} wavetable", fraction))
+                bank = Wavetable.WavetableBank(harmonics, self.sr,
+                    progress=lambda fraction: self.reportPreparation(f"Building {modulator} bank", fraction))
             position = file_position
         else:
             return self.modulator(wave, frequency, sharpness)

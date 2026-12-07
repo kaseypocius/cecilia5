@@ -158,10 +158,42 @@ settings reproduce the voicing during offline replay.
   - **Time Chunks**: Concurrent execution of overlapping time segments on long single bounces.
   - **Stitching & Stem Encoding**: Parallel stem generation and file export.
 
-### Worker Activity & Heartbeat Monitoring
-- **Immediate Task Visibility**: Worker lanes (`T1..Tn`) switch from `Idle` to active as soon as a worker handle is acquired for rendering, mixing, or stitching (`on_worker_start` / `on_worker_end`), ensuring workers do not appear idle during initial DSP graph preparation.
-- **Asynchronous Coordinator Heartbeat**: An 80 ms coordinator heartbeat thread continuously updates the `Elapsed` timer and monitor status, preventing the UI clock from freezing during heavy initialization (such as dense granular synthesis with high channel counts).
-- **Clean Shutdown & Event Suppression**: When rendering completes or is cancelled, worker pool threads are safely reaped and post-completion progress events are strictly suppressed.
+### Render monitor
+
+**Checking inputs** covers source inspection and the RAM estimate. **Preparing
+audio** covers loading the modules, their audio, and the DSP graph. Elapsed time
+continues to update in both stages. Each worker lane puts its current operation
+and chunk or branch ahead of the job name. When an operation can measure its
+own progress, the lane shows its percentage. Preparation appears in amber.
+
+- Audio file inputs show the name of the input being loaded. Convolution,
+  binaural, waveguide, and delay modules identify their filter or buffer setup.
+  [Input loading](Resources/audio.py) · [Physical-model processing](Resources/PhysicalModeling.py)
+- Spectral modules show the selected FFT size. **BinWarper** and
+  **SpectralWarper** show spectral history allocation and analysis before the
+  render clock starts. **SinusoidalNoiseResynth** reports progress through the
+  analysis windows and then builds its resynthesis tables.
+  [Spectral modules](Resources/modules/Spectral) · [Partial and noise analysis](Resources/SinusoidalAnalysis.py)
+- Wavetable modules identify the bank being read or built, including custom
+  pitch and amplitude modulator banks in **UltimateWavetable**. **SpectralPad**
+  identifies each timbre as it builds it.
+  [Wavetable banks](Resources/Wavetable.py) · [SpectralPad](Resources/modules/Synthesis/SpectralPad.c5)
+- **MosaiqueConcat** reports corpus index reading and recording loads.
+  **MosaiqueUltimateGrainer** reports **Reading corpus index**, **Packing corpus
+  audio**, and **Loading grain table**. Each time-chunk worker prepares its own
+  grain table and shows how much it has packed.
+  [Mosaïque offline rendering](integrations/mosaique/README.md#corpus-audio-and-renders)
+
+The monitor shows playback to the session start offset during preparation.
+Later chunks display **Replaying earlier audio** while rebuilding the module's
+signal history, then **Rendering audio** for the part used in the output. The
+main percentage advances with render work, and the ETA appears once audio is
+advancing and active workers have finished preparing.
+
+After DSP, worker lanes show chunk stitching, branch mixing and master effects,
+and writing or encoding the master and stems. With normalization enabled, the
+monitor shows when Cecilia measures the peak and applies gain.
+[Offline worker and coordinator](Resources/OfflineRender.py)
 
 ---
 
@@ -231,9 +263,11 @@ All offline render settings are fully decoupled from real-time audio DAC server 
 MosaiqueConcat and MosaiqueUltimateGrainer render from the corpus JSON and its
 source audio even when a session is set to **Live Max**. Create the JSON with
 **Build…** beside **Corpus JSON** or load a Mosaïque export. Render workers use
-the saved coordinates and original audio ranges. Local XYZ matching follows the
-render timeline for both single-pass and chunked runs. For MosaiqueUltimateGrainer,
-worker memory admission accounts for the packed mono grain source in each render.
+the saved coordinates and original audio ranges. **Warp X**, **Warp Y**, and
+**Warp Z** apply the saved per-axis rank spacing during matching. Both
+single-pass and chunked runs follow XYZ automation on the render timeline.
+For MosaiqueUltimateGrainer, worker memory admission accounts for the packed
+mono grain source in each render.
 [Mosaïque setup](integrations/mosaique/README.md)
 
 The six physical effects were verified in single-pass and chunk renders with

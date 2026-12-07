@@ -122,8 +122,10 @@ class _StudioProgressBar(wx.Panel):
 
         dc.SetFont(wx.Font(LABEL_FONT, wx.FONTFAMILY_SWISS, wx.FONTSTYLE_NORMAL, wx.FONTWEIGHT_BOLD))
         dc.SetTextForeground(WHITE_COLOUR)
-        dc.DrawLabel(self._label, wx.Rect(8, 0, w - 16, h), wx.ALIGN_LEFT | wx.ALIGN_CENTER_VERTICAL)
         pct_txt = f"{self._fraction * 100.0:5.1f}%"
+        label_width = max(0, w - 24 - dc.GetTextExtent(pct_txt).width)
+        label = wx.Control.Ellipsize(self._label, dc, wx.ELLIPSIZE_END, label_width)
+        dc.DrawLabel(label, wx.Rect(8, 0, label_width, h), wx.ALIGN_LEFT | wx.ALIGN_CENTER_VERTICAL)
         dc.DrawLabel(pct_txt, wx.Rect(8, 0, w - 16, h), wx.ALIGN_RIGHT | wx.ALIGN_CENTER_VERTICAL)
 
 
@@ -186,17 +188,22 @@ class _WorkerLanesPanel(wx.Panel):
             dc.DrawRectangle(x, y, lane_w, lane_h)
 
             active = bool(st.get("active", False))
-            frac = max(0.0, min(1.0, float(st.get("fraction", 0.0))))
+            phase = st.get("phase")
+            step_fraction = st.get("phase_fraction")
+            fraction = step_fraction if step_fraction is not None else (
+                st.get("fraction", 0.0) if phase in (None, "rendering") else 0.0)
+            frac = max(0.0, min(1.0, float(fraction)))
             if active and frac > 0.0:
                 fw = int(round((lane_w - 2) * frac))
                 dc.SetPen(wx.TRANSPARENT_PEN)
-                dc.SetBrush(wx.Brush("#3B78B5"))
+                dc.SetBrush(wx.Brush("#986919" if phase == "preparing" else "#3B78B5"))
                 dc.DrawRectangle(x + 1, y + 1, fw, lane_h - 2)
 
-            lbl = st.get("label", "Idle")
-            txt = f"T{idx + 1}: {lbl}"
-            if len(txt) > 34:
-                txt = txt[:31] + "..."
+            detail = st.get("detail", "")
+            if step_fraction is not None:
+                detail = f"{detail} {frac:.0%}"
+            label = " · ".join(filter(None, (st.get("part"), detail, st.get("label", "Idle"))))
+            txt = wx.Control.Ellipsize(f"T{idx + 1}: {label}", dc, wx.ELLIPSIZE_END, lane_w - 10)
             dc.SetTextForeground(WHITE_COLOUR if active else "#8C939E")
             dc.DrawLabel(txt, wx.Rect(x + 5, y, lane_w - 10, lane_h), wx.ALIGN_LEFT | wx.ALIGN_CENTER_VERTICAL)
 
@@ -1656,9 +1663,9 @@ class OfflineRenderDialog(wx.Frame):
 
             self._list_item_map[idx] = entries
 
-        total_rows = row_counter
+        self._latest_progress = None
         self.worker_lanes.set_thread_count(settings.num_threads)
-        self.progress_bar.set_state(0.0, f"Starting {len(jobs)} job{'s' if len(jobs) != 1 else ''} ({total_rows} output file{'s' if total_rows != 1 else ''}) on {settings.num_threads} threads...")
+        self.progress_bar.set_state(0.0, f"Checking inputs • 0/{len(jobs)} done", accent="#B8860B")
         self._update_peak_badge(None)
         self._set_controls_rendering(True)
 
@@ -1699,7 +1706,16 @@ class OfflineRenderDialog(wx.Frame):
         tot_n = int(ev.get("total_jobs", 1))
         elapsed = float(ev.get("elapsed", 0.0))
         eta = ev.get("eta")
-        lbl = f"Rendering {done_n}/{tot_n} • Elapsed {_fmt_time(elapsed)} • ETA {_fmt_time(eta)}"
+        phase = ev.get("phase", "Rendering")
+        lbl = phase
+        detail = ev.get("detail")
+        if detail:
+            lbl += f" • {detail}"
+            if ev.get("phase_fraction") is not None:
+                lbl += f" {ev['phase_fraction']:.0%}"
+        lbl += f" • {done_n}/{tot_n} done • Elapsed {_fmt_time(elapsed)}"
+        if phase == "Rendering" and eta is not None:
+            lbl += f" • ETA {_fmt_time(eta)}"
         memory_limit = ev.get("memory_worker_limit")
         if memory_limit is not None:
             lbl += f" • RAM budget: up to {int(memory_limit)} worker(s)"
@@ -1707,7 +1723,8 @@ class OfflineRenderDialog(wx.Frame):
         if budget:
             lbl += f" • {budget/1024**3:.1f} GiB shared RAM"
         if self.is_rendering:
-            self.progress_bar.set_state(frac, lbl, accent="#2EA043")
+            accent = "#B8860B" if phase in ("Checking inputs", "Preparing audio", "Cancelling") else "#2EA043"
+            self.progress_bar.set_state(frac, lbl, accent=accent)
         self.worker_lanes.update_workers(ev.get("workers", []))
         if ev.get("peak_db") is not None:
             self._update_peak_badge(ev["peak_db"])

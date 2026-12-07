@@ -58,10 +58,12 @@ class Module(BaseModule):
         self.delsrc = Delay(self.snd, delay=self.size*self.oneOverSr,
                             maxdelay=MAX_FFT_SIZE*self.oneOverSr)
 
+        self.reportPreparation(f"Setting up {self.size:,}-sample FFT")
         self.fin = PVAnal(self.snd, size=self.size, overlaps=self.olaps, wintype=wintype)
         # Keep at least one delay frame available, even after a live resize
         # to the largest window with a single overlap.
         capacity = max(self.maxd.get(), MAX_FFT_SIZE*self.oneOverSr)
+        self.reportPreparation("Allocating spectral delay buffers")
         self.dls = PVDelay(self.fin, self.dtab, self.feeds, maxdelay=capacity, mode=1)
         self.fout = PVSynth(self.dls, wintype=wintype, mul=self.env)
 

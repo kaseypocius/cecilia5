@@ -27,6 +27,21 @@ class Slice:
         return self.frame_count / self.sample_rate
 
 
+def _uniform_ranks(axis):
+    """Fit evenly spaced ranks to [-1, 1], assigning the average rank to ties."""
+    order = np.argsort(axis, kind='stable')
+    # PCA can leave roundoff in axes with no actual variation.
+    splits = np.flatnonzero(np.diff(axis[order]) > 1e-12) + 1
+    edges = np.r_[0, splits, len(axis)]
+    ranks = (edges[:-1] + edges[1:] - 1) / 2
+    if len(ranks) == 1:
+        return np.zeros_like(axis)
+    positions = 2 * (ranks - ranks[0]) / (ranks[-1] - ranks[0]) - 1
+    warped = np.empty_like(axis)
+    warped[order] = np.repeat(positions, np.diff(edges))
+    return warped
+
+
 class Corpus:
     """One stable index of playable slices from an exported 3D point cloud."""
 
@@ -40,6 +55,7 @@ class Corpus:
         self.audio_files = {str(path): info for path, info in headers.items()}
         self.native = native
         self._xyz = np.asarray([item.xyz for item in self.slices], dtype=np.float64)
+        self._warped_xyz = np.column_stack([_uniform_ranks(axis) for axis in self._xyz.T])
         self._groups = np.asarray([item.corpus_id for item in self.slices])
         self.corpus_ids = tuple(sorted(set(self._groups.tolist())))
         self.bounds = tuple(tuple(axis.tolist()) for axis in (self._xyz.min(axis=0), self._xyz.max(axis=0)))
@@ -47,8 +63,8 @@ class Corpus:
     def get(self, corpus_id, slice_id):
         return self._slices_by_id.get((corpus_id, slice_id))
 
-    def nearest(self, xyz, k=1, corpora=None):
-        """Return up to k (slice, Euclidean distance) pairs, breaking ties by ID."""
+    def nearest(self, xyz, k=1, corpora=None, *, warp_axes=(False, False, False)):
+        """Return nearest matches with optional rank spacing on each XYZ axis."""
         point = np.asarray(xyz, dtype=np.float64)
         if point.shape != (3,) or not np.isfinite(point).all():
             raise ValueError('A Mosaïque query needs three finite coordinates.')
@@ -59,6 +75,8 @@ class Corpus:
             return ()
 
         candidates = self._xyz
+        if any(warp_axes):
+            candidates = np.where(warp_axes, self._warped_xyz, candidates)
         indices = None
         if corpora is not None:
             indices = np.flatnonzero(np.isin(self._groups, tuple(corpora)))

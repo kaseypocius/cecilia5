@@ -36,6 +36,7 @@ import traceback
 import uuid
 import xmlrpc.client as xmlrpclib
 from dataclasses import dataclass, field
+from functools import partial
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import numpy as np
@@ -295,6 +296,7 @@ def normalize_audio_file(
     sr: Optional[int] = None,
     fileformat: Optional[int] = None,
     sampletype: Optional[int] = None,
+    *, progress=None,
 ) -> float:
     """Normalize peak amplitude of an audio file to `target_db`.
 
@@ -304,7 +306,7 @@ def normalize_audio_file(
 
     if not os.path.isfile(path):
         return -90.0
-    peak = audio_peak(path)
+    peak = audio_peak(path, progress=partial(progress, "Measuring peak") if progress else None)
     if peak <= 1e-9:
         return -90.0
     gain = 10.0 ** (target_db / 20.0) / peak
@@ -317,8 +319,12 @@ def normalize_audio_file(
             with AudioWriter(temporary, sr or info.sample_rate, info.channels, info.frames,
                              fileformat if fileformat is not None else 0,
                              sampletype if sampletype is not None else 3, **kwargs) as destination:
+                if progress is not None:
+                    progress("Applying gain", 0.0)
                 for block in source.blocks():
                     destination.write(block * gain)
+                    if progress is not None:
+                        progress("Applying gain", destination.written / info.frames)
         os.replace(temporary, path)
     finally:
         if os.path.exists(temporary):
@@ -971,7 +977,8 @@ class _MockPlugin:
 
 class _WorkerProgressReporter:
     """Receives pyo offline Server time & RMS callbacks and emits throttled JSON events."""
-    def __init__(self, job_id: str, total_time: float, nchnls: int, emit_fn: Callable[[Dict[str, Any]], None], analysis_warmup=0.0):
+    def __init__(self, job_id: str, total_time: float, nchnls: int, emit_fn: Callable[[Dict[str, Any]], None],
+                 analysis_warmup=0.0, *, start_offset=0.0, replay_seconds=0.0, audio_phase="rendering"):
         self.job_id = job_id
         self.total_time = max(0.001, float(total_time))
         self.nchnls = int(nchnls)
@@ -979,24 +986,75 @@ class _WorkerProgressReporter:
         self.last_emit = 0.0
         self.current_time = 0.0
         self.analysis_warmup = analysis_warmup
+        self.start_offset = max(0.0, start_offset)
+        self.replay_seconds = replay_seconds
+        self.audio_phase = audio_phase
+        self._offset_phase = "mixing" if audio_phase == "mixing" else "preparing"
+        self._offset_detail = "Replaying branch warmup" if audio_phase == "mixing" else "Replaying to start offset"
         self.last_rms: List[float] = [0.0] * self.nchnls
         self.max_peak_amp = 0.0
+        self._phase = None
+        self._last_phase_emit = 0.0
+
+    def stage(self, phase, detail, fraction=None):
+        now = time.monotonic()
+        if self._phase == (phase, detail) and now - self._last_phase_emit < 0.1 and fraction not in (0.0, 1.0):
+            return
+        self._phase = (phase, detail)
+        self._last_phase_emit = now
+        self.emit_fn({"type": "progress", "job_id": self.job_id, "phase": phase,
+                      "detail": detail, "phase_fraction": fraction})
+
+    def prepare(self, detail, fraction=None):
+        self.stage("preparing", detail, fraction)
+
+    def _audio_detail(self):
+        if self.audio_phase == "mixing":
+            return "Rendering master mix"
+        if self.current_time < self.replay_seconds:
+            return "Replaying earlier audio"
+        return "Rendering audio"
+
+    def begin_audio(self):
+        if self.analysis_warmup:
+            self.prepare("Analyzing spectral input", 0.0)
+        elif self.start_offset:
+            self.stage(self._offset_phase, self._offset_detail, 0.0)
+        else:
+            self.stage(self.audio_phase, self._audio_detail())
 
     def setTime(self, *args):
         if len(args) >= 4:
-            self.current_time = max(0.0, args[1] * 60.0 + args[2] + args[3] * 0.001 - self.analysis_warmup)
+            seconds = args[0] * 3600 + args[1] * 60 + args[2] + args[3] * 0.001
+            if seconds < self.analysis_warmup:
+                self.prepare("Analyzing spectral input", seconds / self.analysis_warmup)
+                return
+            seconds -= self.analysis_warmup
+            if seconds < self.start_offset:
+                self.stage(self._offset_phase, self._offset_detail, seconds / self.start_offset)
+                return
+            self.current_time = seconds - self.start_offset
             now = time.monotonic()
             if now - self.last_emit >= 0.04:
                 self.last_emit = now
-                frac = min(1.0, max(0.0, self.current_time / self.total_time))
-                self.emit_fn({
+                frac = min(1.0, self.current_time / self.total_time)
+                event = {
                     "type": "progress",
                     "job_id": self.job_id,
+                    "phase": self.audio_phase,
+                    "detail": self._audio_detail(),
                     "time": round(self.current_time, 4),
                     "fraction": round(frac, 4),
                     "rms": self.last_rms[:self.nchnls],
                     "peak_db": round(amp_to_db(self.max_peak_amp), 2),
-                })
+                }
+                if 0 < self.replay_seconds < self.total_time:
+                    if self.current_time < self.replay_seconds:
+                        event["phase_fraction"] = self.current_time / self.replay_seconds
+                    else:
+                        event["phase_fraction"] = min(1.0, (self.current_time - self.replay_seconds)
+                                                      / (self.total_time - self.replay_seconds))
+                self.emit_fn(event)
 
     def setRms(self, *args):
         if not args:
@@ -1307,6 +1365,9 @@ class _HeadlessRenderWorker:
         gain_db = float(out_cfg.get("gainSlider", 0.0))
         start_offset = float(out_cfg.get("startOffset", 0.0) or 0.0)
 
+        reporter = _WorkerProgressReporter(job_id, render_time, nchnls, self.emit_fn, start_offset=start_offset,
+                                           replay_seconds=int(spec.get("discard_frames", 0)) / sr)
+        reporter.prepare("Starting audio engine")
         os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
 
         CeciliaLib = self.CeciliaLib
@@ -1349,7 +1410,6 @@ class _HeadlessRenderWorker:
             temp_dummy_out = os.path.join(spec.get("scratch_dir", tempfile.gettempdir()), f"cec_dummy_{uuid.uuid4().hex[:8]}.wav")
             record_dest = temp_dummy_out
 
-        reporter = _WorkerProgressReporter(job_id, render_time, nchnls, self.emit_fn)
         srv._server.setTimeCallable(reporter)
         srv._server.setAmpCallable(reporter)
         srv.recordOptions(dur=render_time, filename=record_dest, fileformat=0, sampletype=3)
@@ -1358,6 +1418,7 @@ class _HeadlessRenderWorker:
         # Build headless ChainSession
         chain = ChainSession()
         compiled_instances = []
+        reporter.prepare("Reading module settings")
         for idx, mod_entry in enumerate(snapshot["modules"]):
             mod_path = mod_entry["module_path"]
             inst = self.srv_shell.compileModule(mod_path, bool(mod_entry.get("builtin", False)), mod_entry["id"])
@@ -1401,6 +1462,8 @@ class _HeadlessRenderWorker:
                     # replay must instead use the job seed; explicit seeds stay intact.
                     current_mod.setGlobalSeed = lambda value, _seed=seed_offset: setattr(
                         srv, "globalseed", int(value) or _seed)
+                    reporter.prepare(f"Preparing {instance.state['currentModuleName']}")
+                    current_mod.reportPreparation = reporter.prepare
                     instance.module_class.__init__(current_mod)
                     current_mod._setWidgetValues()
                     mod_out = current_mod.out
@@ -1441,6 +1504,7 @@ class _HeadlessRenderWorker:
                             mod_rec.play(delay=analysis)
                         module_recorders.append((instance.id, mod_out_path, mod_rec))
 
+            reporter.prepare("Setting up output")
             output_ids = spec.get("output_ids", chain.output_connections)
             self.srv_shell.analysis_control_start = analysis
             self.srv_shell.out = Sig(
@@ -1471,7 +1535,9 @@ class _HeadlessRenderWorker:
             elif start_offset > 0.0:
                 srv.startoffset = start_offset
 
+            reporter.begin_audio()
             srv.start()
+            reporter.stage("finalizing", "Finishing audio")
         finally:
             # pyo's MatrixPointer_base does not INCREF its backing NewMatrix_base.
             # Keep matrices alive until every PyoObject/ArithmeticDummy consumer
@@ -1534,25 +1600,33 @@ class _HeadlessRenderWorker:
         # pyo records complete DSP buffers, including a padded final buffer.
         # Trim every destination before reporting metadata or stitching chunks.
         expected_frames = max(1, int(round(render_time * sr)))
+        format_label = file_type.upper()
         if master_output:
             # Raw branch intermediates retain warmup so master effects, fades
             # and the gain ramp can replay the same history as the serial graph.
             self._trim_audio_file(output_path, sr, nchnls,
                                   expected_frames + (warmup_frames if raw_output else 0),
                                   fileformat, sampletype, force_reencode=encode_public,
-                                  output_path=public_output_path)
+                                  output_path=public_output_path,
+                                  progress=partial(reporter.stage, "finalizing",
+                                                   f"Encoding master as {format_label}" if encode_public
+                                                   else "Writing rendered audio"))
         for mid, path in module_outputs.items():
             tap_info = sndinfo(path)
             tap_discard = max(0, tap_info[0]-recorded_frames) if tap_info else warmup_frames
             self._trim_audio_file(path, sr, nchnls, expected_frames,
                                   fileformat, sampletype, discard_frames=tap_discard,
-                                  force_reencode=encode_public, output_path=public_module_outputs[mid])
+                                  force_reencode=encode_public, output_path=public_module_outputs[mid],
+                                  progress=partial(reporter.stage, "finalizing",
+                                                   f"Encoding stem as {format_label}" if encode_public
+                                                   else "Writing module stem"))
         if raw_output and spec.get("raw_export_path"):
             public_format = AUDIO_FILE_FORMATS.get(spec["export_audio_file_type"], 0)
             public_sampletype = clamp_sampletype_for_format(public_format, spec["export_samp_size"])
             self._trim_audio_file(output_path, sr, nchnls, expected_frames, public_format,
                                   public_sampletype, discard_frames=warmup_frames,
-                                  force_reencode=True, output_path=spec["raw_export_path"], keep_source=True)
+                                  force_reencode=True, output_path=spec["raw_export_path"], keep_source=True,
+                                  progress=partial(reporter.stage, "finalizing", "Writing branch stem"))
 
         output_path = public_output_path
         module_outputs = public_module_outputs
@@ -1563,7 +1637,8 @@ class _HeadlessRenderWorker:
                 mframes = minfo[0] if minfo else 0
                 mdur = minfo[1] if minfo else total_time
                 from .AudioFileIO import audio_peak
-                m_peak = round(amp_to_db(audio_peak(mpath)), 2)
+                m_peak = round(amp_to_db(audio_peak(
+                    mpath, progress=partial(reporter.stage, "finalizing", "Measuring stem peak"))), 2)
                 module_results[mid] = {
                     "path": mpath,
                     "frames": mframes,
@@ -1597,7 +1672,7 @@ class _HeadlessRenderWorker:
         }
 
     def _trim_audio_file(self, path, sr, nchnls, frames, fileformat, sampletype,
-                         discard_frames=0, force_reencode=False, output_path=None, keep_source=False):
+                         discard_frames=0, force_reencode=False, output_path=None, keep_source=False, progress=None):
         from .AudioFileIO import AudioReader, AudioWriter, encoding_temp_prefix
 
         destination = output_path or path
@@ -1607,6 +1682,8 @@ class _HeadlessRenderWorker:
                 raise RuntimeError(f"Incomplete render: {path} (expected {frames + discard_frames} frames)")
             if info.frames == frames and not discard_frames and not force_reencode and destination == path:
                 return
+            if progress is not None:
+                progress(0.0)
             fd, temporary = tempfile.mkstemp(prefix=encoding_temp_prefix(destination), suffix=".tmp",
                                              dir=os.path.dirname(os.path.abspath(destination)))
             os.close(fd)
@@ -1614,6 +1691,8 @@ class _HeadlessRenderWorker:
                 with AudioWriter(temporary, sr, info.channels, frames, fileformat, sampletype) as target:
                     for block in source.blocks(discard_frames, frames):
                         target.write(block)
+                        if progress is not None:
+                            progress(target.written / frames)
                 os.replace(temporary, destination)
             finally:
                 if os.path.exists(temporary):
@@ -1665,6 +1744,9 @@ class _HeadlessRenderWorker:
         from contextlib import ExitStack
         from .AudioFileIO import AudioReader, AudioWriter, BLOCK_SAMPLES
 
+        reporter = _WorkerProgressReporter(job_id, total_frames / sr, nchnls, self.emit_fn)
+        detail = spec.get("progress_detail", "Stitching chunks")
+        reporter.stage("stitching", detail, 0.0)
         peak_amp = 0.0
         fade_samps = min(total_frames // 2, int(round(global_fade * sr)))
         with ExitStack() as stack:
@@ -1708,6 +1790,7 @@ class _HeadlessRenderWorker:
                 if accum.size:
                     peak_amp = max(peak_amp, float(np.max(np.abs(accum))))
                 writer.write(accum)
+                reporter.stage("stitching", detail, writer.written / total_frames)
 
         elapsed = time.perf_counter() - t0
         return {
@@ -1746,6 +1829,9 @@ class _HeadlessRenderWorker:
         total_frames = max(1, int(round(total_time * sr)))
         warmup_frames = int(spec.get("warmup_frames", 0))
         analysis = int(spec.get('analysis_warmup_frames', 0))/sr
+        warmup_seconds = warmup_frames / sr
+        reporter = _WorkerProgressReporter(job_id, total_time, nchnls, self.emit_fn,
+                                           start_offset=warmup_seconds, audio_phase="mixing")
         self.srv_shell.analysis_warmup = self.srv_shell.analysis_control_start = analysis
         self.srv_shell.analysis_readers = []
         srv = self.srv_shell.server
@@ -1758,6 +1844,7 @@ class _HeadlessRenderWorker:
             fd, temp_mixed_wav = tempfile.mkstemp(prefix="cec_branch_mix_", suffix=".wav", dir=spec.get("scratch_dir"))
             os.close(fd)
             length = total_frames + warmup_frames
+            reporter.stage("mixing", "Combining branches", 0.0)
             with ExitStack() as stack:
                 readers = [stack.enter_context(AudioReader(path)) for path in branch_files
                            if path and os.path.isfile(path)]
@@ -1771,7 +1858,9 @@ class _HeadlessRenderWorker:
                             raw = reader.read(available)
                             mixed[:available] += raw[:, np.minimum(np.arange(nchnls), reader.info.channels-1)] * cable_gain
                     writer.write(mixed)
+                    reporter.stage("mixing", "Combining branches", writer.written / length)
 
+            reporter.stage("mixing", "Setting up master effects")
             CeciliaLib = self.CeciliaLib
             CeciliaLib.setVar("sr", sr)
             CeciliaLib.setVar("nchnls", nchnls)
@@ -1788,7 +1877,6 @@ class _HeadlessRenderWorker:
             self.srv_shell.server = srv
             srv.verbosity = 0
             srv.boot()
-            reporter = _WorkerProgressReporter(job_id, total_time, nchnls, self.emit_fn)
             srv._server.setTimeCallable(reporter)
             srv._server.setAmpCallable(reporter)
             rendered_path = os.path.join(spec.get("scratch_dir") or os.path.dirname(os.path.abspath(output_path)),
@@ -1815,8 +1903,10 @@ class _HeadlessRenderWorker:
                     self.srv_shell.globalamp = Fader(fadein=global_fade, fadeout=global_fade, dur=total_time).play(delay=analysis)
                 self.srv_shell.output.mul = self.srv_shell.globalamp
             if warmup_frames:
-                srv.startoffset = warmup_frames / float(sr)
+                srv.startoffset = warmup_seconds
+            reporter.begin_audio()
             srv.start()
+            reporter.stage("finalizing", "Finishing master mix")
             if srv.getIsStarted():
                 srv.stop()
             stem_reader = None
@@ -1836,7 +1926,8 @@ class _HeadlessRenderWorker:
                     pass
 
         self._trim_audio_file(rendered_path, sr, nchnls, total_frames, fileformat, sampletype,
-                              force_reencode=(fileformat != 0 or sampletype != 3), output_path=output_path)
+                              force_reencode=(fileformat != 0 or sampletype != 3), output_path=output_path,
+                              progress=partial(reporter.stage, "finalizing", f"Writing master {file_type.upper()}"))
         info = sndinfo(output_path)
         frames = info[0] if info else total_frames
         elapsed = time.perf_counter() - t0
@@ -2399,46 +2490,60 @@ class OfflineRenderManager:
         t_start = time.perf_counter()
         from .RenderMemory import (render_memory_budget, estimate_snapshot_memory,
                                    worker_limit, batch_worker_limit, process_rss, MemoryReservations)
-        rss_monitoring_available = process_rss(os.getpid()) is not None
-        memory_budget = render_memory_budget()
-        memory_estimates = [estimate_snapshot_memory(job.snapshot, int(self.settings.nchnls or
-                            job.snapshot["output"]["nchnls"]), self.settings.sr) for job in jobs]
-        independent = all(self._choose_single_strategy(job, len(jobs)) == "single" for job in jobs)
-        limit_function = batch_worker_limit if independent and len(jobs) > 1 else worker_limit
-        num_threads = limit_function(memory_estimates, max(1, int(self.settings.num_threads)), memory_budget)
-        usable_threads = min(max(1, int(self.settings.num_threads)), max(1, len(jobs))) if independent else max(1, int(self.settings.num_threads))
-        memory_worker_limit = num_threads if num_threads < usable_threads else None
-        if independent:
-            # Unused pool slots must not reserve RAM away from the one active job.
-            num_threads = min(num_threads, max(1, len(jobs)))
-        pool = _WorkerPool(num_threads)
-        pool.memory_limit_bytes = memory_budget
-        pool.memory_reservations = MemoryReservations(memory_budget)
-        self._pool = pool
-
         total_jobs = len(jobs)
-        worker_states: Dict[int, Dict[str, Any]] = {
-            i: {"active": False, "label": "Idle", "fraction": 0.0}
-            for i in range(num_threads)
-        }
+        pool = None
+        checking_inputs = True
+        memory_budget = memory_worker_limit = None
+        memory_estimates = []
+        idle_worker = {"active": False, "label": "Idle", "fraction": 0.0}
+        worker_states = {0: dict(idle_worker)}
         job_progress = [0.0] * total_jobs
+        normalization_steps = {}
+        audio_started = None
         max_peak_db: Optional[float] = None
         state_lock = threading.Lock()
-        coordinator_active = True
 
         def emit_overall():
             if not self.on_progress:
                 return
             with state_lock:
-                if not coordinator_active:
-                    return
                 overall_frac = sum(job_progress) / max(1, total_jobs)
                 done_cnt = sum(1 for j in jobs if j.status == "Done")
-                elapsed = time.perf_counter() - t_start
-                eta = (elapsed / overall_frac * (1.0 - overall_frac)) if overall_frac > 0.02 else None
-                workers_copy = [dict(worker_states[i]) for i in range(num_threads)]
+                now = time.perf_counter()
+                elapsed = now - t_start
+                workers_copy = [dict(worker) for worker in worker_states.values()]
+                phases = {worker.get("phase") for worker in workers_copy if worker["active"]}
+                statuses = {job.status for job in jobs}
+                if self.cancel_event.is_set():
+                    phase = "Cancelling"
+                elif checking_inputs:
+                    phase = "Checking inputs"
+                elif "rendering" in phases:
+                    phase = "Rendering"
+                elif "preparing" in phases:
+                    phase = "Preparing audio"
+                elif "finalizing" in phases:
+                    phase = "Finalizing audio"
+                else:
+                    phase = next((status for status in ("Stitching chunks", "Mixing branches", "Normalizing")
+                                  if status in statuses), None)
+                    if phase is None:
+                        waiting = any(status == "Queued" or status.startswith("Preparing") for status in statuses)
+                        phase = "Preparing audio" if waiting else "Finalizing audio"
+                eta = None
+                if phase == "Rendering" and "preparing" not in phases and audio_started is not None and overall_frac > 0.02:
+                    eta = (now - audio_started) * (1.0 - overall_frac) / overall_frac
                 peak_copy = max_peak_db
+                detail, step_fraction = "", None
+                if phase == "Normalizing" and normalization_steps:
+                    if len(normalization_steps) == 1:
+                        detail, step_fraction = next(iter(normalization_steps.values()))
+                    else:
+                        detail = f"{len(normalization_steps)} jobs"
             self.on_progress({
+                "phase": phase,
+                "detail": detail,
+                "phase_fraction": step_fraction,
                 "overall_fraction": min(1.0, max(0.0, overall_frac)),
                 "completed_jobs": done_cnt,
                 "total_jobs": total_jobs,
@@ -2451,14 +2556,17 @@ class OfflineRenderManager:
                 "memory_estimate_bytes": max(memory_estimates, default=0),
             })
 
-        def set_worker_active(widx: int, label: str):
+        def set_worker_active(widx: int, label: str, *, part="", phase="preparing", detail="Preparing audio",
+                              phase_fraction=None):
             with state_lock:
-                worker_states[widx] = {"active": True, "label": label, "fraction": 0.0}
+                worker_states[widx] = {"active": True, "label": label, "fraction": 0.0,
+                                       "part": part, "phase": phase, "detail": detail,
+                                       "phase_fraction": phase_fraction}
             emit_overall()
 
         def set_worker_idle(widx: int):
             with state_lock:
-                worker_states[widx] = {"active": False, "label": "Idle", "fraction": 0.0}
+                worker_states[widx] = dict(idle_worker)
             emit_overall()
 
         def notify_job(idx: int):
@@ -2466,30 +2574,41 @@ class OfflineRenderManager:
                 self.on_job_update(idx, jobs[idx])
             emit_overall()
 
-        def handle_subprogress(job_idx: int, sub_idx: int, sub_count: int, sub_label: str,
-                               worker_idx: int, ev: Dict[str, Any]):
-            nonlocal max_peak_db
-            sub_frac = float(ev.get("fraction", 0.0))
+        def handle_render_progress(job_idx, render_status, part, fractions, index, ceiling, worker_idx, ev):
+            nonlocal audio_started, max_peak_db
+            job = jobs[job_idx]
+            phase = ev.get("phase", "rendering")
             rms = ev.get("rms", [])
             pdb = ev.get("peak_db")
             with state_lock:
-                # Approximate blended job progress
-                prev = job_progress[job_idx]
-                est = min(0.98, max(prev, (sub_idx + sub_frac) / max(1, sub_count) if sub_count == 1 else prev))
-                if sub_count == 1:
-                    job_progress[job_idx] = est
-                    jobs[job_idx].progress = est
+                if phase != "preparing":
+                    fraction = 1.0 if phase == "finalizing" else float(ev.get("fraction", 0.0))
+                    fractions[index] = max(fractions[index], fraction)
+                    job_progress[job_idx] = ceiling * sum(fractions) / len(fractions)
+                    job.progress = job_progress[job_idx]
+                started_rendering = phase == "rendering" and job.status.startswith("Preparing")
+                if started_rendering:
+                    job.status = render_status
+                    if audio_started is None:
+                        audio_started = time.perf_counter()
                 worker_states[worker_idx] = {
                     "active": True,
-                    "label": sub_label,
-                    "fraction": sub_frac,
+                    "label": job.title,
+                    "part": part,
+                    "phase": phase,
+                    "detail": ev.get("detail", "Rendering audio"),
+                    "fraction": fractions[index],
+                    "phase_fraction": ev.get("phase_fraction"),
                 }
                 if pdb is not None and pdb > -89.9:
                     if max_peak_db is None or pdb > max_peak_db:
                         max_peak_db = pdb
             if self.on_vu and rms:
                 self.on_vu(rms, pdb if pdb is not None else -90.0)
-            emit_overall()
+            if started_rendering:
+                notify_job(job_idx)
+            else:
+                emit_overall()
 
         def execute_job(job_idx: int, job: RenderJob):
             nonlocal max_peak_db
@@ -2526,8 +2645,31 @@ class OfflineRenderManager:
                 for sp in job.module_outputs.values():
                     self._track_output(sp)
 
-            job.status = f"Rendering ({strategy})" if strategy != "single" else "Rendering"
+            render_status = f"Rendering ({strategy})" if strategy != "single" else "Rendering"
+            job.status = f"Preparing ({strategy})" if strategy != "single" else "Preparing audio"
             notify_job(job_idx)
+
+            def submit_render(spec, fractions, index=0, part="", ceiling=0.98):
+                return pool.submit_task(
+                    "render", spec, self.cancel_event,
+                    on_progress=lambda widx, ev: handle_render_progress(
+                        job_idx, render_status, part, fractions, index, ceiling, widx, ev),
+                    on_worker_start=lambda widx: set_worker_active(widx, job.title, part=part),
+                    on_worker_end=set_worker_idle,
+                )
+
+            def submit_output(command, spec, phase, detail):
+                def on_progress(widx, event):
+                    step = event.get("phase_fraction")
+                    set_worker_active(widx, job.title, phase=event.get("phase", phase),
+                                      detail=event.get("detail", detail),
+                                      phase_fraction=event.get("fraction") if step is None else step)
+
+                return pool.submit_task(
+                    command, spec, self.cancel_event, on_progress=on_progress,
+                    on_worker_start=lambda widx: set_worker_active(widx, job.title, phase=phase, detail=detail),
+                    on_worker_end=set_worker_idle,
+                )
 
             try:
                 if strategy == "single":
@@ -2546,15 +2688,7 @@ class OfflineRenderManager:
                         "scratch_dir": self._make_temp_dir(),
                         "module_outputs": job.module_outputs,
                     }
-                    fut = pool.submit_task(
-                        "render",
-                        spec,
-                        self.cancel_event,
-                        on_progress=lambda widx, ev: handle_subprogress(job_idx, 0, 1, job.title, widx, ev),
-                        on_worker_start=lambda widx: set_worker_active(widx, job.title),
-                        on_worker_end=set_worker_idle,
-                    )
-                    res = fut.result()
+                    res = submit_render(spec, [0.0]).result()
                     job.module_results = res.get("module_results", {})
                     job.stem_paths = [info["path"] for info in job.module_results.values()]
 
@@ -2566,23 +2700,6 @@ class OfflineRenderManager:
                     base_no_ext, out_ext = os.path.splitext(job.output_path)
 
                     sub_fracs = [0.0] * len(branches)
-
-                    def on_branch_prog(b_i: int, b_lbl: str, widx: int, ev: Dict[str, Any]):
-                        nonlocal max_peak_db
-                        sf = float(ev.get("fraction", 0.0))
-                        pdb = ev.get("peak_db")
-                        with state_lock:
-                            sub_fracs[b_i] = sf
-                            blended = 0.90 * (sum(sub_fracs) / len(sub_fracs))
-                            job_progress[job_idx] = blended
-                            jobs[job_idx].progress = blended
-                            worker_states[widx] = {"active": True, "label": f"{job.title} [{b_lbl}]", "fraction": sf}
-                            if pdb is not None and pdb > -89.9:
-                                if max_peak_db is None or pdb > max_peak_db:
-                                    max_peak_db = pdb
-                        if self.on_vu and ev.get("rms"):
-                            self.on_vu(ev["rms"], pdb if pdb is not None else -90.0)
-                        emit_overall()
 
                     branch_futures = []
                     branch_files: List[Optional[str]] = [None] * len(branches)
@@ -2621,14 +2738,7 @@ class OfflineRenderManager:
                             "global_fade": 0.0,
                             "force_mix_voices": True,
                         }
-                        fut = pool.submit_task(
-                            "render",
-                            bspec,
-                            self.cancel_event,
-                            on_progress=lambda widx, ev, _bi=b_i, _bl=b_lbl: on_branch_prog(_bi, _bl, widx, ev),
-                            on_worker_start=lambda widx, _bl=b_lbl: set_worker_active(widx, f"{job.title} [{_bl}]"),
-                            on_worker_end=set_worker_idle,
-                        )
+                        fut = submit_render(bspec, sub_fracs, b_i, b_lbl, ceiling=0.9)
                         branch_futures.append(fut)
 
                     branch_results = [fut.result() for fut in branch_futures]
@@ -2654,13 +2764,7 @@ class OfflineRenderManager:
                         "audio_file_type": self.settings.audio_file_type,
                         "samp_size": self.settings.samp_size,
                     }
-                    res = pool.submit_task(
-                        "mix_branches",
-                        mix_spec,
-                        self.cancel_event,
-                        on_worker_start=lambda widx: set_worker_active(widx, f"{job.title} [mixing]"),
-                        on_worker_end=set_worker_idle,
-                    ).result()
+                    res = submit_output("mix_branches", mix_spec, "mixing", "Combining branches").result()
 
                 else:  # strategy == "chunks"
                     xfade_s = max(0.01, float(self.settings.crossfade))
@@ -2672,27 +2776,6 @@ class OfflineRenderManager:
                     tmp_dir = self._make_temp_dir()
                     chunk_meta = []
                     sub_fracs = [0.0] * max_k
-
-                    def on_chunk_prog(c_i: int, widx: int, ev: Dict[str, Any]):
-                        nonlocal max_peak_db
-                        sf = float(ev.get("fraction", 0.0))
-                        pdb = ev.get("peak_db")
-                        with state_lock:
-                            sub_fracs[c_i] = sf
-                            blended = 0.92 * (sum(sub_fracs) / max_k)
-                            job_progress[job_idx] = blended
-                            jobs[job_idx].progress = blended
-                            worker_states[widx] = {
-                                "active": True,
-                                "label": f"{job.title} [chunk {c_i + 1}/{max_k}]",
-                                "fraction": sf,
-                            }
-                            if pdb is not None and pdb > -89.9:
-                                if max_peak_db is None or pdb > max_peak_db:
-                                    max_peak_db = pdb
-                        if self.on_vu and ev.get("rms"):
-                            self.on_vu(ev["rms"], pdb if pdb is not None else -90.0)
-                        emit_overall()
 
                     chunk_futures = []
                     for k in range(max_k):
@@ -2718,6 +2801,7 @@ class OfflineRenderManager:
                             "output_path": c_path,
                             "duration_override": total_dur,
                             "render_duration": b_k / float(sr),
+                            "discard_frames": p_k,
                             "nchnls_override": nchnls,
                             "sr": sr,
                             "buffersize": buffersize,
@@ -2732,14 +2816,7 @@ class OfflineRenderManager:
                                 for mid in job.module_outputs
                             },
                         }
-                        fut = pool.submit_task(
-                            "render",
-                            cspec,
-                            self.cancel_event,
-                            on_progress=lambda widx, ev, _ci=k: on_chunk_prog(_ci, widx, ev),
-                            on_worker_start=lambda widx, _ci=k: set_worker_active(widx, f"{job.title} [chunk {_ci + 1}/{max_k}]"),
-                            on_worker_end=set_worker_idle,
-                        )
+                        fut = submit_render(cspec, sub_fracs, k, f"Chunk {k + 1}/{max_k}", ceiling=0.92)
                         chunk_futures.append(fut)
 
                     for fut in chunk_futures:
@@ -2750,6 +2827,7 @@ class OfflineRenderManager:
                     if job.master_output:
                         stitch_spec = {
                             "job_id": job.job_id,
+                            "progress_detail": "Stitching master",
                             "chunks": chunk_meta,
                             "output_path": job.output_path,
                             "sr": sr,
@@ -2761,13 +2839,7 @@ class OfflineRenderManager:
                             "audio_file_type": self.settings.audio_file_type,
                             "samp_size": self.settings.samp_size,
                         }
-                        res = pool.submit_task(
-                            "stitch",
-                            stitch_spec,
-                            self.cancel_event,
-                            on_worker_start=lambda widx: set_worker_active(widx, f"{job.title} [stitching master]"),
-                            on_worker_end=set_worker_idle,
-                        ).result()
+                        res = submit_output("stitch", stitch_spec, "stitching", "Stitching master").result()
                     else:
                         res = {
                             "peak_db": -90.0,
@@ -2778,6 +2850,7 @@ class OfflineRenderManager:
                     for mid, final_stem_path in job.module_outputs.items():
                         mod_stitch_spec = {
                             "job_id": f"{job.job_id}_{mid}",
+                            "progress_detail": "Stitching module stem",
                             "chunks": [
                                 {
                                     "path": os.path.join(tmp_dir, f"chunk_{k:03d}_{mid}.wav"),
@@ -2797,13 +2870,7 @@ class OfflineRenderManager:
                             "audio_file_type": self.settings.audio_file_type,
                             "samp_size": self.settings.samp_size,
                         }
-                        m_res = pool.submit_task(
-                            "stitch",
-                            mod_stitch_spec,
-                            self.cancel_event,
-                            on_worker_start=lambda widx, _mid=mid: set_worker_active(widx, f"{job.title} [stitching {_mid}]"),
-                            on_worker_end=set_worker_idle,
-                        ).result()
+                        m_res = submit_output("stitch", mod_stitch_spec, "stitching", "Stitching module stem").result()
                         job.module_results[mid] = {
                             "path": final_stem_path,
                             "frames": m_res.get("frames", total_frames),
@@ -2834,16 +2901,19 @@ class OfflineRenderManager:
                     fmt_code = AUDIO_FILE_FORMATS.get(self.settings.audio_file_type, 0)
                     st_code = clamp_sampletype_for_format(fmt_code, int(self.settings.samp_size))
 
+                    def normalize_output(path, label):
+                        def report(detail, fraction):
+                            with state_lock:
+                                normalization_steps[job_idx] = (f"{detail} ({label})", fraction)
+                            if fraction in (0.0, 1.0):
+                                emit_overall()
+
+                        return normalize_audio_file(path, target_db=target_db, sr=sr, fileformat=fmt_code,
+                                                    sampletype=st_code, progress=report)
+
                     if job.master_output and job.output_path and os.path.isfile(job.output_path):
                         try:
-                            norm_peak = normalize_audio_file(
-                                job.output_path,
-                                target_db=target_db,
-                                sr=sr,
-                                fileformat=fmt_code,
-                                sampletype=st_code,
-                            )
-                            job.peak_db = norm_peak
+                            job.peak_db = normalize_output(job.output_path, "master")
                         except Exception:
                             pass
 
@@ -2852,13 +2922,7 @@ class OfflineRenderManager:
                         mpath = mod_info.get("path")
                         if mpath and os.path.isfile(mpath):
                             try:
-                                m_peak = normalize_audio_file(
-                                    mpath,
-                                    target_db=target_db,
-                                    sr=sr,
-                                    fileformat=fmt_code,
-                                    sampletype=st_code,
-                                )
+                                m_peak = normalize_output(mpath, "module stem")
                                 mod_info["peak_db"] = m_peak
                                 norm_stem_peaks.append(m_peak)
                             except Exception:
@@ -2869,13 +2933,7 @@ class OfflineRenderManager:
                             already_done = any(m.get("path") == sp for m in (job.module_results or {}).values())
                             if not already_done:
                                 try:
-                                    sp_peak = normalize_audio_file(
-                                        sp,
-                                        target_db=target_db,
-                                        sr=sr,
-                                        fileformat=fmt_code,
-                                        sampletype=st_code,
-                                    )
+                                    sp_peak = normalize_output(sp, "branch stem")
                                     norm_stem_peaks.append(sp_peak)
                                 except Exception:
                                     pass
@@ -2888,6 +2946,7 @@ class OfflineRenderManager:
                 job.rendered_duration = float(res.get("duration", total_dur))
                 job.elapsed = time.perf_counter() - j_t0
                 with state_lock:
+                    normalization_steps.pop(job_idx, None)
                     job_progress[job_idx] = 1.0
                     if job.peak_db is not None and (max_peak_db is None or job.peak_db > max_peak_db):
                         max_peak_db = job.peak_db
@@ -2905,6 +2964,9 @@ class OfflineRenderManager:
                     job.error = str(exc)
                 job.elapsed = time.perf_counter() - j_t0
                 notify_job(job_idx)
+            finally:
+                with state_lock:
+                    normalization_steps.pop(job_idx, None)
 
         heartbeat_stop = threading.Event()
 
@@ -2914,10 +2976,34 @@ class OfflineRenderManager:
                     break
                 emit_overall()
 
-        hb_thread = threading.Thread(target=_heartbeat, daemon=True, name="CeciliaOfflineHeartbeat")
-        hb_thread.start()
-
+        hb_thread = None
         try:
+            memory_budget = render_memory_budget()
+            emit_overall()
+            if self.on_progress:
+                hb_thread = threading.Thread(target=_heartbeat, daemon=True, name="CeciliaOfflineHeartbeat")
+                hb_thread.start()
+            rss_monitoring_available = process_rss(os.getpid()) is not None
+            for job in jobs:
+                if self.cancel_event.is_set():
+                    raise InterruptedError("Render cancelled.")
+                channels = int(self.settings.nchnls or job.snapshot["output"]["nchnls"])
+                memory_estimates.append(estimate_snapshot_memory(job.snapshot, channels, self.settings.sr))
+            independent = all(self._choose_single_strategy(job, total_jobs) == "single" for job in jobs)
+            limit_function = batch_worker_limit if independent and total_jobs > 1 else worker_limit
+            requested_threads = max(1, int(self.settings.num_threads))
+            num_threads = limit_function(memory_estimates, requested_threads, memory_budget)
+            usable_threads = min(requested_threads, max(1, total_jobs)) if independent else requested_threads
+            memory_worker_limit = num_threads if num_threads < usable_threads else None
+            num_threads = min(num_threads, usable_threads)
+            pool = _WorkerPool(num_threads)
+            pool.memory_limit_bytes = memory_budget
+            pool.memory_reservations = MemoryReservations(memory_budget)
+            self._pool = pool
+            with state_lock:
+                worker_states = {i: dict(idle_worker) for i in range(num_threads)}
+                checking_inputs = False
+
             # Dispatch jobs concurrently across coordinator threads (up to num_threads concurrent jobs)
             with concurrent.futures.ThreadPoolExecutor(
                 max_workers=min(max(1, total_jobs), num_threads),
@@ -2929,20 +3015,27 @@ class OfflineRenderManager:
                         f.result()
                     except Exception:
                         pass
+        except Exception as error:
+            for index, job in enumerate(jobs):
+                if job.status == "Queued":
+                    job.status = "Cancelled" if self.cancel_event.is_set() else "Error"
+                    job.error = None if self.cancel_event.is_set() else str(error)
+                    notify_job(index)
         finally:
             heartbeat_stop.set()
-            hb_thread.join(timeout=1.0)
+            if hb_thread is not None:
+                hb_thread.join(timeout=1.0)
             cancelled = self.cancel_event.is_set()
-            pool.shutdown()
+            if pool is not None:
+                pool.shutdown()
             self._cleanup_temps(cancelled=cancelled or any(j.status == "Error" for j in jobs))
             self._pool = None
             self._running = False
             with state_lock:
-                for i in range(num_threads):
-                    worker_states[i] = {"active": False, "label": "Idle", "fraction": 0.0}
+                checking_inputs = False
+                for index in worker_states:
+                    worker_states[index] = dict(idle_worker)
             emit_overall()
-            with state_lock:
-                coordinator_active = False
 
         elapsed_total = time.perf_counter() - t_start
         completed = sum(1 for j in jobs if j.status == "Done")

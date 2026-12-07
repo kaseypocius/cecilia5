@@ -57,8 +57,10 @@ class Module(BaseModule):
         wintype = self.wtype_index
         mode = self.mode_index
 
+        self.reportPreparation(f"Setting up {size:,}-sample FFT")
         self.fin = PVAnal(self.snd, size=size, overlaps=olaps, wintype=wintype)
         length = max(snddur, size / (olaps * self.sr))
+        self.reportPreparation("Allocating spectral history")
         self.buf = PVBufLoops(self.fin, self.low, self.high, mode, length=length)
         delay = CeciliaLib.moduleOwner().state.get('_analysis_delay', 0)
         if delay:

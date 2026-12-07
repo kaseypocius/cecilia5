@@ -31,9 +31,11 @@ class CorpusBank:
     def offset(self, entry):
         return self._offsets[entry.path, entry.start_frame, entry.frame_count]
 
-    def write(self, path, sample_rate):
+    def write(self, path, sample_rate, *, progress=None):
         # Use CAF for large banks and copy one block at a time. Keep the raw
         # frame spacing; the module applies each slice's sample-rate ratio.
+        if progress is not None:
+            progress('Packing corpus audio', 0.0)
         with AudioWriter(path, sample_rate, 1, self.frames, fileformat=6, sampletype=4) as target:
             for source_path, segments in self._files.items():
                 with AudioReader(source_path) as source:
@@ -43,10 +45,16 @@ class CorpusBank:
                         for block in source.blocks(start, count):
                             mono = block if source.info.channels == 1 else block.mean(axis=1, keepdims=True)
                             target.write(mono)
+                            if progress is not None:
+                                progress('Packing corpus audio', target.written / self.frames)
                         target.write(silence)
+        if progress is not None:
+            progress('Packing corpus audio', 1.0)
 
-    def load_table(self, table_type, sample_rate):
+    def load_table(self, table_type, sample_rate, *, progress=None):
         with TemporaryDirectory(prefix='cecilia-mosaique-bank-') as folder:
             path = str(Path(folder) / 'corpus.caf')
-            self.write(path, sample_rate)
+            self.write(path, sample_rate, progress=progress)
+            if progress is not None:
+                progress('Loading grain table')
             return table_type(path)

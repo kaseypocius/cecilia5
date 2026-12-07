@@ -211,13 +211,17 @@ def mono_centered_frames(source, offset, length, centers, size):
         previous = start
 
 
-def audio_peak(path):
+def audio_peak(path, *, progress=None):
     peak = 0.0
     with AudioReader(path) as source:
+        if progress is not None:
+            progress(0.0)
         for block in source.blocks():
             if not np.isfinite(block).all():
                 raise ValueError('Non-finite audio samples')
             peak = max(peak, float(np.max(np.abs(block))))
+            if progress is not None:
+                progress(source.position / source.info.frames)
     return peak
 
 

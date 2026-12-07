@@ -105,10 +105,8 @@ class Module(BaseModule):
         loop_rate = Sig(pitch, mul=1 / reference_bin)
 
         self.tables = []
-        a = self._read_timbre(size, reference_bin, pitches, pitch, loop_rate, phases,
-                              self._profile("a"), int(self.bandwidth_a_value))
-        b = self._read_timbre(size, reference_bin, pitches, pitch, loop_rate, phases,
-                              self._profile("b"), int(self.bandwidth_b_value))
+        a = self._read_timbre("a", size, reference_bin, pitches, pitch, loop_rate, phases)
+        b = self._read_timbre("b", size, reference_bin, pitches, pitch, loop_rate, phases)
         self.voices = Mix(Interp(a, b, self.morph), voices=lanes, mul=0.48 * self.polyphony_scaling)
         mono = Mix(Sig(self.voices[:2]), voices=1, mul=0.5)
         if self.nchnls == 1:
@@ -126,12 +124,16 @@ class Module(BaseModule):
         if not path:
             raise ValueError(f"Load Wavetable {endpoint.upper()} or choose a factory timbre.")
         frame_size = getattr(self, f"framesize_{endpoint}_value")
-        spectrum = Wavetable.read_bank(path, offset, frame_size, max_frames=1)[0, 1:]
+        spectrum = Wavetable.read_bank(path, offset, frame_size, max_frames=1,
+            progress=lambda fraction: self.reportPreparation(f"Reading wavetable {endpoint.upper()}", fraction))[0, 1:]
         levels = np.abs(spectrum)
         present = levels > levels.max() * 1e-6
         return np.flatnonzero(present) + 1, levels[present]
 
-    def _read_timbre(self, size, reference_bin, pitches, pitch, loop_rate, phases, profile, bandwidth):
+    def _read_timbre(self, endpoint, size, reference_bin, pitches, pitch, loop_rate, phases):
+        profile = self._profile(endpoint)
+        bandwidth = int(getattr(self, f"bandwidth_{endpoint}_value"))
+        self.reportPreparation(f"Building pad timbre {endpoint.upper()}")
         spectrum = pad_spectrum(size, reference_bin, *profile, bandwidth)
         bins = np.arange(spectrum.shape[1])
         waves = []

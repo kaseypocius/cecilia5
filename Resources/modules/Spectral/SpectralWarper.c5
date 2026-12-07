@@ -48,10 +48,12 @@ class Module(BaseModule):
         olaps = int(self.overlaps_value)
         wintype = self.wtype_index
 
+        self.reportPreparation(f"Setting up {size:,}-sample FFT")
         self.fin = PVAnal(self.snd, size=size, overlaps=olaps, wintype=wintype)
         # Prevent off-by-one buffer overrun at the end of the sound on large files
         self.pos_safe = Clip(self.pos, 0.0, 0.9999)
         length = max(snddur, size / (olaps * self.sr))
+        self.reportPreparation("Allocating spectral history")
         self.buf = PVBuffer(self.fin, self.pos_safe, CentsToTranspo(self.pitch), length=length)
         delay = CeciliaLib.moduleOwner().state.get('_analysis_delay', 0)
         if delay:

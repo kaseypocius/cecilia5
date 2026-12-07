@@ -35,6 +35,9 @@ class Module(BaseModule):
 
     Popups & Toggles
 
+        # Warp X / Warp Y / Warp Z :
+            Space slices more evenly along each enabled axis. Warped axes use
+            local matching, and each toggle takes effect at the next match.
         # Neighbor Mode :
             Play the closest match, cycle through nearby matches, or choose
             among them randomly.
@@ -55,10 +58,13 @@ class Module(BaseModule):
         path, _ = self.getFileinSource("manifest")
         if not path:
             raise ValueError("Build or select a Mosaïque corpus in Corpus JSON.")
+        self.reportPreparation("Reading corpus index")
         self.corpus = MosaiqueCorpus.load_corpus(path)
         self.bank = MosaiqueGranular.CorpusBank(self.corpus)
-        self.table = self.bank.load_table(SndTable, self.sr)
+        self.table = self.bank.load_table(SndTable, self.sr, progress=self.reportPreparation)
+        self.reportPreparation("Setting up granulator")
 
+        self.warp_axes = [bool(self.warpx_value), bool(self.warpy_value), bool(self.warpz_value)]
         self.query = None
         self.local_candidates = ()
         self.live_candidates = ()
@@ -129,23 +135,28 @@ class Module(BaseModule):
     def _advance(self):
         if self.held and self.query is not None:
             return
-        self._receive()
+        warp_axes = tuple(self.warp_axes)
+        use_bridge = self.bridge is not None and not any(warp_axes)
+        if use_bridge:
+            self._receive()
+        else:
+            self.pending = None
         point = (self.x.get(), self.y.get(), self.z.get())
         count = round(self.neighbors.get())
-        query = (point, count)
+        query = (point, count, warp_axes)
         if self.query != query:
-            self.local_candidates = tuple(entry for entry, _ in self.corpus.nearest(point, count))
+            self.local_candidates = tuple(entry for entry, _ in self.corpus.nearest(point, count, warp_axes=warp_axes))
             self.live_candidates = ()
             self.query = query
         self.selection += 1
         self.draw = self.random.random()
         self._choose(self.live_candidates or self.local_candidates)
-        if self.bridge is not None:
+        if use_bridge:
             self.live_candidates = ()
             self.pending = self.bridge.request(point, count)
 
     def _receive(self):
-        if self.pending is None:
+        if self.pending is None or any(self.warp_axes):
             return
         reply = self.bridge.result
         if reply is None or reply[0] != self.pending:
@@ -154,6 +165,15 @@ class Module(BaseModule):
         self.live_candidates = tuple(entry for key in dict.fromkeys(reply[1])
                                      if (entry := self.corpus.get(*key)) is not None)
         self._choose(self.live_candidates or self.local_candidates)
+
+    def warpx(self, value):
+        self.warp_axes[0] = bool(value)
+
+    def warpy(self, value):
+        self.warp_axes[1] = bool(value)
+
+    def warpz(self, value):
+        self.warp_axes[2] = bool(value)
 
     def hold(self, value):
         if value and not self.held:
@@ -214,6 +234,9 @@ Interface = [
     cslider(name="fqrnd", label="Filter Q Random", min=0.00001, max=1, init=0.001, rel="log", half=True, col="green2"),
     cslider(name="level", label="Level", min=0, max=1, init=0.7, col="blue1"),
     cpopup(name="matchsource", label="Match Source", value=["Local Corpus", "Live Max"], init="Local Corpus", rate="i"),
+    ctoggle(name="warpx", label="Warp X", init=False, col="green1"),
+    ctoggle(name="warpy", label="Warp Y", init=False, col="green1"),
+    ctoggle(name="warpz", label="Warp Z", init=False, col="green1"),
     cpopup(name="neighbormode", label="Neighbor Mode", value=["Closest", "Cycle", "Random"], init="Cycle"),
     ctoggle(name="hold", label="Hold Slice", init=False, col="green1"),
     cgen(name="bridgeports", label="Bridge Ports", init=list(MosaiqueBridge.DEFAULT_PORTS), rate="i"),

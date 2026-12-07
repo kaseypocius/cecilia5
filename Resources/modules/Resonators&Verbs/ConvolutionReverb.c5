@@ -36,6 +36,7 @@ class Module(BaseModule):
         self.snd = self.addSampler("snd")
         self.table = self.addFilein("impulse")
         partition = max(int(self.fftsize_value) // 2, self.server.getBufferSize())
+        self.reportPreparation("Building convolution filters")
         self.verb = CvlVerb(self.snd, self.table.path, size=partition, bal=self.drywet, mul=self.env)
         self.out = Mix(self.verb, voices=self.nchnls)
         

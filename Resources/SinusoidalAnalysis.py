@@ -90,8 +90,10 @@ def _subtract_partials(spectrum, peaks, positions, size):
     return np.hypot(a, b), residual
 
 
-def analyze_recording(path, offset, seconds, size, tracks, output_rate):
+def analyze_recording(path, offset, seconds, size, tracks, output_rate, *, progress=None):
     """Analyze a mono mixdown with a uniformly spaced grid at the source rate."""
+    if progress is not None:
+        progress(0.0)
     with AudioReader(path) as source:
         rate = source.info.sample_rate
         offset = max(0, round(offset * rate))
@@ -137,6 +139,8 @@ def analyze_recording(path, offset, seconds, size, tracks, output_rate):
             power[-1] *= 0.5  # Nyquist is its own negative-frequency partner.
             energy = np.bincount(bands[audible], weights=power[audible], minlength=noise_rms.shape[1])
             noise_rms[row] = np.sqrt(energy * power_scale)
+            if progress is not None:
+                progress((row + 1) / count)
 
     return SinusoidalAnalysis((bins * hz_per_bin).T, amplitudes.T, noise_rms.T,
                               band_edges, length / rate)

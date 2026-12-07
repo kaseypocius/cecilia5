@@ -44,6 +44,7 @@ class Module(BaseModule):
         olaps = int(self.overlaps_value)
         wintype = self.wtype_index
 
+        self.reportPreparation(f"Setting up {size:,}-sample FFT")
         self.fin = PVAnal(self.snd, size=size, overlaps=olaps, wintype=wintype)
         self.gate = PVGate(self.fin, thresh=self.gthresh, damp=DBToA(self.gatt))
         self.fout = PVSynth(self.gate, wintype=wintype, mul=self.env)

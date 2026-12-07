@@ -108,6 +108,7 @@ class Module(BaseModule):
         self.delay_lfo2 = Sine(freq=0.003, mul=0.08, add=self.mod_delay2)
         self.delay_time1 = Clip(self.delay_lfo1, min=1.0 / self.sr, max=2)
         self.delay_time2 = Clip(self.delay_lfo2, min=1.0 / self.sr, max=2)
+        self.reportPreparation("Allocating delay buffers")
         self.delay_line1 = Delay(self.in_src, delay=self.delay_time1, maxdelay=2)
         self.delay_line2 = Delay(self.in_src, delay=self.delay_time2, maxdelay=2)
         self.ring_lfo1 = Sine(freq=0.007, mul=50, add=self.mod_ringfreq1)

@@ -57,6 +57,21 @@ the session's output channels.
 [Ultimate Grainer](../../Resources/modules/Time/UltimateGrainer.c5)
 [pyo Particle2](https://belangeo.github.io/pyo/api/classes/tableprocess.html#pyo.Particle2)
 
+## Warp the timbre space
+
+Turn on **Warp X**, **Warp Y**, or **Warp Z** to spread slices along the chosen
+axis. Each toggle preserves the order of that axis and maps its ranks onto
+−1 to 1. Tied coordinates share their average rank. An axis with no variation
+sits at 0. The controls work with Cecilia-built corpora and Mosaïque exports,
+and their settings travel with the session and its offline renders.
+[Quantile transformation](https://scikit-learn.org/stable/modules/generated/sklearn.preprocessing.QuantileTransformer.html)
+[Average ranks for ties](https://docs.scipy.org/doc/scipy/reference/generated/scipy.stats.rankdata.html)
+
+Changes apply at the next slice or grain match. In MosaiqueUltimateGrainer,
+**Hold Slice** keeps the current match until released. Warped matching runs in
+Cecilia and pauses Live Max queries. Turn off all three warps to resume queries
+in a session connected to Max.
+
 ## Import Mosaïque exports and query Max
 
 In Mosaïque v0.2, use **Export** and keep the JSON and copied audio together.

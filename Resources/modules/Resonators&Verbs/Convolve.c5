@@ -53,11 +53,13 @@ class Module(BaseModule):
         start = self.snddur*(self.index.get()*0.01)
         start2 = self.snddur*(self.index2.get()*0.01)
 
+        self.reportPreparation("Loading convolution excerpts")
         self.sndtable = SndTable(self.dump.path, start=start, stop=start+self.sizeInSec)
         self.sndtable2 = SndTable(self.dump.path, start=start2, stop=start2+self.sizeInSec)
         self.mtable = NewTable(self.sizeInSec, self.nchnls)
 
         self.morphing= TableMorph(self.morph, self.mtable, [self.sndtable, self.sndtable2])
+        self.reportPreparation("Building convolution filters")
         self.convo = Convolve(self.snd, self.mtable, size=int(self.size_value), mul=0.25)
         self.deg = Interp(self.snd, self.convo, self.drywet, mul=self.env)
 
