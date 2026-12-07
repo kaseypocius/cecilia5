@@ -3,7 +3,7 @@
   "passed": 109,
   "failed": 0,
   "inconclusive": 0,
-  "elapsed_seconds": 353.79,
+  "elapsed_seconds": 336.14,
   "sample_rate": 44100,
   "frames": 176417,
   "channels": 4,
@@ -523,12 +523,12 @@
         "parallel_routing": {
           "max_error": 1.862645149230957e-09,
           "seam_max_error": 1.862645149230957e-09,
-          "rms_error": 3.384115562497758e-10,
+          "rms_error": 3.379135176853646e-10,
           "pass": true
         }
       },
       "errors": [],
-      "peak": 0.01242049876600504,
+      "peak": 0.012394744902849197,
       "status": "pass"
     },
     {
@@ -552,12 +552,12 @@
         "parallel_routing": {
           "max_error": 3.725290298461914e-09,
           "seam_max_error": 3.725290298461914e-09,
-          "rms_error": 2.7195549557162885e-10,
+          "rms_error": 2.7400441489121867e-10,
           "pass": true
         }
       },
       "errors": [],
-      "peak": 0.039658766239881516,
+      "peak": 0.03940943256020546,
       "status": "pass"
     },
     {
@@ -580,13 +580,13 @@
         "branch_stem_formats": true,
         "parallel_routing": {
           "max_error": 3.725290298461914e-09,
-          "seam_max_error": 1.862645149230957e-09,
-          "rms_error": 3.13945536921773e-10,
+          "seam_max_error": 3.725290298461914e-09,
+          "rms_error": 3.31109848187832e-10,
           "pass": true
         }
       },
       "errors": [],
-      "peak": 0.01324029453098774,
+      "peak": 0.013450447469949722,
       "status": "pass",
       "diagnostic": {
         "module": "Mosaique/MosaiqueBinWarper.c5",
@@ -609,12 +609,12 @@
           "parallel_routing": {
             "max_error": 2.9802322387695312e-08,
             "seam_max_error": 1.4901161193847656e-08,
-            "rms_error": 2.2197679801295946e-09,
+            "rms_error": 2.223819494899232e-09,
             "pass": true
           }
         },
         "errors": [],
-        "peak": 0.10151294618844986,
+        "peak": 0.10152232646942139,
         "status": "pass"
       },
       "diagnostic_fixture": "0.5-second source, 3x amplitude"
@@ -669,12 +669,12 @@
         "parallel_routing": {
           "max_error": 1.862645149230957e-09,
           "seam_max_error": 1.862645149230957e-09,
-          "rms_error": 4.1826584945287127e-10,
+          "rms_error": 4.189729388070509e-10,
           "pass": true
         }
       },
       "errors": [],
-      "peak": 0.012177517637610435,
+      "peak": 0.012147397734224796,
       "status": "pass"
     },
     {
@@ -696,14 +696,14 @@
         },
         "branch_stem_formats": true,
         "parallel_routing": {
-          "max_error": 7.450580596923828e-09,
-          "seam_max_error": 7.450580596923828e-09,
-          "rms_error": 1.1372573504979617e-09,
+          "max_error": 1.4901161193847656e-08,
+          "seam_max_error": 1.4901161193847656e-08,
+          "rms_error": 1.1390253234925908e-09,
           "pass": true
         }
       },
       "errors": [],
-      "peak": 0.17659346759319305,
+      "peak": 0.17538727819919586,
       "status": "pass"
     },
     {
@@ -727,12 +727,12 @@
         "parallel_routing": {
           "max_error": 3.725290298461914e-09,
           "seam_max_error": 3.725290298461914e-09,
-          "rms_error": 7.857354719213671e-10,
+          "rms_error": 7.879970194786532e-10,
           "pass": true
         }
       },
       "errors": [],
-      "peak": 0.11914524435997009,
+      "peak": 0.11833108961582184,
       "status": "pass"
     },
     {
@@ -756,12 +756,12 @@
         "parallel_routing": {
           "max_error": 3.725290298461914e-09,
           "seam_max_error": 3.725290298461914e-09,
-          "rms_error": 4.5476302117175645e-10,
+          "rms_error": 4.5539346719529386e-10,
           "pass": true
         }
       },
       "errors": [],
-      "peak": 0.0546891987323761,
+      "peak": 0.054316699504852295,
       "status": "pass"
     },
     {
@@ -814,12 +814,12 @@
         "parallel_routing": {
           "max_error": 7.450580596923828e-09,
           "seam_max_error": 7.450580596923828e-09,
-          "rms_error": 1.370610439246935e-09,
+          "rms_error": 1.374538444242082e-09,
           "pass": true
         }
       },
       "errors": [],
-      "peak": 0.04319397732615471,
+      "peak": 0.043273963034152985,
       "status": "pass"
     },
     {
@@ -843,12 +843,12 @@
         "parallel_routing": {
           "max_error": 3.725290298461914e-09,
           "seam_max_error": 3.725290298461914e-09,
-          "rms_error": 4.4747242063285715e-10,
+          "rms_error": 4.472687719298115e-10,
           "pass": true
         }
       },
       "errors": [],
-      "peak": 0.03813878819346428,
+      "peak": 0.03803166374564171,
       "status": "pass"
     },
     {
@@ -899,16 +899,16 @@
           "branch_stem_formats": true,
           "parallel_routing": {
             "max_error": 1.4901161193847656e-08,
-            "seam_max_error": 0.0,
-            "rms_error": 7.621079129898909e-10,
+            "seam_max_error": 1.4901161193847656e-08,
+            "rms_error": 3.305447272172528e-09,
             "pass": true
           }
         },
         "errors": [],
-        "peak": 0.06417864561080933,
+        "peak": 0.06817807257175446,
         "status": "pass"
       },
-      "diagnostic_fixture": "0.5-second source, 3x amplitude"
+      "diagnostic_fixture": "0.5-second source, 3x amplitude, gate threshold -90 dB"
     },
     {
       "module": "Mosaique/MosaiqueSpectralPad.c5",
@@ -931,12 +931,12 @@
         "parallel_routing": {
           "max_error": 2.9802322387695312e-08,
           "seam_max_error": 2.9802322387695312e-08,
-          "rms_error": 3.3452307544136747e-09,
+          "rms_error": 3.6466086269331633e-09,
           "pass": true
         }
       },
       "errors": [],
-      "peak": 0.1833135485649109,
+      "peak": 0.20041829347610474,
       "status": "pass"
     },
     {
@@ -959,13 +959,13 @@
         "branch_stem_formats": true,
         "parallel_routing": {
           "max_error": 7.450580596923828e-09,
-          "seam_max_error": 3.725290298461914e-09,
-          "rms_error": 6.918733229974035e-10,
+          "seam_max_error": 7.450580596923828e-09,
+          "rms_error": 7.01472403325503e-10,
           "pass": true
         }
       },
       "errors": [],
-      "peak": 0.0313391387462616,
+      "peak": 0.0305164847522974,
       "status": "pass",
       "diagnostic": {
         "module": "Mosaique/MosaiqueSpectralWarper.c5",
@@ -988,12 +988,12 @@
           "parallel_routing": {
             "max_error": 1.4901161193847656e-08,
             "seam_max_error": 1.4901161193847656e-08,
-            "rms_error": 2.3106785417113385e-09,
+            "rms_error": 2.3070380804235587e-09,
             "pass": true
           }
         },
         "errors": [],
-        "peak": 0.09244053810834885,
+        "peak": 0.09233526885509491,
         "status": "pass"
       },
       "diagnostic_fixture": "0.5-second source, 3x amplitude"
@@ -1019,12 +1019,12 @@
         "parallel_routing": {
           "max_error": 7.450580596923828e-09,
           "seam_max_error": 7.450580596923828e-09,
-          "rms_error": 4.5198363056098315e-10,
+          "rms_error": 4.534490567379201e-10,
           "pass": true
         }
       },
       "errors": [],
-      "peak": 0.06215914338827133,
+      "peak": 0.06783692538738251,
       "status": "pass"
     },
     {
@@ -1075,14 +1075,14 @@
         },
         "branch_stem_formats": true,
         "parallel_routing": {
-          "max_error": 1.4901161193847656e-08,
-          "seam_max_error": 1.4901161193847656e-08,
-          "rms_error": 1.3083058672530912e-09,
+          "max_error": 2.9802322387695312e-08,
+          "seam_max_error": 2.9802322387695312e-08,
+          "rms_error": 3.176356375006116e-09,
           "pass": true
         }
       },
       "errors": [],
-      "peak": 0.07015945762395859,
+      "peak": 0.12038811296224594,
       "status": "pass"
     },
     {
@@ -1133,16 +1133,16 @@
           "branch_stem_formats": true,
           "parallel_routing": {
             "max_error": 1.4901161193847656e-08,
-            "seam_max_error": 6.310887241768095e-30,
-            "rms_error": 6.027133022965065e-10,
+            "seam_max_error": 1.4901161193847656e-08,
+            "rms_error": 2.3394792154482936e-09,
             "pass": true
           }
         },
         "errors": [],
-        "peak": 0.0511750653386116,
+        "peak": 0.0933845117688179,
         "status": "pass"
       },
-      "diagnostic_fixture": "0.5-second source, 3x amplitude"
+      "diagnostic_fixture": "0.5-second source, 3x amplitude, gate threshold -90 dB"
     },
     {
       "module": "Mosaique/MosaiqueWaveScanSynth.c5",
@@ -1165,12 +1165,12 @@
         "parallel_routing": {
           "max_error": 3.725290298461914e-09,
           "seam_max_error": 3.725290298461914e-09,
-          "rms_error": 9.014731818401343e-10,
+          "rms_error": 9.011327977137937e-10,
           "pass": true
         }
       },
       "errors": [],
-      "peak": 0.02130209654569626,
+      "peak": 0.021289288997650146,
       "status": "pass"
     },
     {
@@ -1192,14 +1192,14 @@
         },
         "branch_stem_formats": true,
         "parallel_routing": {
-          "max_error": 1.4901161193847656e-08,
-          "seam_max_error": 7.450580596923828e-09,
-          "rms_error": 1.997074855034213e-09,
+          "max_error": 2.9802322387695312e-08,
+          "seam_max_error": 2.9802322387695312e-08,
+          "rms_error": 4.849620999244289e-09,
           "pass": true
         }
       },
       "errors": [],
-      "peak": 0.06205305829644203,
+      "peak": 0.10046928375959396,
       "status": "pass"
     },
     {

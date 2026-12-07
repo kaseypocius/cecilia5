@@ -45,9 +45,12 @@ def inputs_for(path):
                     inputs[name]['file_type'] = ast.literal_eval(keyword.value)
             if any(k.arg == 'optional' and ast.literal_eval(k.value) for k in node.keywords):
                 inputs[name]['optional'] = True
-    if any(isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
-           and node.func.attr == 'corpus_input' for node in ast.walk(tree)):
-        inputs['manifest'] = {'type': 'cfilein', 'mode': 0, 'file_type': 'json', 'optional': True}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == 'corpus_input':
+            inputs['manifest'] = {'type': 'cfilein', 'mode': 0, 'file_type': 'json'}
+            if any(k.arg == 'optional' and ast.literal_eval(k.value) for k in node.keywords):
+                inputs['manifest']['optional'] = True
+            break
     return inputs
 
 
@@ -112,8 +115,8 @@ def compare(a, b):
 
 def check_module(path, sound, folder, diagnostic=False):
     row = {'module': str(path.relative_to(ROOT / 'Resources/modules')), 'checks': {}, 'errors': []}
-    snap = snapshot(path, sound)
-    if path.stem in ('MosaiqueConcat', 'MosaiqueUltimateGrainer'):
+    snap = snapshot(path, None if path.parent.name == 'Mosaique' else sound)
+    if path.parent.name == 'Mosaique':
         from Resources.AudioFileIO import AudioReader
 
         with AudioReader(sound) as source:

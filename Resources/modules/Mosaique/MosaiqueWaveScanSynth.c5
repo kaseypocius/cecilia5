@@ -46,32 +46,26 @@ class Module(MosaiqueSource.SliceSources, BaseModule):
     def __init__(self):
         BaseModule.__init__(self)
         corpus = self.open_corpus()
+        if corpus is None:
+            raise ValueError("Build or select a Mosaïque corpus in Corpus JSON.")
         self.phase = Phasor(freq=self.frequency * self.polyphony_spread)
         self.triangle = Min(self.phase, comp=self.phase* -1 + 1, mul=2)
         self.lfodepthPort = Port(self.lfodepth, risetime=0.5, falltime=0.5, init=self.lfodepth.get(), mul=0.1)
         self.lfo = Sine(self.lfofreq, mul=self.lfodepthPort)
         self.positionPort = Port(self.position, risetime=0.25, falltime=0.25, init=self.position.get())
-        
-        if corpus is None:
-            self.table = self.addFilein("table")
-            self.winsizePort = Port(self.winsize / self.polyphony_spread, risetime=0.5, falltime=0.5,
-                                    init=self.winsize.get(), mul=1. / self.table.getSize(False))
-            self.window = self.triangle * self.winsizePort
-            self.pointerPos = self.positionPort + self.window + self.lfo
-            self.reader = Pointer2(self.table, index=self.pointerPos, mul=0.7)
-        else:
-            self.packed = MosaiqueSource.PackedSlices(self, corpus)
-            selection = self.live_slices(corpus)
-            winsize = Port(self.winsize / self.polyphony_spread, risetime=.5, falltime=.5, init=self.winsize.get())
-            scan = Clip(self.positionPort + self.lfo, min=0, max=1)
 
-            def read_slice(region):
-                start, span, frames = (Sig(region[index]) for index in (0, 1, 3))
-                window = Clip(winsize / frames, min=0, max=1)
-                position = scan * (1 - window) + self.triangle * window
-                return Pointer2(self.packed.table, start + position * span, interp=2, autosmooth=False, mul=.7)
+        self.packed = MosaiqueSource.PackedSlices(self, corpus)
+        selection = self.live_slices(corpus)
+        winsize = Port(self.winsize / self.polyphony_spread, risetime=.5, falltime=.5, init=self.winsize.get())
+        scan = Clip(self.positionPort + self.lfo, min=0, max=1)
 
-            self.reader = selection.read(lambda pair: self.packed.region(pair[0]), read_slice)
+        def read_slice(region):
+            start, span, frames = (Sig(region[index]) for index in (0, 1, 3))
+            window = Clip(winsize / frames, min=0, max=1)
+            position = scan * (1 - window) + self.triangle * window
+            return Pointer2(self.packed.table, start + position * span, interp=2, autosmooth=False, mul=.7)
+
+        self.reader = selection.read(lambda pair: self.packed.region(pair[0]), read_slice)
         self.readerBL = IRWinSinc(self.reader, freq=0, order=16)
         self.filter = Biquadx(self.readerBL, freq=self.lowfreq, q=0.7, stages=2)
 
@@ -79,7 +73,6 @@ class Module(MosaiqueSource.SliceSources, BaseModule):
 
 
 Interface = [
-    cfilein(name="table"),
     MosaiqueSource.corpus_input(),
     cgraph(name="env", label="Overall Amplitude", func=[(0,1),(1,1)], col="blue"),
     cslider(name="frequency", label="Base Frequency", min=1, max=1000, init=100, rel="log", unit="Hz", col="red"),

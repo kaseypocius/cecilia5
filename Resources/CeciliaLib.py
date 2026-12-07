@@ -339,8 +339,19 @@ def startCeciliaSound(timer=True, rec=False):
         return
     for index, instance in enumerate(active):
         with instance_context(instance):
+            entry = {
+                'builtin': instance.state.get('builtinModule', False),
+                'module_path': instance.path,
+                'settings': {
+                    'userInputs': getVar('userInputs'),
+                    'userTogglePopups': {w.getName(): w.getValue() for w in instance.state.get('userTogglePopups', ())},
+                },
+            }
+            corpus_inputs = replaced_inputs(entry, is_source=instance.id in session.source_ids)
             for key, info in getVar('userInputs').items():
                 if instance.id not in session.source_ids and key == instance.primary_input:
+                    continue
+                if key in corpus_inputs:
                     continue
                 path = info.get('path') or ''
                 if info.get('optional') and not path:

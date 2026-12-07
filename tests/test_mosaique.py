@@ -272,15 +272,11 @@ class _AudioChecks(unittest.TestCase):
                 cfg = snap['modules'][0]['settings']
                 cfg['userInputs']['manifest']['path'] = str(manifest)
                 cfg['userSliders']['x'] = [-.9, 0]
-                if name in SPECTRAL_PAIR:
-                    cfg['userTogglePopups']['corpusinput'] = 2
                 if name in ('SpectralGate', 'Vectral'):
                     cfg['userSliders']['gthresh'] = [-90, 0]
-                if name == 'SpectralPad':
-                    cfg['userTogglePopups'].update(timbre_a=5, timbre_b=5)
                 if name == 'UltimateWavetable':
                     cfg['userTogglePopups'].update(pitchmode=1, pitchwave=9, ampmode=2, ampwave=9)
-                primary = 'snd' if name in SPECTRAL_SINGLE else None
+                primary = None
                 self.assertIsNone(OfflineRenderDialog._validate_snapshot_inputs(None, snap), module.stem)
 
                 def check_routing(_shell, chain, index):

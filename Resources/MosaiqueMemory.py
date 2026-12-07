@@ -121,7 +121,7 @@ def estimate_module_memory(module, name, channels, sample_rate, width, total_tim
     use_corpus = bool(slots or name not in SPECTRAL)
     if name == 'SpectralPad':
         popups = settings.get('userTogglePopups', {})
-        use_corpus = 5 in (popups.get('timbre_a'), popups.get('timbre_b'))
+        use_corpus = 5 in (popups.get('timbre_a', 5), popups.get('timbre_b', 5))
     corpus = None
     if path and use_corpus and os.path.isfile(path):
         corpus = indexes.get(path) if indexes is not None else None

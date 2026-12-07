@@ -14,8 +14,8 @@ SPECTRAL_SINGLE = ("AddResynth", "BinModulator", "BinWarper", "Shifter", "Spectr
 AXES = ("x", "y", "z")
 
 
-def corpus_input():
-    return cfilein(name="manifest", label="Corpus JSON", file_type="json", corpus=True, optional=True)
+def corpus_input(*, optional=False):
+    return cfilein(name="manifest", label="Corpus JSON", file_type="json", corpus=True, optional=optional)
 
 
 def controls(*, live=True, pair=False, neighbors=1):
@@ -26,7 +26,7 @@ def controls(*, live=True, pair=False, neighbors=1):
                         rate="k" if live else "i", col="green1") for axis in AXES]
     if pair:
         choices.append(cpopup(name="corpusinput", label="Corpus Input", value=["First", "Second", "Both"],
-                              init="Second", rate="i"))
+                              init="Both", rate="i"))
     if live:
         choices += [
             cslider(name="neighbors", label="Neighbors", min=1, max=16, init=neighbors, res="int", half=True, col="green"),
@@ -61,7 +61,7 @@ def replaced_inputs(module, *, is_source):
         return ()
     name = corpus_variant_base(module["module_path"])
     if name in SPECTRAL_PAIR:
-        return paired_inputs(settings.get("userTogglePopups", {}).get("corpusinput", 1))
+        return paired_inputs(settings.get("userTogglePopups", {}).get("corpusinput", 2))
     if name == "WaveScanSynth":
         return ("table",)
     if name == "SinusoidalNoiseResynth":
@@ -331,6 +331,8 @@ class SpectralInputs(SliceSources):
         path, _ = self.getFileinSource("manifest")
         inputs = paired_inputs(self.corpusinput_index) if hasattr(self, "corpusinput_index") else ("snd",)
         if not path or name not in inputs:
+            if not path and not hasattr(self, "corpusinput_index"):
+                raise ValueError("Build or select a Mosaïque corpus in Corpus JSON.")
             return super().addSampler(name, pitch, amp)
         if getattr(self, "spectral_buffer_input", None):
             entry = instance.state["_corpus_spectral_slice"]

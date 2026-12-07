@@ -84,7 +84,7 @@ class Module(MosaiqueSource.SpectralInputs, BaseModule):
         self.fin.wintype = index
         self.fout.wintype = index
 
-Interface = [   csampler(name="snd"), 
+Interface = [   MosaiqueSource.corpus_input(),
                 cgraph(name="env", label="Overall Amplitude", func=[(0,1),(1,1)], col="blue"),
                 cslider(name="low", label="Low Bin Speed", min=0, max=2, init=0.9, rel="lin", unit="x", col="green1"),
                 cslider(name="high", label="High Bin Speed", min=0, max=2, init=1.1, rel="lin", unit="x", col="green2"),
@@ -98,7 +98,4 @@ Interface = [   csampler(name="snd"),
                 cpoly()
           ]
 
-# Serial-chain routing: stream input and optional file assets.
-Chain = {'primary_input': 'snd', 'auxiliary_inputs': ['manifest']}
-
-Interface += [MosaiqueSource.corpus_input(), *MosaiqueSource.controls(live=False, pair=False)]
+Interface += MosaiqueSource.controls(live=False, pair=False)

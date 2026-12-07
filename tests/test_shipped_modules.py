@@ -147,6 +147,8 @@ class ShippedModuleCatalogTests(unittest.TestCase):
 
         synthesis = ('WaveScanSynth', 'WavetableMorph', 'UltimateWavetable', 'SpectralPad',
                      'SinusoidalNoiseResynth')
+        optional_manifest = {'WavetableMorph', 'UltimateWavetable'}
+        pure_corpus = set(SPECTRAL_SINGLE) | {'WaveScanSynth', 'SinusoidalNoiseResynth'}
         for category, names in (('Spectral', SPECTRAL_SINGLE + SPECTRAL_PAIR), ('Synthesis', synthesis)):
             for name in names:
                 with self.subTest(module=name):
@@ -156,6 +158,18 @@ class ShippedModuleCatalogTests(unittest.TestCase):
                     manifest = next(widget for widget in variant.interface if widget['name'] == 'manifest')
                     self.assertEqual(manifest['file_type'], 'json')
                     self.assertTrue(manifest['corpus'])
+                    self.assertEqual(bool(manifest.get('optional')), name in optional_manifest)
+                    input_names = [w['name'] for w in variant.interface if w.get('type') in ('csampler', 'cfilein')]
+                    if name in pure_corpus:
+                        self.assertEqual(input_names, ['manifest'])
+                        self.assertIsNone(variant.metadata)
+                    elif name in SPECTRAL_PAIR:
+                        popup = next(w for w in variant.interface if w.get('name') == 'corpusinput')
+                        self.assertEqual(popup['init'], 'Both')
+                    elif name == 'SpectralPad':
+                        for slot in ('timbre_a', 'timbre_b'):
+                            popup = next(w for w in variant.interface if w.get('name') == slot)
+                            self.assertEqual(popup['init'], 'Corpus Slice')
 
     def test_all_module_interface_widgets_follow_contract(self):
         for rel, inst in self.compiled.items():
@@ -214,7 +228,7 @@ class ShippedModuleCatalogTests(unittest.TestCase):
                 for aux in inst.auxiliary_inputs:
                     self.assertIn(aux, input_names)
                     self.assertNotEqual(aux, inst.primary_input)
-        self.assertGreaterEqual(compatible, 45)
+        self.assertGreaterEqual(compatible, 35)
 
     def test_all_shipped_presets_load_cleanly(self):
         from Resources import constants

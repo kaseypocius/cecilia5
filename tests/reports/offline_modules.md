@@ -1,6 +1,6 @@
 # Shipped module offline audit
 
-109/109 passed all checks; 0 failed; 0 inconclusive (silent). 353.8 seconds. Four previously silent modules also receive audible diagnostic fixtures.
+109/109 passed all checks; 0 failed; 0 inconclusive (silent). 336.1 seconds. Four previously silent modules also receive audible diagnostic fixtures.
 
 44100 Hz, 4 channels, 176417 frames, init settings, absolute tolerance 2e-06.
 
@@ -38,13 +38,13 @@ This covers init settings, not every preset or routing topology. Reproducibility
 | Mosaique/MosaiqueSinusoidalNoiseResynth.c5 | pass |  |
 | Mosaique/MosaiqueSpectralDelay.c5 | pass |  |
 | Mosaique/MosaiqueSpectralFilter.c5 | pass |  |
-| Mosaique/MosaiqueSpectralGate.c5 | pass_with_diagnostic | audible diagnostic: pass; 0.5-second source, 3x amplitude; original init fixture silent; see audible diagnostic |
+| Mosaique/MosaiqueSpectralGate.c5 | pass_with_diagnostic | audible diagnostic: pass; 0.5-second source, 3x amplitude, gate threshold -90 dB; original init fixture silent; see audible diagnostic |
 | Mosaique/MosaiqueSpectralPad.c5 | pass |  |
 | Mosaique/MosaiqueSpectralWarper.c5 | pass | audible diagnostic: pass; 0.5-second source, 3x amplitude |
 | Mosaique/MosaiqueTranspose.c5 | pass |  |
 | Mosaique/MosaiqueUltimateGrainer.c5 | pass |  |
 | Mosaique/MosaiqueUltimateWavetable.c5 | pass |  |
-| Mosaique/MosaiqueVectral.c5 | pass_with_diagnostic | audible diagnostic: pass; 0.5-second source, 3x amplitude; original init fixture silent; see audible diagnostic |
+| Mosaique/MosaiqueVectral.c5 | pass_with_diagnostic | audible diagnostic: pass; 0.5-second source, 3x amplitude, gate threshold -90 dB; original init fixture silent; see audible diagnostic |
 | Mosaique/MosaiqueWaveScanSynth.c5 | pass |  |
 | Mosaique/MosaiqueWavetableMorph.c5 | pass |  |
 | Multiband/MultiBandBeatMaker.c5 | pass |  |

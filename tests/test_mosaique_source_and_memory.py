@@ -116,8 +116,11 @@ class MosaiqueSourceTests(unittest.TestCase):
         self.assertEqual(slot["name"], "manifest")
         self.assertEqual(slot["file_type"], "json")
         self.assertTrue(slot["corpus"])
-        self.assertTrue(slot["optional"])
+        self.assertFalse(slot.get("optional"))
         self.assertTrue(slot["file_only"])
+
+        opt_slot = MosaiqueSource.corpus_input(optional=True)
+        self.assertTrue(opt_slot["optional"])
 
         fixed = MosaiqueSource.controls(live=False)
         fixed_by_name = {ctrl["name"]: ctrl for ctrl in fixed}
@@ -129,7 +132,7 @@ class MosaiqueSourceTests(unittest.TestCase):
         live_by_name = {ctrl["name"]: ctrl for ctrl in live_pair}
         self.assertIn("corpusinput", live_by_name)
         self.assertEqual(live_by_name["corpusinput"]["value"], ["First", "Second", "Both"])
-        self.assertEqual(live_by_name["corpusinput"]["init"], "Second")
+        self.assertEqual(live_by_name["corpusinput"]["init"], "Both")
         self.assertEqual(live_by_name["neighbors"]["init"], 4)
         for name in ("matchrate", "neighbormode", "hold", "matchsource", "bridgeports"):
             self.assertIn(name, live_by_name)
@@ -174,7 +177,11 @@ class MosaiqueSourceTests(unittest.TestCase):
         self.assertEqual(MosaiqueSource.replaced_inputs(mod("Mosaique/MosaiqueTranspose.c5"), is_source=True), ("snd",))
         self.assertEqual(MosaiqueSource.replaced_inputs(mod("Mosaique/MosaiqueTranspose.c5"), is_source=False), ())
 
-        self.assertEqual(MosaiqueSource.replaced_inputs(mod("Mosaique/MosaiqueCrossSynth.c5"), is_source=False), ("snd2",))
+        self.assertEqual(MosaiqueSource.replaced_inputs(mod("Mosaique/MosaiqueCrossSynth.c5"), is_source=False), ("snd1", "snd2"))
+        self.assertEqual(
+            MosaiqueSource.replaced_inputs(mod("Mosaique/MosaiqueCrossSynth.c5", popups={"corpusinput": 1}), is_source=False),
+            ("snd2",),
+        )
         self.assertEqual(
             MosaiqueSource.replaced_inputs(mod("Mosaique/MosaiqueCrossSynth.c5", popups={"corpusinput": 0}), is_source=True),
             ("snd1",),
@@ -272,6 +279,62 @@ class MosaiqueSourceTests(unittest.TestCase):
             self.assertEqual(widget.getValue(), 4)
             fake_lib.showErrorDialog.assert_called_once()
             self.assertEqual(fake_lib.showErrorDialog.call_args[0][0], "Playback RAM budget")
+
+    def test_start_cecilia_sound_skips_audio_prompt_for_corpus_replaced_inputs(self):
+        from Resources import CeciliaLib
+        from Resources.Session import ChainSession, ModuleInstance
+
+        with tempfile.TemporaryDirectory(prefix="cec_play_val_") as tmp:
+            manifest, _, _ = _make_corpus_fixture(Path(tmp))
+            cases = [
+                ("MosaiqueTranspose.c5", {"manifest": {"mode": 0, "path": str(manifest), "file_type": "json"}}, [], None),
+                ("MosaiqueWaveScanSynth.c5", {"manifest": {"mode": 0, "path": str(manifest), "file_type": "json"}}, [], None),
+                ("MosaiqueSinusoidalNoiseResynth.c5", {"manifest": {"mode": 0, "path": str(manifest), "file_type": "json"}}, [], None),
+                ("MosaiqueCrossSynth.c5", {"snd1": {"mode": 0, "path": ""}, "snd2": {"mode": 0, "path": ""}, "manifest": {"mode": 0, "path": str(manifest), "file_type": "json"}}, [], None),
+                ("MosaiqueCrossSynth.c5", {"snd1": {"mode": 0, "path": ""}, "snd2": {"mode": 0, "path": ""}, "manifest": {"mode": 0, "path": str(manifest), "file_type": "json"}}, [_WidgetStub("corpusinput", 1)], "snd1"),
+                ("MosaiqueCrossSynth.c5", {"snd1": {"mode": 0, "path": ""}, "snd2": {"mode": 0, "path": ""}, "manifest": {"mode": 0, "path": str(manifest), "file_type": "json"}}, [_WidgetStub("corpusinput", 0)], "snd2"),
+                ("MosaiqueTranspose.c5", {"manifest": {"mode": 0, "path": "", "file_type": "json"}}, [], "manifest"),
+            ]
+            for filename, user_inputs, popups, expected_prompt in cases:
+                with self.subTest(module=filename, expected_prompt=expected_prompt):
+                    inst = ModuleInstance(str(MOSAIQUE_MODULES / filename), object, [], builtin=True)
+                    inst.state["userInputs"] = copy.deepcopy(user_inputs)
+                    inst.state["userTogglePopups"] = list(popups)
+                    inst.state["currentModuleName"] = Path(filename).stem
+                    chain = ChainSession()
+                    chain.append(inst)
+
+                    prompted = []
+                    fake_cp = SimpleNamespace(
+                        getCfileinFromName=lambda k: SimpleNamespace(label=k, onLoadFile=lambda: False),
+                        resetMeter=Mock(),
+                    )
+                    fake_srv = SimpleNamespace(
+                        isAudioServerRunning=lambda: False,
+                        cleanup_module=Mock(),
+                        shutdown=Mock(),
+                        reinit=Mock(),
+                        boot=Mock(),
+                        loadModule=Mock(return_value=False),
+                    )
+                    with patch.object(CeciliaLib, "session", chain), \
+                         patch.object(CeciliaLib, "getControlPanel", return_value=fake_cp), \
+                         patch.object(CeciliaLib, "resetControls", Mock()), \
+                         patch.object(CeciliaLib, "showErrorDialog", side_effect=lambda title, msg: prompted.append((title, msg))), \
+                         patch.object(CeciliaLib, "getVar", side_effect=lambda name: {
+                             "audioServer": fake_srv,
+                             "userInputs": inst.state["userInputs"],
+                             "currentModuleRef": object(),
+                         }.get(name)):
+                        CeciliaLib.startCeciliaSound()
+
+                    if expected_prompt is None:
+                        self.assertEqual(prompted, [], f"{filename} unexpectedly prompted for audio input: {prompted}")
+                        fake_srv.loadModule.assert_called_once()
+                    else:
+                        self.assertEqual(len(prompted), 1)
+                        self.assertIn(expected_prompt, prompted[0][1])
+                        fake_srv.loadModule.assert_not_called()
 
 
 class MosaiquePackingAndBudgetTests(unittest.TestCase):
@@ -498,7 +561,7 @@ class MosaiqueMemoryTests(unittest.TestCase):
 
             pad_corpus_idx = {}
             pad_corpus, _ = MosaiqueMemory.estimate_module_memory(
-                make_module("SpectralPad", popups={"timbre_a": 5, "timbre_b": 0}),
+                make_module("SpectralPad"),
                 "SpectralPad", 4, 44100, 4, 4.0, 256, routed=False, budget=None, indexes=pad_corpus_idx,
             )
             self.assertIn(str(manifest), pad_corpus_idx)
@@ -657,14 +720,13 @@ class MosaiqueComprehensiveDSPTests(unittest.TestCase):
             ws_high, _ = self._assert_render_ok(wscan_snap(0.9), folder, "wscan_high", mode="single")
             self.assertGreater(float(np.linalg.norm(ws_low_s - ws_high)), 0.1 * float(np.linalg.norm(ws_low_s)))
 
-            # 3. MosaiqueSpectralPad (Corpus timbre A & B): distinct corpus slices + chunk parity
+            # 3. MosaiqueSpectralPad (default Corpus Slice timbres): distinct corpus slices + chunk parity
             def spad_snap(x_val):
                 snap = snapshot(MOSAIQUE_MODULES / "MosaiqueSpectralPad.c5", None)
                 snap["output"].update(totalTime=self.FRAMES / self.SR, nchnls=self.CHANNELS)
                 cfg = snap["modules"][0]["settings"]
                 cfg["userInputs"]["manifest"]["path"] = str(manifest)
                 cfg["userSliders"]["x"] = [x_val, 0]
-                cfg["userTogglePopups"].update(timbre_a=5, timbre_b=5)
                 return snap
 
             sp_low_s, _ = self._assert_render_ok(spad_snap(-0.9), folder, "spad_low", mode="single")
@@ -673,51 +735,37 @@ class MosaiqueComprehensiveDSPTests(unittest.TestCase):
             sp_high, _ = self._assert_render_ok(spad_snap(0.9), folder, "spad_high", mode="single")
             self.assertGreater(float(np.linalg.norm(sp_low_s - sp_high)), 0.05 * float(np.linalg.norm(sp_low_s)))
 
-    def test_spectral_pair_all_corpusinput_modes_and_downstream_chain_routing(self):
+    def test_spectral_pair_all_corpusinput_modes_and_required_manifest_guard(self):
         from check_all_modules import snapshot
 
-        with tempfile.TemporaryDirectory(prefix="cec_mpair_chain_") as tmp:
+        with tempfile.TemporaryDirectory(prefix="cec_mpair_guard_") as tmp:
             folder = Path(tmp)
             manifest, _, _ = _make_corpus_fixture(folder, sr=self.SR, frames_per_slice=16384)
             t = np.arange(self.SR, dtype=np.float64) / self.SR
             ext_wav = folder / "external.wav"
             _write_wav_float32(np.tile(0.3 * np.sin(2 * np.pi * 440 * t), (2, 1)), str(ext_wav), self.SR)
 
-            # All three corpusinput modes on MosaiqueCrossSynth (0=First, 1=Second, 2=Both)
-            for mode_idx, label in ((0, "first"), (1, "second"), (2, "both")):
+            # All three corpusinput modes on MosaiqueCrossSynth (0=First, 1=Second, 2=Both, plus default=Both)
+            for mode_idx, label in ((0, "first"), (1, "second"), (2, "both"), (None, "default_both")):
                 with self.subTest(corpusinput=label):
-                    snap = snapshot(MOSAIQUE_MODULES / "MosaiqueCrossSynth.c5", ext_wav if mode_idx != 2 else None)
+                    snap = snapshot(MOSAIQUE_MODULES / "MosaiqueCrossSynth.c5", ext_wav if mode_idx in (0, 1) else None)
                     snap["output"].update(totalTime=self.FRAMES / self.SR, nchnls=self.CHANNELS)
                     cfg = snap["modules"][0]["settings"]
                     cfg["userInputs"]["manifest"]["path"] = str(manifest)
-                    cfg["userTogglePopups"]["corpusinput"] = mode_idx
+                    if mode_idx is not None:
+                        cfg["userTogglePopups"]["corpusinput"] = mode_idx
                     s_out, _ = self._assert_render_ok(snap, folder, f"xsynth_{label}", mode="single")
                     c_out, _ = self._assert_render_ok(snap, folder, f"xsynth_{label}", mode="chunks")
                     self.assertLessEqual(float(np.max(np.abs(s_out - c_out))), self.TOLERANCE)
 
-            # Downstream serial chain: SuperSaw -> MosaiqueTranspose (with manifest loaded) must process SuperSaw, not corpus
-            def chain_snap(saw_freq):
-                base_saw = snapshot(ROOT / "Resources/modules/Synthesis/SuperSaw.c5", None)
-                base_tr = snapshot(MOSAIQUE_MODULES / "MosaiqueTranspose.c5", None)
-                mod_saw = dict(base_saw["modules"][0], id="saw")
-                mod_saw["settings"]["userSliders"]["frequency"] = [saw_freq, 0]
-                mod_tr = dict(base_tr["modules"][0], id="tr")
-                mod_tr["settings"]["userInputs"]["manifest"]["path"] = str(manifest)
-                mod_tr["settings"]["userSliders"]["transpo"] = [0.0, 0]
-                return {
-                    "source_id": "saw", "source_ids": ["saw"],
-                    "connections": [["saw", "tr"]], "output_connections": ["tr"],
-                    "positions": {"saw": [0, 0], "tr": [120, 0]},
-                    "muted_ids": [], "selected_id": "tr", "view": "graph",
-                    "modules": [mod_saw, mod_tr],
-                    "output": {"totalTime": self.FRAMES / self.SR, "nchnls": self.CHANNELS, "gainSlider": -3.0,
-                               "audioFileType": "wav", "sampSize": 3, "startOffset": 0.0, "plugins": {}, "userGraph": {}},
-                }
-
-            chain_low, _ = self._assert_render_ok(chain_snap(110.0), folder, "chain_110", mode="single")
-            chain_high, _ = self._assert_render_ok(chain_snap(550.0), folder, "chain_550", mode="single")
-            # If MosaiqueTranspose erroneously ignored upstream SuperSaw and read the corpus, both renders would be identical
-            self.assertGreater(float(np.linalg.norm(chain_low - chain_high)), 0.2 * float(np.linalg.norm(chain_low)))
+            # Pure corpus modules reject missing manifest cleanly
+            for mod_name in ("MosaiqueTranspose.c5", "MosaiqueWaveScanSynth.c5", "MosaiqueSinusoidalNoiseResynth.c5"):
+                with self.subTest(missing_manifest=mod_name):
+                    snap = snapshot(MOSAIQUE_MODULES / mod_name, None)
+                    snap["output"].update(totalTime=self.FRAMES / self.SR, nchnls=self.CHANNELS)
+                    summary, job, _ = self._render(snap, folder, f"missing_{Path(mod_name).stem}", mode="single")
+                    self.assertEqual(summary.failed, 1)
+                    self.assertIn("Corpus JSON", job.error or "")
 
     def test_wavetable_variants_deduped_corpus_taps_and_branches(self):
         from check_all_modules import snapshot
@@ -826,6 +874,66 @@ class MosaiqueComprehensiveDSPTests(unittest.TestCase):
             )
             proc = subprocess.run([sys.executable, "-B", "-c", live_script], capture_output=True, text=True)
             self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+
+    def test_real_built_corpus_causally_drives_all_20_mosaique_modules(self):
+        """Build a real corpus with MosaiqueAnalysis.build_corpus and verify all 20 modules genuinely use it with zero audio files loaded."""
+        from Resources import MosaiqueAnalysis
+        from check_all_modules import snapshot
+
+        with tempfile.TemporaryDirectory(prefix="cec_m20_proof_") as tmp:
+            folder = Path(tmp)
+            n = int(0.5 * self.SR)
+            t = np.arange(n, dtype=np.float64) / self.SR
+            specs = [
+                ("a_low.wav", 0.4 * np.sin(2 * np.pi * 220 * t)),
+                ("b_mid.wav", 0.3 * np.sin(2 * np.pi * 880 * t) + 0.15 * np.sin(2 * np.pi * 1760 * t)),
+                ("c_high.wav", 0.25 * np.sin(2 * np.pi * 3520 * t) + 0.15 * np.sin(2 * np.pi * 5280 * t)),
+            ]
+            tonal_dir, silent_dir = folder / "tonal_src", folder / "silent_src"
+            tonal_dir.mkdir()
+            silent_dir.mkdir()
+            for name, mono in specs:
+                with AudioWriter(tonal_dir / name, self.SR, 2, n) as w:
+                    w.write(np.column_stack((mono, mono)))
+                with AudioWriter(silent_dir / name, self.SR, 2, n) as w:
+                    w.write(np.zeros((n, 2)))
+
+            manifest = folder / "real_corpus.json"
+            silent_manifest = folder / "silent_corpus.json"
+            MosaiqueAnalysis.build_corpus([tonal_dir], manifest)
+            MosaiqueAnalysis.build_corpus([silent_dir], silent_manifest)
+            corpus = MosaiqueCorpus.load_corpus(manifest)
+            pts = [(s, np.array(s.xyz)) for s in corpus.slices]
+            slice_a, slice_b, _ = max(
+                ((a, b, float(np.linalg.norm(pa - pb))) for i, (a, pa) in enumerate(pts) for b, pb in pts[i + 1:]),
+                key=lambda item: item[2],
+            )
+
+            modules = sorted(MOSAIQUE_MODULES.glob("*.c5"))
+            self.assertEqual(len(modules), 20)
+            for mod in modules:
+                with self.subTest(module=mod.stem):
+                    def make_snap(man_path, xyz):
+                        snap = snapshot(mod, None)
+                        snap["output"].update(totalTime=self.FRAMES / self.SR, nchnls=self.CHANNELS)
+                        cfg = snap["modules"][0]["settings"]
+                        cfg["userInputs"]["manifest"]["path"] = str(man_path)
+                        cfg["userSliders"]["x"] = [float(xyz[0]), 0]
+                        cfg["userSliders"]["y"] = [float(xyz[1]), 0]
+                        cfg["userSliders"]["z"] = [float(xyz[2]), 0]
+                        return snap
+
+                    a_out, _ = self._assert_render_ok(make_snap(manifest, slice_a.xyz), folder, f"{mod.stem}_a")
+                    b_out, _ = self._assert_render_ok(make_snap(manifest, slice_b.xyz), folder, f"{mod.stem}_b")
+                    s_sum, s_job, s_path = self._render(make_snap(silent_manifest, slice_a.xyz), folder, f"{mod.stem}_s")
+                    self.assertEqual(s_sum.failed, 0, f"{mod.stem} silent corpus failed: {s_job.error}")
+                    s_out = _read_wav_float64(s_path)
+
+                    # 1. Silent corpus must yield silence (proving audio comes from the corpus, not a fallback oscillator)
+                    self.assertLess(float(np.max(np.abs(s_out))), 1e-6, f"{mod.stem} was audible on silent corpus!")
+                    # 2. Moving XYZ from Slice A to Slice B must materially alter the rendered output
+                    rel_diff = float(np.linalg.norm(a_out - b_out)) / float(np.linalg.norm(a_out))
+                    self.assertGreater(rel_diff, 0.25, f"{mod.stem} did not respond to XYZ corpus coordinates")
 
 
 if __name__ == "__main__":

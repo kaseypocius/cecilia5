@@ -89,7 +89,7 @@ class Module(MosaiqueSource.SliceSources, BaseModule):
 Interface = [
     cfilein(name="tablea", label="Wavetable A", optional=True),
     cfilein(name="tableb", label="Wavetable B", optional=True),
-    MosaiqueSource.corpus_input(),
+    MosaiqueSource.corpus_input(optional=True),
     cgraph(name="env", label="Overall Amplitude", func=[(0, 1), (1, 1)], col="blue"),
     cslider(name="frequency", label="Frequency", min=20, max=6000, init=110,
             rel="log", unit="Hz", col="blue"),

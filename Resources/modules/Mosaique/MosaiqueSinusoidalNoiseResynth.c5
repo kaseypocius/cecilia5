@@ -54,15 +54,11 @@ class Module(MosaiqueSource.SliceSources, BaseModule):
     def __init__(self):
         super().__init__()
         corpus = self.open_corpus()
-        frame_limit = None
-        if corpus is not None:
-            entry, = self.fixed_slices(corpus, 1)
-            path, offset = entry.path, entry.start_frame / entry.sample_rate
-            frame_limit = entry.frame_count
-        else:
-            path, offset = self.getFileinSource("recording")
-        if not path:
-            raise ValueError("Open a recording to resynthesize.")
+        if corpus is None:
+            raise ValueError("Build or select a Mosaïque corpus in Corpus JSON.")
+        entry, = self.fixed_slices(corpus, 1)
+        path, offset = entry.path, entry.start_frame / entry.sample_rate
+        frame_limit = entry.frame_count
         analysis = SinusoidalAnalysis.analyze_recording(
             path, offset, int(self.length_value), int(self.fftsize_value), int(self.tracks_value), self.sr,
             frame_limit=frame_limit,
@@ -120,7 +116,6 @@ class Module(MosaiqueSource.SliceSources, BaseModule):
 
 
 Interface = [
-    cfilein(name="recording", label="Recording", help="Open a sound file to analyze.", file_only=True),
     MosaiqueSource.corpus_input(),
     cgraph(name="env", label="Overall Amplitude", func=[(0, 1), (1, 1)], col="blue"),
     cslider(name="partialrate", label="Partial Rate", min=-4, max=4, init=1, half=True, col="blue"),
