@@ -127,7 +127,7 @@ def check_module(path, sound, folder, diagnostic=False):
             '1Corpus': {'audioSourcePath': 'absolute'},
         }), encoding='utf-8')
         snap['modules'][0]['settings']['userInputs']['manifest']['path'] = str(manifest)
-    if diagnostic and path.stem in ('SpectralGate', 'Vectral'):
+    if diagnostic and path.stem.removeprefix('Mosaique') in ('SpectralGate', 'Vectral'):
         snap['modules'][0]['settings']['userSliders']['gthresh'] = [-90, 0, None, 1]
     single = None
     try:
@@ -229,7 +229,7 @@ def main():
                     diag = check_module(path, diagnostic_source, work, diagnostic=True)
                     row['diagnostic'] = diag
                     row['diagnostic_fixture'] = '0.5-second source, 3x amplitude' + (
-                        ', gate threshold -90 dB' if path.stem in ('SpectralGate', 'Vectral') else '')
+                        ', gate threshold -90 dB' if path.stem.removeprefix('Mosaique') in ('SpectralGate', 'Vectral') else '')
                     if row['status'] == 'inconclusive':
                         row['status'] = 'pass_with_diagnostic' if diag['status'] == 'pass' else diag['status']
                     elif diag['status'] == 'fail':

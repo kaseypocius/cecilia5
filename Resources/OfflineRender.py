@@ -1438,6 +1438,9 @@ class _HeadlessRenderWorker:
             if not instances:
                 raise RuntimeError("No active module connected to Output.")
             signals = {}
+            self.srv_shell._corpus_scratch_dir = scratch_dir
+            self.srv_shell._check_corpus_memory(instances, offline=True, budget=spec.get("memory_budget_bytes"),
+                                                report=reporter.prepare)
             self.srv_shell._plan_spectral_analysis(instances, reporter.prepare)
             analysis = self.srv_shell.analysis_warmup
             # Build the fade before its consumers. Creating it after an output
@@ -2287,9 +2290,10 @@ class _WorkerPool:
             try:
                 if reservations is not None:
                     from .RenderMemory import estimate_snapshot_memory, MIB
-                    estimate = (estimate_snapshot_memory(spec['snapshot'],
-                                int(spec.get('nchnls_override') or spec['snapshot']['output']['nchnls']), spec.get('sr'))
-                                if cmd == 'render' else 256*MIB)
+                    estimate = spec.get('memory_estimate_bytes', 256*MIB)
+                    if cmd == 'render' and 'memory_estimate_bytes' not in spec:
+                        estimate = estimate_snapshot_memory(spec['snapshot'],
+                            int(spec.get('nchnls_override') or spec['snapshot']['output']['nchnls']), spec.get('sr'))
                     amount = reservations.acquire(estimate, cancel_event)
                 handle = self._acquire(cancel_event)
                 with self._handles_lock:
@@ -2488,13 +2492,15 @@ class OfflineRenderManager:
 
     def _run_coordinator(self, jobs: List[RenderJob]):
         t_start = time.perf_counter()
+        from .MosaiqueMemory import has_corpus_modules
         from .RenderMemory import (render_memory_budget, estimate_snapshot_memory,
-                                   worker_limit, batch_worker_limit, process_rss, MemoryReservations)
+                                   worker_limit, batch_worker_limit, process_rss, MemoryReservations, WORKER_BASE_BYTES)
         total_jobs = len(jobs)
         pool = None
         checking_inputs = True
         memory_budget = memory_worker_limit = None
         memory_estimates = []
+        memory_errors = {}
         idle_worker = {"active": False, "label": "Idle", "fraction": 0.0}
         worker_states = {0: dict(idle_worker)}
         job_progress = [0.0] * total_jobs
@@ -2627,6 +2633,13 @@ class OfflineRenderManager:
             sr = int(self.settings.sr)
             buffersize = int(self.settings.buffersize)
 
+            if job_idx in memory_errors:
+                job.status = "Error"
+                job.error = memory_errors[job_idx]
+                job.elapsed = time.perf_counter() - j_t0
+                notify_job(job_idx)
+                return
+
             if memory_estimates[job_idx] > memory_budget and not rss_monitoring_available:
                 job.status = "Error"
                 job.error = ("Offline input tables exceed the render memory budget "
@@ -2650,6 +2663,11 @@ class OfflineRenderManager:
             notify_job(job_idx)
 
             def submit_render(spec, fractions, index=0, part="", ceiling=0.98):
+                # Chunk and branch workers compile the same active graph.
+                # Reuse its estimate so they do not all scan the corpus index
+                # in the coordinator before acquiring their reservations.
+                spec["memory_estimate_bytes"] = memory_estimates[job_idx]
+                spec["memory_budget_bytes"] = memory_budget
                 return pool.submit_task(
                     "render", spec, self.cancel_event,
                     on_progress=lambda widx, ev: handle_render_progress(
@@ -2984,15 +3002,30 @@ class OfflineRenderManager:
                 hb_thread = threading.Thread(target=_heartbeat, daemon=True, name="CeciliaOfflineHeartbeat")
                 hb_thread.start()
             rss_monitoring_available = process_rss(os.getpid()) is not None
-            for job in jobs:
+            for index, job in enumerate(jobs):
                 if self.cancel_event.is_set():
                     raise InterruptedError("Render cancelled.")
                 channels = int(self.settings.nchnls or job.snapshot["output"]["nchnls"])
-                memory_estimates.append(estimate_snapshot_memory(job.snapshot, channels, self.settings.sr))
+                snapshot = job.snapshot
+                try:
+                    if has_corpus_modules(snapshot):
+                        output = dict(snapshot["output"], bufferSize=self.settings.buffersize)
+                        if job.duration_override:
+                            output['totalTime'] = job.duration_override
+                        snapshot = dict(snapshot, output=output)
+                        estimate = estimate_snapshot_memory(snapshot, channels, self.settings.sr,
+                                                            corpus_budget=memory_budget)
+                    else:
+                        estimate = estimate_snapshot_memory(snapshot, channels, self.settings.sr)
+                except MemoryError as error:
+                    memory_errors[index] = str(error)
+                    estimate = WORKER_BASE_BYTES
+                memory_estimates.append(estimate)
             independent = all(self._choose_single_strategy(job, total_jobs) == "single" for job in jobs)
             limit_function = batch_worker_limit if independent and total_jobs > 1 else worker_limit
             requested_threads = max(1, int(self.settings.num_threads))
-            num_threads = limit_function(memory_estimates, requested_threads, memory_budget)
+            runnable = [estimate for idx, estimate in enumerate(memory_estimates) if idx not in memory_errors]
+            num_threads = limit_function(runnable, requested_threads, memory_budget)
             usable_threads = min(requested_threads, max(1, total_jobs)) if independent else requested_threads
             memory_worker_limit = num_threads if num_threads < usable_threads else None
             num_threads = min(num_threads, usable_threads)

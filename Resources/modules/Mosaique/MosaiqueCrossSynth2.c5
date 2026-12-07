@@ -74,6 +74,7 @@ class Module(MosaiqueSource.SpectralInputs, BaseModule):
     def prefilttype(self, index, value):
         self.snd2_filt.type = index
 
+    @MosaiqueSource.guard_fft_resize
     def fftsize(self, index, value):
         newsize = int(value)
         self.fade.value = 0
@@ -87,6 +88,7 @@ class Module(MosaiqueSource.SpectralInputs, BaseModule):
         time.sleep(.05)
         self.fade.value = 1
 
+    @MosaiqueSource.guard_fft_resize
     def overlaps(self, index, value):
         olaps = int(value)
         self.fade.value = 0

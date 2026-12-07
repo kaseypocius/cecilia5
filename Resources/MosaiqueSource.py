@@ -2,6 +2,7 @@
 
 import os
 import random
+from functools import wraps
 
 from . import MosaiqueBridge, MosaiqueCorpus, MosaiqueGranular
 from .API_interface import cfilein, cgen, cpopup, cslider, ctoggle
@@ -76,6 +77,13 @@ def initial_matches(corpus, state, count):
     return tuple(entry for entry, _ in corpus.nearest(point, count, warp_axes=warp))
 
 
+def prepared_corpus(state, path):
+    checked = state.pop('_prepared_corpus', None)
+    if checked is not None and checked[0] == path:
+        return checked[1]
+    return MosaiqueCorpus.load_corpus(path)
+
+
 def prepare_spectral_slice(instance, report=None):
     """Resolve one bounded source before planning a spectral-history warmup."""
     path = instance.state["userInputs"].get("manifest", {}).get("path")
@@ -83,7 +91,7 @@ def prepare_spectral_slice(instance, report=None):
         return None
     if report is not None:
         report("Reading corpus index")
-    corpus = MosaiqueCorpus.load_corpus(path)
+    corpus = prepared_corpus(instance.state, path)
     return initial_matches(corpus, instance.state, 1)[0]
 
 
@@ -190,10 +198,12 @@ class SliceSelection:
 
 class SliceSources:
     def open_corpus(self):
+        from .audio import CeciliaLib
+
         path, _ = self.getFileinSource("manifest")
         if path:
             self.reportPreparation("Reading corpus index")
-            return MosaiqueCorpus.load_corpus(path)
+            return prepared_corpus(CeciliaLib.moduleOwner().state, path)
         return None
 
     def live_slices(self, corpus, *, minimum_neighbors=1):
@@ -236,12 +246,13 @@ class SliceSources:
 
 class PackedSlices:
     def __init__(self, module, corpus):
-        from .audio import SndTable
+        from .audio import CeciliaLib, SndTable
 
         channels = min(module.nchnls, max(entry.channels for entry in corpus.slices))
         self.bank = MosaiqueGranular.CorpusBank(corpus, channels=channels)
+        scratch_dir = getattr(CeciliaLib.getVar('audioServer'), '_corpus_scratch_dir', None)
         self.table = self.bank.load_table(SndTable, module.sr, progress=module.reportPreparation,
-                                          detail="Loading corpus slice table")
+                                          detail="Loading corpus slice table", scratch_dir=scratch_dir)
 
     def region(self, entry):
         return [self.bank.offset(entry) / self.bank.frames, max(0, entry.frame_count - 1) / self.bank.frames,
@@ -257,6 +268,55 @@ def loop_region(table, region):
     fade = Clip(phase * edge, min=0, max=1) * Clip((1 - phase) * edge, min=0, max=1)
     position = start + Clip(phase * (span + 1 / table.getSize()), min=0, max=span)
     return Pointer2(table, position, interp=2, autosmooth=False, mul=fade), phase
+
+
+def guard_fft_resize(method):
+    """Leave the current live FFT installed if replacement buffers won't fit."""
+    control = method.__name__
+
+    @wraps(method)
+    def resize(module, index, value):
+        from .audio import CeciliaLib
+        from .MosaiqueMemory import processor_name, spectral_bytes
+        from .RenderMemory import process_rss, require_memory, sample_width
+
+        engine = CeciliaLib.getVar('audioServer')
+        analyzer = getattr(module, 'fin', None)
+        if analyzer is None:
+            analyzer = module.fin1
+        size, overlaps = int(analyzer.size), int(analyzer.overlaps)
+        requested = (int(value), overlaps) if control == 'fftsize' else (size, int(value))
+        if requested == (size, overlaps):
+            return
+        reservation = getattr(engine, '_live_corpus_memory', None)
+        if reservation is None:
+            return method(module, index, value)
+
+        budget, allocated, baseline = reservation
+        context = module._cecilia_owner
+        name = processor_name(context.path)
+        channels = max(len(getattr(module, attr, ())) for attr in ('snd', 'snd1', 'snd2'))
+        width = sample_width()
+        delay = getattr(getattr(module, 'dls', None), '_maxdelay', 0)
+        previous = spectral_bytes(name, size, overlaps, channels, module.sr, width, delay=delay)
+        replacement = spectral_bytes(name, *requested, channels, module.sr, width, delay=delay)
+        resident = process_rss(os.getpid())
+        growth = max(0, resident - baseline) if resident is not None and baseline is not None else 0
+        try:
+            require_memory(replacement, budget - max(allocated, growth), 'Mosaïque FFT resize')
+        except MemoryError as error:
+            widget = next(widget for widget in context.state['userTogglePopups'] if widget.getName() == control)
+            previous_index = getattr(module, control + '_index')
+            if hasattr(widget, 'setValue'):
+                widget.setValue(previous_index)
+            CeciliaLib.showErrorDialog('Playback RAM budget', str(error))
+            return
+
+        method(module, index, value)
+        setattr(module, control + '_index', index)
+        engine._live_corpus_memory = (budget, allocated - previous + replacement, baseline)
+
+    return resize
 
 
 class SpectralInputs(SliceSources):

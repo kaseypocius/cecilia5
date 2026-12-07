@@ -500,8 +500,15 @@ class _AudioChecks(unittest.TestCase):
                 start = bank.offset(corpus.get(1, index))
                 np.testing.assert_allclose(mono[start:start + length], segment.mean(axis=1), atol=3e-8, rtol=0)
                 np.testing.assert_array_equal(mono[[start - 1, start + length]], 0)
-            self.assertEqual(estimate_snapshot_memory(granular_snapshot(path), CHANNELS),
-                             256 * 1024**2 + bank.frames * 4 * 2)
+            from Resources.MosaiqueMemory import PACK_SCRATCH, _index_bytes
+            expected_bytes = (
+                256 * 1024**2
+                + _index_bytes(corpus)
+                + (24 * CHANNELS + 16) * 512 * 4
+                + 2 * bank.frames * 4
+                + PACK_SCRATCH
+            )
+            self.assertEqual(estimate_snapshot_memory(granular_snapshot(path), CHANNELS), expected_bytes)
 
     def check_granular_local_offline_live_and_automation(self):
         import numpy as np

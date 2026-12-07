@@ -1593,6 +1593,50 @@ class CeciliaChaosModPlugin(CeciliaPlugin):
             self.out.interp = 1
 
 class AudioServer():
+    def _check_corpus_memory(self, instances, *, offline=False, budget=None, report=None):
+        """Check the active graph before constructing corpus tables or history."""
+        from .MosaiqueMemory import processor_name
+        from .RenderMemory import (WORKER_BASE_BYTES, estimate_snapshot_memory,
+                                   process_rss, render_memory_budget, require_memory)
+
+        if not any(processor_name(instance.path) for instance in instances):
+            return
+        if report is not None:
+            report('Checking corpus memory')
+
+        resident = process_rss(os.getpid())
+        budget = render_memory_budget() if budget is None else budget
+        # Offline limits cover worker RSS. During playback the application is
+        # already running, so apply the budget to additional DSP allocations.
+        available = max(0, budget - (resident or 0)) if offline else budget
+        modules = []
+        for instance in instances:
+            state = instance.state
+            modules.append({
+                'id': instance.id, 'module_path': instance.path, 'builtin': state['builtinModule'],
+                'settings': {
+                    'userInputs': state['userInputs'],
+                    'userSliders': {widget.getName(): [widget.getValue(), widget.getPlay()]
+                                    for widget in state['userSliders']},
+                    'userTogglePopups': {widget.getName(): widget.getValue()
+                                         for widget in state['userTogglePopups']},
+                },
+            })
+        connections = CeciliaLib.session.connections
+        active = {instance.id for instance in instances}
+        snapshot = {'modules': modules, 'connections': [(a, b) for a, b in connections if a in active and b in active],
+                    'output': {'totalTime': CeciliaLib.getVar('totalTime'), 'bufferSize': self.server.getBufferSize()}}
+        indexes = {}
+        estimate = estimate_snapshot_memory(snapshot, CeciliaLib.getVar('nchnls'), CeciliaLib.getVar('sr'),
+                                            corpus_budget=available, corpus_indexes=indexes) - WORKER_BASE_BYTES
+        require_memory(estimate, available, 'Mosaïque audio graph')
+        for instance in instances:
+            path = instance.state['userInputs'].get('manifest', {}).get('path')
+            if path in indexes:
+                instance.state['_prepared_corpus'] = (path, indexes[path])
+        if not offline:
+            self._live_corpus_memory = (budget, estimate, resident)
+
     def _plan_spectral_analysis(self, instances, report=None):
         """Separate file-buffer analysis time from the audible performance clock."""
         self.analysis_warmup = 0.0
@@ -1969,6 +2013,8 @@ class AudioServer():
             del self.analysis_call
         self.analysis_warmup = self.analysis_control_start = 0.0
         self.analysis_readers = []
+        self._live_corpus_memory = None
+        self._corpus_scratch_dir = None
         self.moduleMuteSignals = {}
         try:
             del self.recorder
@@ -2008,6 +2054,7 @@ class AudioServer():
         except:
             pass
         for instance in reversed(CeciliaLib.session.modules):
+            instance.state.pop('_prepared_corpus', None)
             module = instance.state['currentModule']
             if module is not None:
                 try:
@@ -2031,6 +2078,7 @@ class AudioServer():
             if not instances:
                 raise ValueError('Connect the source to Output before playback.')
             from .Session import mix_signals
+            self._check_corpus_memory(instances)
             self._plan_spectral_analysis(instances)
             if self.analysis_warmup:
                 fade = CeciliaLib.getVar('globalFade')
@@ -2073,9 +2121,12 @@ class AudioServer():
             return True
         except Exception as error:
             self.cleanup_module()
-            name = instance.state['currentModuleName'] if 'instance' in locals() else 'validation'
-            CeciliaLib.showErrorDialog('Graph runtime error',
-                                      'Could not build %s: %s\n\n%s' % (name, error, traceback.format_exc()))
+            if isinstance(error, MemoryError):
+                CeciliaLib.showErrorDialog('Playback RAM budget', str(error))
+            else:
+                name = instance.state['currentModuleName'] if 'instance' in locals() else 'validation'
+                CeciliaLib.showErrorDialog('Graph runtime error',
+                                           'Could not build %s: %s\n\n%s' % (name, error, traceback.format_exc()))
             CeciliaLib.resetControls()
             return False
 

@@ -12,6 +12,13 @@ import sys
 import threading
 
 MIB = 1024**2
+WORKER_BASE_BYTES = 256 * MIB
+
+
+def require_memory(required, available, operation):
+    if required > available:
+        raise MemoryError(f'{operation} exceeds the RAM budget '
+                          f'({required/MIB:,.1f} MiB needed, {max(0, available)/MIB:,.1f} MiB available).')
 
 
 def render_memory_budget():
@@ -131,27 +138,44 @@ def delay_buffer_seconds(maximum, values, sample_rate):
         return maximum
 
 
-def estimate_snapshot_memory(snapshot, output_channels, sample_rate=None):
-    """Include decoded inputs, mono cfilein replication, and native-copy headroom."""
-    from .AudioFileIO import AudioReader
-    from .MosaiqueSource import SPECTRAL_PAIR, SPECTRAL_SINGLE, corpus_variant_base
-    # File encoding (16/24/32-bit PCM) does not determine native table precision.
-    # Normal pyo tables are float32; pyo64 tables use float64. Keep the larger
-    # analysis/IR allowances until those module-specific buffers are measured.
-    sample_bytes = 4
+def sample_width():
+    """Native pyo sample width, independent of the output file encoding."""
     lib = sys.modules.get('Resources.CeciliaLib')
     if lib is not None:
         try:
             if lib.getVar('samplePrecision') == '64 bit':
-                sample_bytes = 8
+                return 8
         except (AttributeError, KeyError):
             pass
+    return 4
+
+
+def estimate_snapshot_memory(snapshot, output_channels, sample_rate=None, *, corpus_budget=None, corpus_indexes=None):
+    """Estimate decoded inputs, DSP buffers, and per-worker headroom."""
+    from .AudioFileIO import AudioReader
+    from .MosaiqueMemory import estimate_module_memory, processor_name
+
+    sample_bytes = sample_width()
     working_set = 0
-    rate = int(sample_rate or snapshot.get('output', {}).get('sr', 44100))
+    output = snapshot.get('output', {})
+    rate = int(sample_rate or output.get('sr', 44100))
+    duration = float(output.get('totalTime', 1.0))
+    buffer_size = int(output.get('bufferSize', 512))
+    routed_ids = {destination for _, destination in snapshot.get('connections', ())}
     for module in snapshot.get('modules',[]):
         path = module.get('module_path', '')
         module_name = os.path.basename(path)
-        corpus_base = corpus_variant_base(path)
+        corpus_name = processor_name(path)
+        counted = set()
+        if corpus_name:
+            try:
+                used, counted = estimate_module_memory(module, corpus_name, output_channels, rate, sample_bytes,
+                    duration, buffer_size, routed=module.get('id') in routed_ids,
+                    budget=corpus_budget, indexes=corpus_indexes)
+                working_set += used
+            except (OSError, ValueError, RuntimeError):
+                # Let the graph report invalid asset data with its module context.
+                counted = {'manifest'}
         # Delay capacity grows with output sample rate/channel count, even for
         # a tiny input. Include the largest fixed delay banks in shipped modules.
         delay_seconds = {'4Delays.c5': 20, 'DelayMod.c5': 20,
@@ -171,50 +195,19 @@ def estimate_snapshot_memory(snapshot, output_channels, sample_rate=None):
             delay_seconds = 4*delay_buffer_seconds(15, values, rate)
         working_set += int(delay_seconds*rate*output_channels*sample_bytes)
         for name, slot in module.get('settings',{}).get('userInputs',{}).items():
+            if name in counted:
+                continue
             path = slot.get('path')
             if int(slot.get('mode',0)) != 0 or not path or not os.path.isfile(path):
                 continue
             try:
-                if module_name == 'MosaiqueConcat.c5' and name == 'manifest':
-                    from .MosaiqueCorpus import load_corpus
-
-                    files = load_corpus(path).audio_files
-                    working_set += sum(info.frames * info.channels * sample_bytes * 2 for info in files.values())
-                    continue
-                if module_name == 'MosaiqueUltimateGrainer.c5' and name == 'manifest':
-                    from .MosaiqueCorpus import load_corpus
-                    from .MosaiqueGranular import CorpusBank
-
-                    bank = CorpusBank(load_corpus(path))
-                    working_set += bank.frames * sample_bytes * 2
-                    continue
-                if name == 'manifest' and corpus_base in (*SPECTRAL_SINGLE, *SPECTRAL_PAIR, 'WaveScanSynth',
-                                                          'WavetableMorph', 'UltimateWavetable'):
-                    from .MosaiqueCorpus import load_corpus
-                    from .MosaiqueGranular import CorpusBank
-
-                    corpus = load_corpus(path)
-                    if corpus_base in ('WavetableMorph', 'UltimateWavetable'):
-                        from .Wavetable import HARMONIC_BANDS, TABLE_SIZE
-
-                        # Harmonic data, native matrices, and one temporary
-                        # double-precision bank with its Python-list copy.
-                        row_bytes = (HARMONIC_BANDS[-1] + 1) * 16 + (TABLE_SIZE + 1) * (5 * sample_bytes + 56)
-                        working_set += len(corpus.slices) * row_bytes
-                    elif corpus_base in ('BinWarper', 'SpectralWarper'):
-                        working_set += max(entry.frame_count * entry.channels * 24 for entry in corpus.slices)
-                    else:
-                        channels = min(output_channels, max(entry.channels for entry in corpus.slices))
-                        bank = CorpusBank(corpus, channels=channels)
-                        working_set += bank.frames * channels * sample_bytes * 2
-                    continue
                 with AudioReader(path) as source:
                     info = source.info
                 frames = max(0, info.frames-int(float(slot.get('off'+name,0))*info.sample_rate))
                 channels = output_channels if info.channels == 1 and slot.get('type') == 'cfilein' else info.channels
                 copies = 2
                 native_bytes = sample_bytes
-                if module_name in ('BinWarper.c5', 'SpectralWarper.c5') or corpus_base in ('BinWarper', 'SpectralWarper'):
+                if module_name in ('BinWarper.c5', 'SpectralWarper.c5'):
                     # Full-input spectral histories exist for every output stream.
                     channels = max(channels, output_channels)
                     copies = 3
@@ -227,7 +220,7 @@ def estimate_snapshot_memory(snapshot, output_channels, sample_rate=None):
                 working_set += frames*channels*native_bytes*copies
             except (OSError,ValueError,RuntimeError):
                 continue # normal worker error reporting handles an unreadable file
-    return 256*MIB + working_set
+    return WORKER_BASE_BYTES + working_set
 
 
 def worker_limit(estimates, requested, budget):

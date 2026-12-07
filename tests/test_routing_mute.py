@@ -4,6 +4,7 @@ import copy
 from pathlib import Path
 from types import SimpleNamespace
 import tempfile
+import traceback
 import unittest
 from unittest.mock import Mock
 
@@ -66,11 +67,12 @@ class RoutingMuteTests(unittest.TestCase):
                    if isinstance(node, ast.FunctionDef) and node.name in ('loadChain', '_plan_spectral_analysis')]
         self.lib = SimpleNamespace(session=self.graph, getVar=lambda name: 2,
                                    showErrorDialog=Mock(), resetControls=Mock())
-        namespace = {'__package__': 'Resources', 'CeciliaLib': self.lib,
+        namespace = {'__package__': 'Resources', 'CeciliaLib': self.lib, 'traceback': traceback,
                      'instance_context': instance_context, 'Sig': Signal, 'SigTo': Signal, 'Interp': interpolate,
                      'Mix': lambda value, voices: value}
         exec(compile(ast.Module(body=methods, type_ignores=[]), '<audio builder>', 'exec'), namespace)
-        server = SimpleNamespace(cleanup_module=Mock(), moduleMuteSignals={}, runtimeModules=[], _loadOutputPlugins=Mock())
+        server = SimpleNamespace(cleanup_module=Mock(), moduleMuteSignals={}, runtimeModules=[],
+                                 _loadOutputPlugins=Mock(), _check_corpus_memory=Mock())
         server._plan_spectral_analysis = lambda instances: namespace['_plan_spectral_analysis'](server, instances)
         self.assertTrue(namespace['loadChain'](server))
         self.lib.showErrorDialog.assert_not_called()

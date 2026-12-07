@@ -4,7 +4,7 @@ from collections import defaultdict
 
 import numpy as np
 
-from .AudioFileIO import AudioReader
+from .AudioFileIO import AudioReader, BLOCK_SAMPLES
 from .constants import FFT_SIZES, MAX_FFT_SIZE
 
 
@@ -23,8 +23,12 @@ BUILTIN_PARTIALS = (
 
 def _read_cycle(source, start, length, progress=None):
     if length <= MAX_FFT_SIZE:
-        source.seek(start)
-        return source.read(length)[:, 0]
+        cycle = np.empty(length)
+        position = 0
+        for block in source.blocks(start, length):
+            cycle[position:position + len(block)] = block[:, 0]
+            position += len(block)
+        return cycle
 
     # Average a long single cycle into phase bins using bounded reads.
     bins = MAX_FFT_SIZE
@@ -101,7 +105,7 @@ def load_wavetable(module):
 class WavetableBank:
     """One set of band-limited matrices shared by all oscillators and voices."""
 
-    def __init__(self, harmonics, sample_rate, *, progress=None):
+    def __init__(self, harmonics, sample_rate, *, progress=None, bounded_fft=False):
         # Use the precision selected by Cecilia's audio server.
         from .audio import NewMatrix
 
@@ -121,15 +125,25 @@ class WavetableBank:
         self.matrices = []
         if progress is not None:
             progress(0.0)
-        full_bank = np.fft.irfft(harmonics, n=TABLE_SIZE, axis=1)
-        peak = max(float(np.max(np.abs(full_bank))), np.finfo(float).tiny)
+        if bounded_fft:
+            peak = max(float(np.max(np.abs(block))) for block in _wave_blocks(harmonics))
+        else:
+            full_bank = np.fft.irfft(harmonics, n=TABLE_SIZE, axis=1)
+            peak = float(np.max(np.abs(full_bank)))
+        peak = max(peak, np.finfo(float).tiny)
         for count in bands:
-            waves = (full_bank if count == bands[-1]
-                     else np.fft.irfft(harmonics[:, :count + 1], n=TABLE_SIZE, axis=1))
-            # Preserve the current row at the phase wrap instead of reading
-            # the adjacent wavetable frame's first sample.
-            periodic = np.concatenate((waves, waves[:, :1]), axis=1)
-            self.matrices.append((count, NewMatrix(self.width, self.rows, (periodic / peak).tolist())))
+            partials = harmonics[:, :count + 1]
+            if bounded_fft:
+                # pyo requires Python rows for one complete matrix. Keep the
+                # FFT arrays and normalization copies to one block of rows.
+                rows = []
+                for waves in _wave_blocks(partials):
+                    rows.extend(_periodic_rows(waves, peak))
+            else:
+                waves = full_bank if count == bands[-1] else np.fft.irfft(partials, n=TABLE_SIZE, axis=1)
+                rows = _periodic_rows(waves, peak)
+            self.matrices.append((count, NewMatrix(self.width, self.rows, rows)))
+            del rows
             if progress is not None:
                 progress(len(self.matrices) / len(bands))
 
@@ -151,29 +165,52 @@ class WavetableBank:
         return signal
 
 
+def _wave_blocks(harmonics):
+    rows_per_block = max(1, BLOCK_SAMPLES // TABLE_SIZE)
+    for start in range(0, len(harmonics), rows_per_block):
+        yield np.fft.irfft(harmonics[start:start + rows_per_block], n=TABLE_SIZE, axis=1)
+
+
+def _periodic_rows(waves, peak):
+    # Preserve each row's phase wrap independently of the next row.
+    return (np.concatenate((waves, waves[:, :1]), axis=1) / peak).tolist()
+
+
+def corpus_cycles(corpus, frame_size):
+    """Group equivalent cycles and keep every slice ID available for matching."""
+    limit = None if frame_size == "Single Cycle" else int(frame_size)
+    groups = defaultdict(list)
+    for entry in corpus.slices:
+        length = entry.frame_count if limit is None else min(limit, entry.frame_count)
+        groups[entry.path, entry.start_frame, length].append(entry)
+    return groups
+
+
 class CorpusWavetableBank:
     """One band-limited cycle per slice, morphing between neighboring matches."""
 
     def __init__(self, module, corpus, frame_size):
-        self.selection = module.live_slices(corpus)
-        self.rows = {entry: index / max(1, len(corpus.slices) - 1) for index, entry in enumerate(corpus.slices)}
-        ranges = defaultdict(dict)
-        for row, entry in enumerate(corpus.slices):
-            length = entry.frame_count if frame_size == "Single Cycle" else min(int(frame_size), entry.frame_count)
-            ranges[entry.path].setdefault((entry.start_frame, length), []).append(row)
+        from itertools import groupby
 
-        harmonics = np.zeros((len(corpus.slices), HARMONIC_BANDS[-1] + 1), dtype=np.complex128)
+        groups = corpus_cycles(corpus, frame_size)
+        # Keep each source open while its ranges are read; all IDs referring
+        # to the same waveform share one native row.
+        ordered = sorted(groups, key=lambda key: key[0])
+        self.rows = {}
+        harmonics = np.zeros((len(groups), HARMONIC_BANDS[-1] + 1), dtype=np.complex128)
         module.reportPreparation("Reading corpus wavetable cycles", 0.0)
-        completed = 0
-        for path, spans in ranges.items():
+        for path, rows in groupby(enumerate(ordered), key=lambda item: item[1][0]):
             with AudioReader(path) as source:
-                for (start, length), rows in spans.items():
+                for row, key in rows:
+                    _, start, length = key
                     spectrum = _cycle_harmonics(_read_cycle(source, start, length), path)
-                    harmonics[rows, :len(spectrum)] = spectrum
-                    completed += len(rows)
-                    module.reportPreparation("Reading corpus wavetable cycles", completed / len(corpus.slices))
-        self.bank = WavetableBank(harmonics, module.sr,
+                    harmonics[row, :len(spectrum)] = spectrum
+                    position = row / max(1, len(groups) - 1)
+                    self.rows.update((entry, position) for entry in groups[key])
+                    module.reportPreparation("Reading corpus wavetable cycles", (row + 1) / len(groups))
+        self.bank = WavetableBank(harmonics, module.sr, bounded_fft=True,
                                   progress=lambda fraction: module.reportPreparation("Building corpus wavetables", fraction))
+        self.selection = module.live_slices(corpus)
 
     def read(self, phase, position, frequency):
         from .audio import Interp

@@ -55,6 +55,7 @@ class Module(MosaiqueSource.SpectralInputs, BaseModule):
         self.fade = SigTo(value=1, time=.05, init=1)
         self.out = Sig(self.fout, mul=self.fade)
 
+    @MosaiqueSource.guard_fft_resize
     def fftsize(self, index, value):
         newsize = int(value)
         self.fade.value = 0
@@ -63,6 +64,7 @@ class Module(MosaiqueSource.SpectralInputs, BaseModule):
         time.sleep(.05)
         self.fade.value = 1
 
+    @MosaiqueSource.guard_fft_resize
     def overlaps(self, index, value):
         olaps = int(value)
         self.fade.value = 0

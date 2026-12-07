@@ -1,0 +1,832 @@
+"""Direct unit and DSP tests for MosaiqueSource, MosaiqueMemory, concat_banks, corpus_cycles, and Mosaique module modes."""
+
+import copy
+import json
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+os.environ["HOME"] = "/tmp"
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+if str(ROOT / "tests") not in sys.path:
+    sys.path.insert(0, str(ROOT / "tests"))
+
+import numpy as np
+
+from Resources import MosaiqueCorpus, MosaiqueGranular, MosaiqueMemory, MosaiqueSource, Wavetable
+from Resources.AudioFileIO import AudioReader, AudioWriter
+from Resources.OfflineRender import (
+    OfflineRenderManager,
+    RenderJob,
+    RenderSettings,
+    _read_wav_float64,
+    _write_wav_float32,
+    apply_sound_to_snapshot,
+)
+
+
+def _dsp_available():
+    if os.environ.get("CECILIA_DSP_TESTS") != "1":
+        return False
+    try:
+        import pyo  # noqa: F401
+        return True
+    except Exception:
+        return False
+
+
+DSP_AVAILABLE = _dsp_available()
+MOSAIQUE_MODULES = ROOT / "Resources/modules/Mosaique"
+
+
+def _make_corpus_fixture(folder, *, sr=44100, frames_per_slice=4096):
+    t = np.arange(frames_per_slice, dtype=np.float64) / sr
+    seg_a = np.column_stack((0.3 * np.sin(2 * np.pi * 220 * t), 0.3 * np.sin(2 * np.pi * 225 * t)))
+    seg_b = np.column_stack((0.3 * np.sin(2 * np.pi * 660 * t), 0.3 * np.sin(2 * np.pi * 665 * t)))
+    wav_a = folder / "slice_a.wav"
+    wav_b = folder / "slice_b.wav"
+    with AudioWriter(wav_a, sr, 2, frames_per_slice) as writer:
+        writer.write(seg_a)
+    with AudioWriter(wav_b, sr, 2, frames_per_slice) as writer:
+        writer.write(seg_b)
+    dur_ms = 1000.0 * frames_per_slice / sr
+    manifest = folder / "corpus.json"
+    manifest.write_text(json.dumps({
+        "Corpus3D": {"data": {"1 1": [-1.0, 0.0, 0.0], "1 2": [1.0, 0.0, 0.0]}},
+        "CorpusInfos": {"data": {
+            "1 1": [2, sr, dur_ms, 0, frames_per_slice - 1, 1],
+            "1 2": [2, sr, dur_ms, 0, frames_per_slice - 1, 1],
+        }},
+        "CorpusPath": {"data": {"1 1": str(wav_a), "1 2": str(wav_b)}},
+        "1Corpus": {"audioSourcePath": "absolute"},
+    }), encoding="utf-8")
+    return manifest, wav_a, wav_b
+
+
+def _make_sparse_packed_corpus(folder, *, sr=44100, slice_frames=8192, gap_frames=40000):
+    """One recording with a large unused gap so concat_banks() packs only the active slices."""
+    folder.mkdir(parents=True, exist_ok=True)
+    t = np.arange(slice_frames, dtype=np.float64) / sr
+    low = np.column_stack((0.35 * np.sin(2 * np.pi * 220 * t), 0.35 * np.sin(2 * np.pi * 220 * t)))
+    high = np.column_stack((0.35 * np.sin(2 * np.pi * 660 * t), 0.35 * np.sin(2 * np.pi * 660 * t)))
+    gap = np.zeros((gap_frames, 2), dtype=np.float64)
+    full = np.concatenate((low, gap, high))
+    wav = folder / "sparse_bank.wav"
+    with AudioWriter(wav, sr, 2, len(full)) as writer:
+        writer.write(full)
+    start_b = slice_frames + gap_frames
+    dur_ms = 1000.0 * slice_frames / sr
+    manifest = folder / "sparse_corpus.json"
+    manifest.write_text(json.dumps({
+        "Corpus3D": {"data": {"1 1": [-1.0, 0.0, 0.0], "1 2": [1.0, 0.0, 0.0]}},
+        "CorpusInfos": {"data": {
+            "1 1": [2, sr, dur_ms, 0, slice_frames - 1, 1],
+            "1 2": [2, sr, dur_ms, start_b, start_b + slice_frames - 1, 1],
+        }},
+        "CeciliaAudioBanks": {"1": wav.name},
+    }), encoding="utf-8")
+    return manifest, wav, len(full)
+
+
+class _WidgetStub:
+    def __init__(self, name, value):
+        self._name = name
+        self._value = value
+
+    def getName(self):
+        return self._name
+
+    def getValue(self):
+        return self._value
+
+    def setValue(self, value):
+        self._value = value
+
+
+class MosaiqueSourceTests(unittest.TestCase):
+    def test_corpus_input_and_controls_schemas(self):
+        slot = MosaiqueSource.corpus_input()
+        self.assertEqual(slot["type"], "cfilein")
+        self.assertEqual(slot["name"], "manifest")
+        self.assertEqual(slot["file_type"], "json")
+        self.assertTrue(slot["corpus"])
+        self.assertTrue(slot["optional"])
+        self.assertTrue(slot["file_only"])
+
+        fixed = MosaiqueSource.controls(live=False)
+        fixed_by_name = {ctrl["name"]: ctrl for ctrl in fixed}
+        self.assertEqual(set(fixed_by_name), {"x", "y", "z", "warpx", "warpy", "warpz"})
+        for axis in ("x", "y", "z"):
+            self.assertEqual(fixed_by_name["warp" + axis]["rate"], "i")
+
+        live_pair = MosaiqueSource.controls(live=True, pair=True, neighbors=4)
+        live_by_name = {ctrl["name"]: ctrl for ctrl in live_pair}
+        self.assertIn("corpusinput", live_by_name)
+        self.assertEqual(live_by_name["corpusinput"]["value"], ["First", "Second", "Both"])
+        self.assertEqual(live_by_name["corpusinput"]["init"], "Second")
+        self.assertEqual(live_by_name["neighbors"]["init"], 4)
+        for name in ("matchrate", "neighbormode", "hold", "matchsource", "bridgeports"):
+            self.assertIn(name, live_by_name)
+        for axis in ("x", "y", "z"):
+            self.assertEqual(live_by_name["warp" + axis]["rate"], "k")
+
+    def test_paired_inputs_clamps_indices(self):
+        self.assertEqual(MosaiqueSource.paired_inputs(-3), ("snd1",))
+        self.assertEqual(MosaiqueSource.paired_inputs(0), ("snd1",))
+        self.assertEqual(MosaiqueSource.paired_inputs(1), ("snd2",))
+        self.assertEqual(MosaiqueSource.paired_inputs(2), ("snd1", "snd2"))
+        self.assertEqual(MosaiqueSource.paired_inputs(99), ("snd1", "snd2"))
+
+    def test_corpus_variant_base_recognizes_mosaique_paths_only(self):
+        self.assertEqual(
+            MosaiqueSource.corpus_variant_base("Resources/modules/Mosaique/MosaiqueBinWarper.c5"),
+            "BinWarper",
+        )
+        self.assertEqual(
+            MosaiqueSource.corpus_variant_base(r"C:\Cecilia\modules\Mosaique\MosaiqueCrossSynth2.c5"),
+            "CrossSynth2",
+        )
+        self.assertEqual(
+            MosaiqueSource.corpus_variant_base("Mosaique/MosaiqueSpectralPad.c5"),
+            "SpectralPad",
+        )
+        self.assertEqual(MosaiqueSource.corpus_variant_base("Resources/modules/Spectral/BinWarper.c5"), "")
+        self.assertEqual(MosaiqueSource.corpus_variant_base("Resources/modules/Synthesis/SpectralPad.c5"), "")
+
+    def test_replaced_inputs_for_all_variant_types(self):
+        def mod(rel_path, *, builtin=True, manifest="/tmp/c.json", popups=None):
+            inputs = {"manifest": {"path": manifest}} if manifest is not None else {}
+            return {
+                "builtin": builtin,
+                "module_path": f"Resources/modules/{rel_path}",
+                "settings": {"userInputs": inputs, "userTogglePopups": dict(popups or {})},
+            }
+
+        self.assertEqual(MosaiqueSource.replaced_inputs(mod("Mosaique/MosaiqueTranspose.c5", manifest=""), is_source=True), ())
+        self.assertEqual(MosaiqueSource.replaced_inputs(mod("Mosaique/MosaiqueTranspose.c5", builtin=False), is_source=True), ())
+
+        self.assertEqual(MosaiqueSource.replaced_inputs(mod("Mosaique/MosaiqueTranspose.c5"), is_source=True), ("snd",))
+        self.assertEqual(MosaiqueSource.replaced_inputs(mod("Mosaique/MosaiqueTranspose.c5"), is_source=False), ())
+
+        self.assertEqual(MosaiqueSource.replaced_inputs(mod("Mosaique/MosaiqueCrossSynth.c5"), is_source=False), ("snd2",))
+        self.assertEqual(
+            MosaiqueSource.replaced_inputs(mod("Mosaique/MosaiqueCrossSynth.c5", popups={"corpusinput": 0}), is_source=True),
+            ("snd1",),
+        )
+        self.assertEqual(
+            MosaiqueSource.replaced_inputs(mod("Mosaique/MosaiqueMorphing.c5", popups={"corpusinput": 2}), is_source=False),
+            ("snd1", "snd2"),
+        )
+
+        self.assertEqual(MosaiqueSource.replaced_inputs(mod("Mosaique/MosaiqueWaveScanSynth.c5"), is_source=True), ("table",))
+        self.assertEqual(MosaiqueSource.replaced_inputs(mod("Mosaique/MosaiqueSinusoidalNoiseResynth.c5"), is_source=True), ("recording",))
+        self.assertEqual(MosaiqueSource.replaced_inputs(mod("Mosaique/MosaiqueWavetableMorph.c5"), is_source=True), ())
+
+    def test_initial_matches_prepared_corpus_and_prepare_spectral_slice(self):
+        with tempfile.TemporaryDirectory(prefix="cec_msrc_") as tmp:
+            manifest, _, _ = _make_corpus_fixture(Path(tmp))
+            corpus = MosaiqueCorpus.load_corpus(manifest)
+
+            state = {
+                "userInputs": {"manifest": {"path": str(manifest)}},
+                "userSliders": [_WidgetStub("x", 0.9), _WidgetStub("y", 0.0), _WidgetStub("z", 0.0)],
+                "userTogglePopups": [_WidgetStub("warpx", False), _WidgetStub("warpy", False), _WidgetStub("warpz", False)],
+            }
+            matches = MosaiqueSource.initial_matches(corpus, state, 2)
+            self.assertEqual([s.slice_id for s in matches], [2, 1])
+
+            state["_prepared_corpus"] = (str(manifest), corpus)
+            self.assertIs(MosaiqueSource.prepared_corpus(state, str(manifest)), corpus)
+            self.assertNotIn("_prepared_corpus", state)
+
+            state["_prepared_corpus"] = ("/other/path.json", object())
+            loaded = MosaiqueSource.prepared_corpus(state, str(manifest))
+            self.assertEqual(len(loaded.slices), 2)
+
+            non_spectral = SimpleNamespace(state=dict(state), module_class=type("Plain", (), {}))
+            self.assertIsNone(MosaiqueSource.prepare_spectral_slice(non_spectral))
+
+            reports = []
+            spectral_inst = SimpleNamespace(
+                state=dict(state),
+                module_class=type("Spec", (), {"uses_corpus_spectrum": True}),
+            )
+            chosen = MosaiqueSource.prepare_spectral_slice(spectral_inst, report=reports.append)
+            self.assertEqual(chosen.slice_id, 2)
+            self.assertEqual(reports, ["Reading corpus index"])
+
+    def test_guard_fft_resize_allows_within_budget_and_blocks_over_budget(self):
+        calls = []
+
+        class FakeModule:
+            sr = 44100
+            snd = [0, 0]
+            fftsize_index = 2
+            fin = SimpleNamespace(size=1024, overlaps=4)
+
+            @MosaiqueSource.guard_fft_resize
+            def fftsize(self, index, value):
+                calls.append((index, value))
+                self.fin.size = int(value)
+
+        widget = _WidgetStub("fftsize", 2)
+        mod = FakeModule()
+        mod._cecilia_owner = SimpleNamespace(
+            path="Resources/modules/Mosaique/MosaiqueTranspose.c5",
+            state={"userTogglePopups": [widget]},
+        )
+        engine = SimpleNamespace(_live_corpus_memory=None)
+        fake_lib = SimpleNamespace(getVar=lambda name: engine, showErrorDialog=Mock())
+
+        with patch("Resources.audio.CeciliaLib", fake_lib), \
+             patch("Resources.RenderMemory.process_rss", return_value=100 * 1024**2), \
+             patch("Resources.RenderMemory.sample_width", return_value=4):
+            mod.fftsize(2, "1024")
+            self.assertEqual(calls, [])
+
+            mod.fftsize(3, "2048")
+            self.assertEqual(calls, [(3, "2048")])
+            self.assertEqual(mod.fin.size, 2048)
+
+            mod.fftsize_index = 3
+            prev_bytes = MosaiqueMemory.spectral_bytes("Transpose", 2048, 4, 2, 44100, 4)
+            next_bytes = MosaiqueMemory.spectral_bytes("Transpose", 4096, 4, 2, 44100, 4)
+            engine._live_corpus_memory = (512 * 1024**2, prev_bytes, 100 * 1024**2)
+            mod.fftsize(4, "4096")
+            self.assertEqual(calls[-1], (4, "4096"))
+            self.assertEqual(mod.fftsize_index, 4)
+            self.assertEqual(engine._live_corpus_memory[1], next_bytes)
+            fake_lib.showErrorDialog.assert_not_called()
+
+            widget.setValue(8)
+            engine._live_corpus_memory = (1024, next_bytes, 100 * 1024**2)
+            mod.fftsize(8, "65536")
+            self.assertEqual(len(calls), 2)
+            self.assertEqual(mod.fin.size, 4096)
+            self.assertEqual(widget.getValue(), 4)
+            fake_lib.showErrorDialog.assert_called_once()
+            self.assertEqual(fake_lib.showErrorDialog.call_args[0][0], "Playback RAM budget")
+
+
+class MosaiquePackingAndBudgetTests(unittest.TestCase):
+    def test_load_corpus_enforces_memory_limit(self):
+        with tempfile.TemporaryDirectory(prefix="cec_mlimit_") as tmp:
+            manifest, _, _ = _make_corpus_fixture(Path(tmp))
+            with self.assertRaises(MemoryError):
+                MosaiqueCorpus.load_corpus(manifest, memory_limit=64)
+            corpus = MosaiqueCorpus.load_corpus(manifest, memory_limit=10 * 1024**2)
+            self.assertEqual(len(corpus.slices), 2)
+
+    def test_concat_banks_packs_sparse_and_skips_whole_or_dense_files(self):
+        with tempfile.TemporaryDirectory(prefix="cec_cbank_") as tmp:
+            folder = Path(tmp)
+            # 1. Whole-file slices should NOT be packed
+            whole_manifest, _, _ = _make_corpus_fixture(folder)
+            whole_corpus = MosaiqueCorpus.load_corpus(whole_manifest)
+            self.assertEqual(MosaiqueGranular.concat_banks(whole_corpus), {})
+
+            # 2. Sparse recording with large gap SHOULD be packed
+            sparse_manifest, sparse_wav, full_frames = _make_sparse_packed_corpus(folder)
+            sparse_corpus = MosaiqueCorpus.load_corpus(sparse_manifest)
+            banks = MosaiqueGranular.concat_banks(sparse_corpus)
+            key = str(sparse_wav.resolve())
+            self.assertIn(key, banks)
+            self.assertLess(banks[key].frames, full_frames)
+            self.assertEqual(banks[key].channels, 2)
+
+            # 3. Dense recording where guard padding makes packed >= source should NOT be packed
+            dense_manifest, _, _ = _make_sparse_packed_corpus(folder / "dense", slice_frames=100, gap_frames=2)
+            dense_corpus = MosaiqueCorpus.load_corpus(dense_manifest)
+            self.assertEqual(MosaiqueGranular.concat_banks(dense_corpus), {})
+
+    def test_corpus_bank_multichannel_wrap_entries_subset_and_scratch_cleanup(self):
+        with tempfile.TemporaryDirectory(prefix="cec_cbank_ch_") as tmp:
+            folder = Path(tmp)
+            manifest, _, _ = _make_corpus_fixture(folder, frames_per_slice=128)
+            corpus = MosaiqueCorpus.load_corpus(manifest)
+            only_first = [corpus.get(1, 1)]
+            bank = MosaiqueGranular.CorpusBank(corpus, channels=4, entries=only_first)
+            self.assertEqual(bank.channels, 4)
+            self.assertEqual(bank.frames, 128 + 8)
+
+            out = folder / "packed_4ch.caf"
+            bank.write(out, 44100)
+            with AudioReader(out) as reader:
+                self.assertEqual((reader.info.frames, reader.info.channels), (bank.frames, 4))
+                data = reader.read(bank.frames)
+            # Channels 2 and 3 wrap channels 0 and 1 via modulo indexing
+            np.testing.assert_allclose(data[:, 2], data[:, 0], atol=1e-7)
+            np.testing.assert_allclose(data[:, 3], data[:, 1], atol=1e-7)
+            np.testing.assert_array_equal(data[:4], 0)
+            np.testing.assert_array_equal(data[-4:], 0)
+
+            # load_table cleans up its temporary scratch directory
+            scratch = folder / "scratch"
+            scratch.mkdir()
+            loaded_paths = []
+            bank.load_table(lambda p: (loaded_paths.append(p), p)[1], 44100, scratch_dir=str(scratch))
+            self.assertEqual(len(loaded_paths), 1)
+            self.assertFalse(Path(loaded_paths[0]).exists())
+            self.assertEqual(list(scratch.iterdir()), [])
+
+    def test_corpus_cycles_deduplicates_and_bounded_fft_matches_full(self):
+        with tempfile.TemporaryDirectory(prefix="cec_ccyc_") as tmp:
+            folder = Path(tmp)
+            manifest, wav_a, _ = _make_corpus_fixture(folder, frames_per_slice=4096)
+            doc = json.loads(manifest.read_text(encoding="utf-8"))
+            # Add slice 1 3 pointing to the exact same file/range as slice 1 1
+            doc["Corpus3D"]["data"]["1 3"] = [0.0, 1.0, 0.0]
+            doc["CorpusInfos"]["data"]["1 3"] = doc["CorpusInfos"]["data"]["1 1"][:]
+            doc["CorpusPath"]["data"]["1 3"] = str(wav_a)
+            manifest.write_text(json.dumps(doc), encoding="utf-8")
+
+            corpus = MosaiqueCorpus.load_corpus(manifest)
+            groups_2048 = Wavetable.corpus_cycles(corpus, "2048")
+            self.assertEqual(len(groups_2048), 2)
+            self.assertEqual(sum(len(v) for v in groups_2048.values()), 3)
+            shared = next(v for v in groups_2048.values() if len(v) == 2)
+            self.assertEqual({e.slice_id for e in shared}, {1, 3})
+
+            groups_single = Wavetable.corpus_cycles(corpus, "Single Cycle")
+            self.assertEqual(len(groups_single), 2)
+            self.assertTrue(all(key[2] == 4096 for key in groups_single))
+
+            # Verify _wave_blocks + _periodic_rows matches full irfft identically
+            rng = np.random.default_rng(7)
+            harmonics = (rng.normal(size=(5, 33)) + 1j * rng.normal(size=(5, 33)))
+            harmonics[:, 0] = 0
+            full = np.fft.irfft(harmonics, n=Wavetable.TABLE_SIZE, axis=1)
+            peak = float(np.max(np.abs(full)))
+            expected = Wavetable._periodic_rows(full, peak)
+            blocked = []
+            for block in Wavetable._wave_blocks(harmonics):
+                blocked.extend(Wavetable._periodic_rows(block, peak))
+            np.testing.assert_allclose(blocked, expected, atol=1e-12, rtol=0)
+
+
+class MosaiqueMemoryTests(unittest.TestCase):
+    def test_processor_name_and_has_corpus_modules(self):
+        expected_20 = {
+            "MosaiqueConcat.c5": "Concat",
+            "MosaiqueUltimateGrainer.c5": "UltimateGrainer",
+            "MosaiqueWavetableMorph.c5": "WavetableMorph",
+            "MosaiqueUltimateWavetable.c5": "UltimateWavetable",
+            "MosaiqueWaveScanSynth.c5": "WaveScanSynth",
+            "MosaiqueSpectralPad.c5": "SpectralPad",
+            "MosaiqueSinusoidalNoiseResynth.c5": "SinusoidalNoiseResynth",
+            **{f"Mosaique{name}.c5": name for name in MosaiqueMemory.SPECTRAL},
+        }
+        self.assertEqual(len(expected_20), 20)
+        for filename, expected in expected_20.items():
+            self.assertEqual(MosaiqueMemory.processor_name(f"Resources/modules/Mosaique/{filename}"), expected)
+
+        for stock in (
+            "Resources/modules/Spectral/Transpose.c5",
+            "Resources/modules/Synthesis/SpectralPad.c5",
+            "Resources/modules/Dynamics/Distortion.c5",
+            "Resources/modules/Mosaique/UnknownModule.c5",
+        ):
+            self.assertEqual(MosaiqueMemory.processor_name(stock), "")
+
+        self.assertTrue(MosaiqueMemory.has_corpus_modules({
+            "modules": [{"module_path": "Resources/modules/Mosaique/MosaiqueTranspose.c5"}]
+        }))
+        self.assertFalse(MosaiqueMemory.has_corpus_modules({
+            "modules": [{"module_path": "Resources/modules/Spectral/Transpose.c5"}]
+        }))
+
+    def test_choice_and_slider_helpers(self):
+        values = ("a", "b", "c")
+        self.assertEqual(MosaiqueMemory.choice({}, "mode", values, "b"), "b")
+        self.assertEqual(MosaiqueMemory.choice({"userTogglePopups": {"mode": -5}}, "mode", values, "b"), "a")
+        self.assertEqual(MosaiqueMemory.choice({"userTogglePopups": {"mode": 99}}, "mode", values, "b"), "c")
+        self.assertEqual(MosaiqueMemory.choice({"userTogglePopups": {"mode": 0}}, "mode", values, "b"), "a")
+
+        self.assertEqual(MosaiqueMemory.slider({}, "maxd", 5.0), 5.0)
+        self.assertEqual(MosaiqueMemory.slider({"userSliders": {"maxd": [12.5, 0]}}, "maxd", 5.0), 12.5)
+
+    def test_spectral_bytes_scales_with_parameters_and_stages(self):
+        base = MosaiqueMemory.spectral_bytes("Transpose", 1024, 4, 2, 44100, 4)
+        bigger_fft = MosaiqueMemory.spectral_bytes("Transpose", 4096, 4, 2, 44100, 4)
+        more_overlaps = MosaiqueMemory.spectral_bytes("Transpose", 1024, 8, 2, 44100, 4)
+        more_channels = MosaiqueMemory.spectral_bytes("Transpose", 1024, 4, 4, 44100, 4)
+        double_prec = MosaiqueMemory.spectral_bytes("Transpose", 1024, 4, 2, 44100, 8)
+        with_history = MosaiqueMemory.spectral_bytes("BinWarper", 1024, 4, 2, 44100, 4, history=2.0)
+        with_delay = MosaiqueMemory.spectral_bytes("SpectralDelay", 1024, 4, 2, 44100, 4, delay=2.0)
+        pair_stages = MosaiqueMemory.spectral_bytes("CrossSynth", 1024, 4, 2, 44100, 4)
+
+        self.assertGreater(bigger_fft, base)
+        self.assertGreater(more_overlaps, base)
+        self.assertEqual(more_channels, 2 * base)
+        self.assertEqual(double_prec, 2 * base)
+        self.assertGreater(with_history, base)
+        self.assertEqual(with_history, with_delay)
+        self.assertGreater(pair_stages, base)
+
+    def test_estimate_module_memory_across_families_and_index_reuse(self):
+        with tempfile.TemporaryDirectory(prefix="cec_mmem_") as tmp:
+            manifest, wav_a, _ = _make_corpus_fixture(Path(tmp))
+
+            def make_module(name, *, with_manifest=True, sliders=None, popups=None, extra_inputs=None):
+                inputs = {"manifest": {"path": str(manifest)}} if with_manifest else {}
+                if extra_inputs:
+                    inputs.update(extra_inputs)
+                return {
+                    "builtin": True,
+                    "module_path": f"Resources/modules/Mosaique/Mosaique{name}.c5",
+                    "settings": {
+                        "userInputs": inputs,
+                        "userSliders": dict(sliders or {}),
+                        "userTogglePopups": dict(popups or {}),
+                    },
+                }
+
+            indexes = {}
+            concat_bytes, concat_slots = MosaiqueMemory.estimate_module_memory(
+                make_module("Concat"), "Concat", 2, 44100, 4, 4.0, 256,
+                routed=False, budget=None, indexes=indexes,
+            )
+            self.assertGreater(concat_bytes, 0)
+            self.assertIn("manifest", concat_slots)
+            self.assertIn(str(manifest), indexes)
+            cached_corpus = indexes[str(manifest)]
+
+            grainer_bytes, grainer_slots = MosaiqueMemory.estimate_module_memory(
+                make_module("UltimateGrainer"), "UltimateGrainer", 2, 44100, 4, 4.0, 256,
+                routed=False, budget=None, indexes=indexes,
+            )
+            self.assertIs(indexes[str(manifest)], cached_corpus)
+            self.assertGreater(grainer_bytes, MosaiqueMemory.PACK_SCRATCH)
+            self.assertIn("manifest", grainer_slots)
+
+            wt_builtin, wt_slots = MosaiqueMemory.estimate_module_memory(
+                make_module("WavetableMorph", with_manifest=False), "WavetableMorph", 2, 44100, 4, 4.0, 256,
+                routed=False, budget=None, indexes=indexes,
+            )
+            wt_corpus, _ = MosaiqueMemory.estimate_module_memory(
+                make_module("WavetableMorph", with_manifest=True), "WavetableMorph", 2, 44100, 4, 4.0, 256,
+                routed=False, budget=None, indexes=indexes,
+            )
+            wt_corpus_poly, _ = MosaiqueMemory.estimate_module_memory(
+                make_module("WavetableMorph", with_manifest=True, popups={"polynum": 3}),
+                "WavetableMorph", 2, 44100, 4, 4.0, 256, routed=False, budget=None, indexes=indexes,
+            )
+            self.assertGreater(wt_builtin, MosaiqueMemory.PACK_SCRATCH)
+            self.assertGreater(wt_corpus, MosaiqueMemory.PACK_SCRATCH)
+            self.assertGreater(wt_corpus_poly, wt_corpus)
+            self.assertTrue({"manifest", "tablea", "tableb", "pitchtable", "amptable"} <= wt_slots)
+
+            uwt_bytes, _ = MosaiqueMemory.estimate_module_memory(
+                make_module("UltimateWavetable", with_manifest=True, popups={"polynum": 3}),
+                "UltimateWavetable", 2, 44100, 4, 4.0, 256, routed=False, budget=None, indexes=indexes,
+            )
+            self.assertGreater(uwt_bytes, wt_corpus_poly)
+
+            pad_stock_idx = {}
+            pad_stock, pad_slots = MosaiqueMemory.estimate_module_memory(
+                make_module("SpectralPad", popups={"timbre_a": 0, "timbre_b": 0}),
+                "SpectralPad", 4, 44100, 4, 4.0, 256, routed=False, budget=None, indexes=pad_stock_idx,
+            )
+            self.assertEqual(pad_stock_idx, {})
+            self.assertTrue({"manifest", "tablea", "tableb"} <= pad_slots)
+
+            pad_corpus_idx = {}
+            pad_corpus, _ = MosaiqueMemory.estimate_module_memory(
+                make_module("SpectralPad", popups={"timbre_a": 5, "timbre_b": 0}),
+                "SpectralPad", 4, 44100, 4, 4.0, 256, routed=False, budget=None, indexes=pad_corpus_idx,
+            )
+            self.assertIn(str(manifest), pad_corpus_idx)
+            self.assertGreater(pad_corpus, pad_stock)
+
+            sin_small, sin_slots = MosaiqueMemory.estimate_module_memory(
+                make_module("SinusoidalNoiseResynth", popups={"fftsize": 2, "tracks": 0}),
+                "SinusoidalNoiseResynth", 2, 44100, 4, 4.0, 256, routed=False, budget=None, indexes=indexes,
+            )
+            sin_big, _ = MosaiqueMemory.estimate_module_memory(
+                make_module("SinusoidalNoiseResynth", popups={"fftsize": 2, "tracks": 2}),
+                "SinusoidalNoiseResynth", 2, 44100, 4, 4.0, 256, routed=False, budget=None, indexes=indexes,
+            )
+            self.assertIn("recording", sin_slots)
+            self.assertGreater(sin_big, sin_small)
+
+            bw_corpus, bw_slots = MosaiqueMemory.estimate_module_memory(
+                make_module("BinWarper"), "BinWarper", 2, 44100, 4, 4.0, 256,
+                routed=False, budget=None, indexes=indexes,
+            )
+            self.assertIn("snd", bw_slots)
+            self.assertGreater(bw_corpus, 0)
+
+            bw_routed_long, _ = MosaiqueMemory.estimate_module_memory(
+                make_module("BinWarper", with_manifest=False, extra_inputs={"snd": {"path": str(wav_a), "mode": 0}}),
+                "BinWarper", 2, 44100, 4, 10.0, 256, routed=True, budget=None, indexes=indexes,
+            )
+            bw_routed_short, _ = MosaiqueMemory.estimate_module_memory(
+                make_module("BinWarper", with_manifest=False, extra_inputs={"snd": {"path": str(wav_a), "mode": 0}}),
+                "BinWarper", 2, 44100, 4, 1.0, 256, routed=True, budget=None, indexes=indexes,
+            )
+            self.assertGreater(bw_routed_long, bw_routed_short)
+
+            sd_short, _ = MosaiqueMemory.estimate_module_memory(
+                make_module("SpectralDelay", sliders={"maxd": [1.0, 0]}),
+                "SpectralDelay", 2, 44100, 4, 4.0, 256, routed=False, budget=None, indexes=indexes,
+            )
+            sd_long, _ = MosaiqueMemory.estimate_module_memory(
+                make_module("SpectralDelay", sliders={"maxd": [10.0, 0]}),
+                "SpectralDelay", 2, 44100, 4, 4.0, 256, routed=False, budget=None, indexes=indexes,
+            )
+            self.assertGreater(sd_long, sd_short)
+
+            ws_bytes, ws_slots = MosaiqueMemory.estimate_module_memory(
+                make_module("WaveScanSynth"), "WaveScanSynth", 2, 44100, 4, 4.0, 256,
+                routed=False, budget=None, indexes=indexes,
+            )
+            self.assertGreater(ws_bytes, MosaiqueMemory.PACK_SCRATCH)
+            self.assertIn("table", ws_slots)
+
+            _, cs_slots = MosaiqueMemory.estimate_module_memory(
+                make_module("CrossSynth", popups={"corpusinput": 2}),
+                "CrossSynth", 2, 44100, 4, 4.0, 256, routed=False, budget=None, indexes=indexes,
+            )
+            self.assertTrue({"snd1", "snd2", "manifest"} <= cs_slots)
+
+
+@unittest.skipUnless(DSP_AVAILABLE, "Requires CECILIA_DSP_TESTS=1 and pyo")
+class MosaiqueComprehensiveDSPTests(unittest.TestCase):
+    """End-to-end DSP tests for Mosaique sparse packing, XYZ corpus selection, pair modes, downstream routing, wavetable teardown, and RAM guards."""
+
+    SR = 44100
+    CHANNELS = 2
+    FRAMES = int(0.8 * SR) + 17
+    TOLERANCE = 2e-6
+
+    def _render(self, snap, folder, label, *, mode="single", taps=None, stems=False, extra_env=None):
+        out = str(folder / f"{label}_{mode}.wav")
+        settings = RenderSettings(
+            sr=self.SR, nchnls=self.CHANNELS, buffersize=256, num_threads=2,
+            accel_mode=mode, global_fade=0.005, samp_size=3, crossfade=0.05,
+        )
+        job = RenderJob(label, label, out, snap, module_outputs=dict(taps or {}), export_stems=stems)
+        if extra_env:
+            with patch.dict(os.environ, extra_env):
+                summary = OfflineRenderManager(settings).run_blocking([job])
+        else:
+            summary = OfflineRenderManager(settings).run_blocking([job])
+        return summary, job, out
+
+    def _assert_render_ok(self, snap, folder, label, *, mode="single", taps=None, stems=False):
+        summary, job, out = self._render(snap, folder, label, mode=mode, taps=taps, stems=stems)
+        self.assertEqual(summary.failed, 0, f"{label} ({mode}) failed: {job.error}")
+        data = _read_wav_float64(out)
+        self.assertIsNotNone(data)
+        self.assertEqual(data.shape, (self.CHANNELS, self.FRAMES))
+        self.assertTrue(np.isfinite(data).all())
+        self.assertGreater(float(np.max(np.abs(data))), 1e-4, f"{label} ({mode}) was silent")
+        return data, job
+
+    def _dominant_freq(self, audio):
+        seg = audio[0, int(0.15 * self.SR):int(0.65 * self.SR)]
+        freqs = np.fft.rfftfreq(len(seg), 1 / self.SR)
+        mag = np.abs(np.fft.rfft(seg * np.hanning(len(seg))))
+        return float(freqs[int(np.argmax(mag))])
+
+    def test_concat_sparse_packed_bank_plays_exact_slice_frequencies(self):
+        from check_all_modules import snapshot
+
+        with tempfile.TemporaryDirectory(prefix="cec_mconcat_sparse_") as tmp:
+            folder = Path(tmp)
+            manifest, _, _ = _make_sparse_packed_corpus(folder, sr=self.SR)
+            self.assertTrue(MosaiqueGranular.concat_banks(MosaiqueCorpus.load_corpus(manifest)))
+
+            def concat_snap(x_val):
+                snap = snapshot(MOSAIQUE_MODULES / "MosaiqueConcat.c5", None)
+                snap["output"].update(totalTime=self.FRAMES / self.SR, nchnls=self.CHANNELS)
+                cfg = snap["modules"][0]["settings"]
+                cfg["userInputs"]["manifest"]["path"] = str(manifest)
+                cfg["userSliders"].update(x=[x_val, 0], density=[18.0, 0], length=[0.18, 0], pitch=[1.0, 0])
+                return snap
+
+            low_s, _ = self._assert_render_ok(concat_snap(-0.9), folder, "concat_low", mode="single")
+            low_c, _ = self._assert_render_ok(concat_snap(-0.9), folder, "concat_low", mode="chunks")
+            self.assertLessEqual(float(np.max(np.abs(low_s - low_c))), self.TOLERANCE)
+
+            high_s, _ = self._assert_render_ok(concat_snap(0.9), folder, "concat_high", mode="single")
+            self.assertAlmostEqual(self._dominant_freq(low_s), 220.0, delta=25.0)
+            self.assertAlmostEqual(self._dominant_freq(high_s), 660.0, delta=35.0)
+
+    def test_synthesis_corpus_variants_respond_to_xyz_and_match_chunks(self):
+        from check_all_modules import snapshot
+
+        with tempfile.TemporaryDirectory(prefix="cec_msynth_xyz_") as tmp:
+            folder = Path(tmp)
+            manifest, _, _ = _make_corpus_fixture(folder, sr=self.SR, frames_per_slice=16384)
+
+            # 1. MosaiqueSinusoidalNoiseResynth: x=-0.9 resynthesizes 220 Hz, x=+0.9 resynthesizes 660 Hz
+            def resynth_snap(x_val):
+                snap = snapshot(MOSAIQUE_MODULES / "MosaiqueSinusoidalNoiseResynth.c5", None)
+                snap["output"].update(totalTime=self.FRAMES / self.SR, nchnls=self.CHANNELS)
+                cfg = snap["modules"][0]["settings"]
+                cfg["userInputs"]["manifest"]["path"] = str(manifest)
+                cfg["userSliders"]["x"] = [x_val, 0]
+                return snap
+
+            rs_low_s, _ = self._assert_render_ok(resynth_snap(-0.9), folder, "resynth_low", mode="single")
+            rs_low_c, _ = self._assert_render_ok(resynth_snap(-0.9), folder, "resynth_low", mode="chunks")
+            self.assertLessEqual(float(np.max(np.abs(rs_low_s - rs_low_c))), self.TOLERANCE)
+            rs_high, _ = self._assert_render_ok(resynth_snap(0.9), folder, "resynth_high", mode="single")
+            self.assertAlmostEqual(self._dominant_freq(rs_low_s), 220.0, delta=25.0)
+            self.assertAlmostEqual(self._dominant_freq(rs_high), 660.0, delta=35.0)
+
+            # 2. MosaiqueWaveScanSynth: different corpus slices at x=-0.9 vs x=+0.9 produce distinct waveforms + chunk parity
+            def wscan_snap(x_val):
+                snap = snapshot(MOSAIQUE_MODULES / "MosaiqueWaveScanSynth.c5", None)
+                snap["output"].update(totalTime=self.FRAMES / self.SR, nchnls=self.CHANNELS)
+                cfg = snap["modules"][0]["settings"]
+                cfg["userInputs"]["manifest"]["path"] = str(manifest)
+                cfg["userSliders"]["x"] = [x_val, 0]
+                return snap
+
+            ws_low_s, _ = self._assert_render_ok(wscan_snap(-0.9), folder, "wscan_low", mode="single")
+            ws_low_c, _ = self._assert_render_ok(wscan_snap(-0.9), folder, "wscan_low", mode="chunks")
+            self.assertLessEqual(float(np.max(np.abs(ws_low_s - ws_low_c))), self.TOLERANCE)
+            ws_high, _ = self._assert_render_ok(wscan_snap(0.9), folder, "wscan_high", mode="single")
+            self.assertGreater(float(np.linalg.norm(ws_low_s - ws_high)), 0.1 * float(np.linalg.norm(ws_low_s)))
+
+            # 3. MosaiqueSpectralPad (Corpus timbre A & B): distinct corpus slices + chunk parity
+            def spad_snap(x_val):
+                snap = snapshot(MOSAIQUE_MODULES / "MosaiqueSpectralPad.c5", None)
+                snap["output"].update(totalTime=self.FRAMES / self.SR, nchnls=self.CHANNELS)
+                cfg = snap["modules"][0]["settings"]
+                cfg["userInputs"]["manifest"]["path"] = str(manifest)
+                cfg["userSliders"]["x"] = [x_val, 0]
+                cfg["userTogglePopups"].update(timbre_a=5, timbre_b=5)
+                return snap
+
+            sp_low_s, _ = self._assert_render_ok(spad_snap(-0.9), folder, "spad_low", mode="single")
+            sp_low_c, _ = self._assert_render_ok(spad_snap(-0.9), folder, "spad_low", mode="chunks")
+            self.assertLessEqual(float(np.max(np.abs(sp_low_s - sp_low_c))), self.TOLERANCE)
+            sp_high, _ = self._assert_render_ok(spad_snap(0.9), folder, "spad_high", mode="single")
+            self.assertGreater(float(np.linalg.norm(sp_low_s - sp_high)), 0.05 * float(np.linalg.norm(sp_low_s)))
+
+    def test_spectral_pair_all_corpusinput_modes_and_downstream_chain_routing(self):
+        from check_all_modules import snapshot
+
+        with tempfile.TemporaryDirectory(prefix="cec_mpair_chain_") as tmp:
+            folder = Path(tmp)
+            manifest, _, _ = _make_corpus_fixture(folder, sr=self.SR, frames_per_slice=16384)
+            t = np.arange(self.SR, dtype=np.float64) / self.SR
+            ext_wav = folder / "external.wav"
+            _write_wav_float32(np.tile(0.3 * np.sin(2 * np.pi * 440 * t), (2, 1)), str(ext_wav), self.SR)
+
+            # All three corpusinput modes on MosaiqueCrossSynth (0=First, 1=Second, 2=Both)
+            for mode_idx, label in ((0, "first"), (1, "second"), (2, "both")):
+                with self.subTest(corpusinput=label):
+                    snap = snapshot(MOSAIQUE_MODULES / "MosaiqueCrossSynth.c5", ext_wav if mode_idx != 2 else None)
+                    snap["output"].update(totalTime=self.FRAMES / self.SR, nchnls=self.CHANNELS)
+                    cfg = snap["modules"][0]["settings"]
+                    cfg["userInputs"]["manifest"]["path"] = str(manifest)
+                    cfg["userTogglePopups"]["corpusinput"] = mode_idx
+                    s_out, _ = self._assert_render_ok(snap, folder, f"xsynth_{label}", mode="single")
+                    c_out, _ = self._assert_render_ok(snap, folder, f"xsynth_{label}", mode="chunks")
+                    self.assertLessEqual(float(np.max(np.abs(s_out - c_out))), self.TOLERANCE)
+
+            # Downstream serial chain: SuperSaw -> MosaiqueTranspose (with manifest loaded) must process SuperSaw, not corpus
+            def chain_snap(saw_freq):
+                base_saw = snapshot(ROOT / "Resources/modules/Synthesis/SuperSaw.c5", None)
+                base_tr = snapshot(MOSAIQUE_MODULES / "MosaiqueTranspose.c5", None)
+                mod_saw = dict(base_saw["modules"][0], id="saw")
+                mod_saw["settings"]["userSliders"]["frequency"] = [saw_freq, 0]
+                mod_tr = dict(base_tr["modules"][0], id="tr")
+                mod_tr["settings"]["userInputs"]["manifest"]["path"] = str(manifest)
+                mod_tr["settings"]["userSliders"]["transpo"] = [0.0, 0]
+                return {
+                    "source_id": "saw", "source_ids": ["saw"],
+                    "connections": [["saw", "tr"]], "output_connections": ["tr"],
+                    "positions": {"saw": [0, 0], "tr": [120, 0]},
+                    "muted_ids": [], "selected_id": "tr", "view": "graph",
+                    "modules": [mod_saw, mod_tr],
+                    "output": {"totalTime": self.FRAMES / self.SR, "nchnls": self.CHANNELS, "gainSlider": -3.0,
+                               "audioFileType": "wav", "sampSize": 3, "startOffset": 0.0, "plugins": {}, "userGraph": {}},
+                }
+
+            chain_low, _ = self._assert_render_ok(chain_snap(110.0), folder, "chain_110", mode="single")
+            chain_high, _ = self._assert_render_ok(chain_snap(550.0), folder, "chain_550", mode="single")
+            # If MosaiqueTranspose erroneously ignored upstream SuperSaw and read the corpus, both renders would be identical
+            self.assertGreater(float(np.linalg.norm(chain_low - chain_high)), 0.2 * float(np.linalg.norm(chain_low)))
+
+    def test_wavetable_variants_deduped_corpus_taps_and_branches(self):
+        from check_all_modules import snapshot
+
+        with tempfile.TemporaryDirectory(prefix="cec_mwt_teardown_") as tmp:
+            folder = Path(tmp)
+            manifest, wav_a, _ = _make_corpus_fixture(folder, sr=self.SR, frames_per_slice=8192)
+            doc = json.loads(manifest.read_text(encoding="utf-8"))
+            # Add duplicate-range slice to exercise corpus_cycles deduplication in live/offline DSP
+            doc["Corpus3D"]["data"]["1 3"] = [0.0, 1.0, 0.0]
+            doc["CorpusInfos"]["data"]["1 3"] = doc["CorpusInfos"]["data"]["1 1"][:]
+            doc["CorpusPath"]["data"]["1 3"] = str(wav_a)
+            manifest.write_text(json.dumps(doc), encoding="utf-8")
+
+            for name in ("MosaiqueWavetableMorph", "MosaiqueUltimateWavetable"):
+                with self.subTest(module=name):
+                    snap = snapshot(MOSAIQUE_MODULES / f"{name}.c5", None)
+                    snap["output"].update(totalTime=self.FRAMES / self.SR, nchnls=self.CHANNELS)
+                    snap["modules"][0]["settings"]["userInputs"]["manifest"]["path"] = str(manifest)
+
+                    tap_s = str(folder / f"{name}_tap_s.wav")
+                    tap_c = str(folder / f"{name}_tap_c.wav")
+                    s_out, _ = self._assert_render_ok(snap, folder, name, mode="single", taps={"a": tap_s})
+                    c_out, _ = self._assert_render_ok(snap, folder, name, mode="chunks", taps={"a": tap_c})
+                    self.assertLessEqual(float(np.max(np.abs(s_out - c_out))), self.TOLERANCE)
+                    self.assertLessEqual(float(np.max(np.abs(_read_wav_float64(tap_s) - _read_wav_float64(tap_c)))), self.TOLERANCE)
+
+                    # Two disjoint branches: serial single-pass vs parallel branches + stems
+                    branch = copy.deepcopy(snap)
+                    branch["modules"].append(dict(copy.deepcopy(branch["modules"][0]), id="b"))
+                    branch["source_ids"].append("b")
+                    branch["output_connections"].append("b")
+                    branch["positions"]["b"] = [0, 100]
+                    sb_out, _ = self._assert_render_ok(branch, folder, f"{name}_sb", mode="single")
+                    pb_out, pb_job = self._assert_render_ok(branch, folder, f"{name}_pb", mode="branches", stems=True)
+                    self.assertEqual(len(pb_job.stem_paths), 2)
+                    self.assertLessEqual(float(np.max(np.abs(sb_out - pb_out))), self.TOLERANCE)
+
+    def test_offline_and_live_corpus_memory_budget_enforcement(self):
+        from check_all_modules import snapshot
+
+        with tempfile.TemporaryDirectory(prefix="cec_mbudget_") as tmp:
+            folder = Path(tmp)
+            manifest, _, _ = _make_corpus_fixture(folder, sr=self.SR, frames_per_slice=8192)
+            snap = snapshot(MOSAIQUE_MODULES / "MosaiqueTranspose.c5", None)
+            snap["output"].update(totalTime=self.FRAMES / self.SR, nchnls=self.CHANNELS)
+            snap["modules"][0]["settings"]["userInputs"]["manifest"]["path"] = str(manifest)
+
+            # 1a. Coordinator catches MemoryError from corpus index check before spawning workers
+            with patch("Resources.RenderMemory.render_memory_budget", return_value=1024):
+                summary_coord, job_coord, _ = self._render(snap, folder, "coord_over_budget", mode="single")
+            self.assertEqual(summary_coord.failed, 1)
+            self.assertIn("budget", (job_coord.error or "").lower())
+
+            # 1b. Real worker _check_corpus_memory rejects two 65536-FFT 16x-overlap 20s SpectralDelays under 256 MiB
+            huge = snapshot(MOSAIQUE_MODULES / "MosaiqueSpectralDelay.c5", None)
+            huge["output"].update(totalTime=self.FRAMES / self.SR, nchnls=self.CHANNELS)
+            huge_cfg = huge["modules"][0]["settings"]
+            huge_cfg["userInputs"]["manifest"]["path"] = str(manifest)
+            huge_cfg["userTogglePopups"].update(fftsize=8, overlaps=4)
+            huge_cfg["userSliders"]["maxd"] = [20.0, 0]
+            huge["modules"].append(dict(copy.deepcopy(huge["modules"][0]), id="b"))
+            huge["source_ids"].append("b")
+            huge["output_connections"].append("b")
+            huge["positions"]["b"] = [0, 100]
+            summary, job, _ = self._render(
+                huge, folder, "worker_over_budget", mode="single",
+                extra_env={"CECILIA_RAM_BUDGET_MB": "256"},
+            )
+            self.assertEqual(summary.failed, 1)
+            self.assertTrue(
+                "memory" in (job.error or "").lower() or "budget" in (job.error or "").lower(),
+                f"Expected memory/budget error, got: {job.error!r}",
+            )
+
+            # 2. Live render populates _live_corpus_memory and real @guard_fft_resize blocks over-budget resize
+            # Run live_render in a subprocess so headless CeciliaLib/CeciliaVar globals are not mutated in-process.
+            import subprocess
+
+            live_script = (
+                "import os, sys, json\n"
+                "from pathlib import Path\n"
+                "os.environ['HOME'] = '/tmp'\n"
+                f"sys.path.insert(0, {str(ROOT)!r})\n"
+                f"sys.path.insert(0, {str(ROOT / 'tests')!r})\n"
+                "from check_spectral_audio import live_render\n"
+                "from Resources import CeciliaLib\n"
+                f"snap = json.loads({json.dumps(snap)!r})\n"
+                f"folder = Path({str(folder)!r})\n"
+                "shown = []\n"
+                "def check(shell, chain, index):\n"
+                "    if index == 2:\n"
+                "        module = shell.runtimeModules[0]\n"
+                "        assert shell._live_corpus_memory is not None\n"
+                "        shell._live_corpus_memory = (1024, shell._live_corpus_memory[1], shell._live_corpus_memory[2])\n"
+                "        orig_size = int(module.fin.size)\n"
+                "        orig_dialog = CeciliaLib.showErrorDialog\n"
+                "        CeciliaLib.showErrorDialog = lambda title, msg: shown.append((title, msg))\n"
+                "        try:\n"
+                "            module.fftsize(10, '65536')\n"
+                "        finally:\n"
+                "            CeciliaLib.showErrorDialog = orig_dialog\n"
+                "        assert int(module.fin.size) == orig_size\n"
+                f"live_render(snap, folder, 'live_fft_guard', channels={self.CHANNELS}, before_buffer=check)\n"
+                "assert len(shown) == 1 and shown[0][0] == 'Playback RAM budget', shown\n"
+            )
+            proc = subprocess.run([sys.executable, "-B", "-c", live_script], capture_output=True, text=True)
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

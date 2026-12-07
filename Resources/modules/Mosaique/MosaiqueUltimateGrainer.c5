@@ -59,9 +59,10 @@ class Module(BaseModule):
         if not path:
             raise ValueError("Build or select a Mosaïque corpus in Corpus JSON.")
         self.reportPreparation("Reading corpus index")
-        self.corpus = MosaiqueCorpus.load_corpus(path)
+        self.corpus = MosaiqueSource.prepared_corpus(CeciliaLib.moduleOwner().state, path)
         self.bank = MosaiqueGranular.CorpusBank(self.corpus)
-        self.table = self.bank.load_table(SndTable, self.sr, progress=self.reportPreparation)
+        scratch_dir = getattr(CeciliaLib.getVar("audioServer"), "_corpus_scratch_dir", None)
+        self.table = self.bank.load_table(SndTable, self.sr, progress=self.reportPreparation, scratch_dir=scratch_dir)
         self.reportPreparation("Setting up granulator")
 
         self.warp_axes = [bool(self.warpx_value), bool(self.warpy_value), bool(self.warpz_value)]

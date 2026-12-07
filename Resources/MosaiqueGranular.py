@@ -1,4 +1,4 @@
-"""Pack Mosaïque slice ranges into an immutable, mono Particle2 source table."""
+"""Pack Mosaïque slice ranges into immutable native audio tables."""
 
 from collections import defaultdict
 from pathlib import Path
@@ -10,9 +10,9 @@ from .AudioFileIO import AudioReader, AudioWriter
 
 
 class CorpusBank:
-    def __init__(self, corpus, *, channels=1):
+    def __init__(self, corpus, *, channels=1, entries=None):
         ranges = defaultdict(set)
-        for entry in corpus.slices:
+        for entry in corpus.slices if entries is None else entries:
             ranges[entry.path].add((entry.start_frame, entry.frame_count))
 
         self._files = {}
@@ -55,10 +55,26 @@ class CorpusBank:
         if progress is not None:
             progress('Packing corpus audio', 1.0)
 
-    def load_table(self, table_type, sample_rate, *, progress=None, detail='Loading grain table'):
-        with TemporaryDirectory(prefix='cecilia-mosaique-bank-') as folder:
+    def load_table(self, table_type, sample_rate, *, progress=None, detail='Loading grain table', scratch_dir=None):
+        with TemporaryDirectory(prefix='cecilia-mosaique-bank-', dir=scratch_dir) as folder:
             path = str(Path(folder) / 'corpus.caf')
             self.write(path, sample_rate, progress=progress)
             if progress is not None:
                 progress(detail)
             return table_type(path)
+
+
+def concat_banks(corpus):
+    """Use the source table directly when packing would make it larger."""
+    grouped = defaultdict(list)
+    for entry in corpus.slices:
+        grouped[entry.path].append(entry)
+    banks = {}
+    for path, entries in grouped.items():
+        source = corpus.audio_files[path]
+        if any(entry.frame_count == source.frames for entry in entries):
+            continue
+        bank = CorpusBank(corpus, channels=source.channels, entries=entries)
+        if bank.frames < source.frames:
+            banks[path] = bank
+    return banks

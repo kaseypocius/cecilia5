@@ -82,12 +82,17 @@ class Module(BaseModule):
         if not path:
             raise ValueError("Build or select a Mosaïque corpus in Corpus JSON.")
         self.reportPreparation("Reading corpus index")
-        self.corpus = MosaiqueCorpus.load_corpus(path)
+        self.corpus = MosaiqueSource.prepared_corpus(CeciliaLib.moduleOwner().state, path)
+        self.banks = MosaiqueGranular.concat_banks(self.corpus)
         self.tables = {}
         files = self.corpus.audio_files
+        scratch_dir = getattr(CeciliaLib.getVar("audioServer"), "_corpus_scratch_dir", None)
         self.reportPreparation("Loading corpus recordings", 0.0)
         for index, audio_path in enumerate(files, 1):
-            self.tables[audio_path] = SndTable(audio_path)
+            bank = self.banks.get(audio_path)
+            self.tables[audio_path] = (bank.load_table(SndTable, self.sr, progress=self.reportPreparation,
+                                                      detail="Loading packed corpus recording", scratch_dir=scratch_dir)
+                                       if bank is not None else SndTable(audio_path))
             self.reportPreparation("Loading corpus recordings", index / len(files))
         self.reportPreparation("Setting up slice playback")
         ramp = LinTable()
@@ -141,7 +146,9 @@ class Module(BaseModule):
         speed = entry.sample_rate * pitch
         frames = min(entry.frame_count, max(1, round(speed * self.length.get())))
         duration = max(2 / self.sr, frames / speed)
-        voice.play(self.tables[entry.path], entry.start_frame, frames, duration, self.edgefade.get(),
+        bank = self.banks.get(entry.path)
+        start = bank.offset(entry) if bank is not None else entry.start_frame
+        voice.play(self.tables[entry.path], start, frames, duration, self.edgefade.get(),
                    now + ceil(duration * self.sr) + 2 * self.block_size)
 
     def warpx(self, value):

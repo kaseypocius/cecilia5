@@ -11,7 +11,7 @@ import numpy as np
 from .AudioFileIO import AudioReader
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Slice:
     corpus_id: int
     slice_id: int
@@ -134,7 +134,7 @@ def _audio_path(root, label, layout):
     return path
 
 
-def load_corpus(path):
+def load_corpus(path, *, memory_limit=None):
     """Read Mosaïque Save/Export JSON and validate its source audio headers.
 
     `CorpusInfos` stores inclusive bounds in Max's concatenated buffer. A
@@ -143,6 +143,12 @@ def load_corpus(path):
     corpus number to a packed audio file and use the saved bounds directly.
     """
     manifest = Path(path).expanduser().resolve()
+    if memory_limit is not None:
+        from .RenderMemory import require_memory
+
+        # Parsing creates Python containers and strings in addition to the
+        # raw JSON. Check before reading the entire document into memory.
+        require_memory(manifest.stat().st_size * 16, memory_limit, f'Mosaïque index {manifest.name}')
     with manifest.open(encoding='utf-8-sig') as source:
         document = json.load(source)
     if not isinstance(document, dict):
@@ -211,4 +217,6 @@ def load_corpus(path):
 
         slices.append(Slice(corpus_id, slice_id, str(filename), start, count,
                             sample_rate, header.channels, tuple(map(float, coordinates))))
-    return Corpus(slices, headers, native=isinstance(document.get('CeciliaCorpus'), dict))
+    native = isinstance(document.get('CeciliaCorpus'), dict)
+    del document, points, info, banks, paths
+    return Corpus(slices, headers, native=native)
