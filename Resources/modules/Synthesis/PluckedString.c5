@@ -54,7 +54,7 @@ Interface = [
     cslider(name="brightness", label="Brightness", min=200, max=16000, init=6500,
             rel="log", unit="Hz", col="orange"),
     cslider(name="damping", label="Damping Time", min=0.06, max=6, init=1.1,
-            rel="log", unit="s", col="blue"),
+            rel="log", unit="sec", col="blue"),
     cslider(name="stiffness", label="Stiffness", min=0, max=1, init=0.1, half=True, col="green"),
     cslider(name="sympathetic", label="Sympathetic", min=0, max=1, init=0.16, half=True, col="green"),
     cpoly(),

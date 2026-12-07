@@ -763,7 +763,7 @@ Both mouse down and mouse up trigger an event.
 """
 
 TT_GEN = """LIST GENERATOR
-List entry, useful to send list of discreet values.
+List entry, useful to send a list of discrete values.
 """
 
 TT_POLY_LABEL = """POLYPHONY VOICES

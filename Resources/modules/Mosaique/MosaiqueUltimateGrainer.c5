@@ -21,10 +21,20 @@ class Module(BaseModule):
             Fraction of the available grain starts within the chosen slice.
         # Grain Duration :
             Desired duration. Short slices and higher pitches can shorten a grain.
+        # Transpose :
+            Grain transposition offset, in cents.
+        # Start Time Dev :
+            Random jitter applied to grain trigger timing.
+        # Filter Freq / Filter Q :
+            Per-grain filter cutoff frequency (Hz) and resonance Q.
         # Pan Center :
             Center of the grain pan distribution across the output channels.
         # Panning Random :
             Grain-to-grain variation around Pan Center.
+        # Density / Pitch / Position / Duration / Filter Freq / Filter Q Random :
+            Per-grain randomization depth for each corresponding parameter.
+        # Level :
+            Output level scaling before the Overall Amplitude envelope.
 
     Graph Only
 
@@ -49,6 +59,16 @@ class Module(BaseModule):
             live queries use local matching.
         # Bridge Ports :
             The Max receive port followed by the Cecilia receive port.
+        # Balance :
+            Output loudness balancing mode (Off or Compress).
+        # Filter Type :
+            Per-grain filter response (Lowpass, Highpass, Bandpass, Bandstop, Allpass).
+        # Filter Freq Ratio :
+            Comma-separated cutoff frequency multipliers chosen per grain.
+        # Discrete Transpo :
+            Comma-separated pitch transposition ratios chosen per grain.
+        # Polyphony Voices / Polyphony Chords :
+            Standard Cecilia polyphony voice count and chord intervals (init-only).
     """
 
     MIN_GRAIN_DURATION = 0.0001  # Particle2's native minimum.
@@ -213,15 +233,15 @@ Interface = [
     cgraph(name="env", label="Overall Amplitude", func=[(0, 1), (1, 1)], col="blue1"),
     cgraph(name="grainenv", label="Grain Envelope", func=[(0, 0), (0.5, 1), (1, 0)],
            table=True, curved=True, col="purple1"),
-    cslider(name="x", label="X", min=-1, max=1, init=0, half=True, col="green"),
-    cslider(name="y", label="Y", min=-1, max=1, init=0, half=True, col="green"),
-    cslider(name="z", label="Z", min=-1, max=1, init=0, half=True, col="green"),
-    cslider(name="neighbors", label="Neighbors", min=1, max=16, init=1, res="int", half=True, col="green"),
+    cslider(name="x", label="X", min=-1, max=1, init=0, half=True, col="green", unit=""),
+    cslider(name="y", label="Y", min=-1, max=1, init=0, half=True, col="green", unit=""),
+    cslider(name="z", label="Z", min=-1, max=1, init=0, half=True, col="green", unit=""),
+    cslider(name="neighbors", label="Neighbors", min=1, max=16, init=1, res="int", half=True, col="green", unit=""),
     cslider(name="matchrate", label="Match Rate", min=0.5, max=40, init=6, rel="log", unit="Hz", col="green"),
-    cslider(name="dens", label="Density per Sec", min=1, max=1000, init=100, rel="log", gliss=0, res="int", col="blue1"),
+    cslider(name="dens", label="Density per Sec", min=1, max=1000, init=100, rel="log", gliss=0, res="int", col="blue1", unit=""),
     cslider(name="transp", label="Transpose", min=-4800, max=4800, init=0, unit="cents", col="red1"),
     cslider(name="pos", label="Grain Position", min=0, max=1, init=0.3, col="purple1"),
-    cslider(name="dur", label="Grain Duration", min=0.0001, max=10, init=0.12, rel="log", unit="s", col="orange1"),
+    cslider(name="dur", label="Grain Duration", min=0.0001, max=10, init=0.12, rel="log", unit="sec", col="orange1"),
     cslider(name="dev", label="Start Time Dev", min=0.0001, max=1, init=0.01, rel="log", col="purple3"),
     cslider(name="ffreq", label="Filter Freq", min=20, max=18000, init=10000, rel="log", unit="Hz", col="green1"),
     cslider(name="filterq", label="Filter Q", min=0.5, max=20, init=0.7, rel="log", col="green2"),
@@ -240,11 +260,11 @@ Interface = [
     ctoggle(name="warpz", label="Warp Z", init=False, col="green1"),
     cpopup(name="neighbormode", label="Neighbor Mode", value=["Closest", "Cycle", "Random"], init="Cycle"),
     ctoggle(name="hold", label="Hold Slice", init=False, col="green1"),
-    cgen(name="bridgeports", label="Bridge Ports", init=list(MosaiqueBridge.DEFAULT_PORTS), rate="i"),
+    cgen(name="bridgeports", label="Bridge Ports", init=list(MosaiqueBridge.DEFAULT_PORTS), rate="i", help="Two UDP ports (send, receive) for Live Max OSC bridge, e.g. 9001, 9002."),
     cpopup(name="balance", label="Balance", value=["Off", "Compress"], init="Off", col="blue1"),
     cpopup(name="filtertype", label="Filter Type", init="Lowpass", col="green1",
            value=["Lowpass", "Highpass", "Bandpass", "Bandstop", "Allpass"]),
-    cgen(name="ffchoice", label="Filter Freq Ratio", init=[1], col="green1"),
-    cgen(name="discreet", label="Discrete Transpo", init=[1], col="red1"),
+    cgen(name="ffchoice", label="Filter Freq Ratio", init=[1], col="green1", help="Comma-separated frequency multipliers chosen per grain (e.g. 0.5, 1, 1.5, 2)."),
+    cgen(name="discreet", label="Discrete Transpo", init=[1], col="red1", help="Comma-separated pitch transposition ratios chosen per grain (e.g. 0.5, 1, 1.25, 1.5)."),
     cpoly(),
 ]

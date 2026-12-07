@@ -38,7 +38,7 @@ class Module(BaseModule):
             Enable each flanger independently; only flanger 1 starts enabled
         # Polyphony Voices :
             Number of simultaneous sampler voices, set at initialization
-        # Polyphony Spread :
+        # Polyphony Chords :
             Pitch variation between sampler voices, set at initialization
     """
 

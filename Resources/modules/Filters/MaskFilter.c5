@@ -32,8 +32,8 @@ class Module(BaseModule):
         # Polyphony Voices : 
             Number of voices played simultaneously (polyphony), 
             only available at initialization time
-        # Polyphony Spread : 
-            Pitch variation between voices (chorus), 
+        # Polyphony Chords : 
+            Pitch intervals between voices (chords or Hasegawa harmonic ranks), 
             only available at initialization time
     
     """
@@ -81,7 +81,7 @@ Interface = [   csampler(name="snd"),
                 cgraph(name="env", label="Overall Amplitude", func=[(0,1),(1,1)], col="blue1"),
                 crange(name="fultrange", label="Filter 1 Limits", min=20, max=20000, init = [100,200], rel="log", unit="Hz", col="green1"),
                 crange(name="filtrangeCAC", label="Filter 2 Limits", min=20, max=20000, init = [1000,2000], rel="log", unit="Hz", col="green2"),
-                cslider(name="mix", label = "Mix", min=0,max=1,init=0.5,rel="lin", unit="%",col="blue1"),
+                cslider(name="mix", label = "Mix", min=0,max=1,init=0.5,rel="lin", unit="",col="blue1"),
                 cpopup(name="filtnum", label="Number of Stages", init="4", col="orange1", value=["1","2","3","4","5","6"]),
                 cpopup(name="balance", label = "Balance", init= "Off", col="blue1", value=["Off","Compress", "Source"]),
                 cpoly()

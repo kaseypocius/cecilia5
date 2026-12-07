@@ -153,14 +153,14 @@ def band_controls():
         controls.extend((
             cslider(name=f"band{band}pitch", label=f"{label} Frequency", min=25, max=5500, init=frequency,
                     rel="log", unit="Hz", half=True, col="blue", help="Tune this band's lowest mode."),
-            cslider(name=f"band{band}mix", label=f"{label} Mix", min=0, max=1, init=0.75,
+            cslider(name=f"band{band}mix", label=f"{label} Mix", min=0, max=1, init=0.75, unit="",
                     half=True, col="green", help="Blend this band's dry signal and resonator output."),
         ))
     return controls
 
 
 def mix_control():
-    return cslider(name="mix", label="Dry / Wet", min=0, max=1, init=0.65, col="green")
+    return cslider(name="mix", label="Dry / Wet", min=0, max=1, init=0.65, unit="", col="green")
 
 
 def string_controls():
@@ -169,7 +169,7 @@ def string_controls():
         cslider(name="brightness", label="Brightness", min=200, max=16000, init=11500,
                 rel="log", unit="Hz", half=True, col="orange"),
         cslider(name="damping", label="Damping Time", min=0.06, max=6, init=0.8,
-                rel="log", unit="s", col="blue"),
+                rel="log", unit="sec", col="blue"),
         cslider(name="stiffness", label="Stiffness", min=0, max=1, init=0.1, half=True, col="green"),
         cslider(name="sympathetic", label="Sympathetic", min=0, max=1, init=0.2, half=True, col="green"),
         cslider(name="drive", label="Input Drive", min=0.1, max=4, init=1, rel="log", col="orange"),
@@ -182,7 +182,7 @@ def material_controls():
         cslider(name="texture", label="Input Texture", min=0, max=2, init=0, col="orange",
                 help="Blend direct input at 0, brushed high-pass at 1, and soft low-pass at 2."),
         cslider(name="decay", label="Decay", min=0.05, max=3, init=0.45,
-                rel="log", unit="s", half=True, col="blue"),
+                rel="log", unit="sec", half=True, col="blue"),
         cslider(name="drive", label="Input Drive", min=0.1, max=4, init=1,
                 rel="log", half=True, col="orange"),
         cpopup(name="materiala", label="Material A", value=list(MATERIALS), init="Wood", rate="i"),
@@ -196,7 +196,7 @@ def ring_controls():
         cslider(name="scanrate", label="Pickup Rate", min=-8, max=8, init=0.45,
                 unit="Hz", half=True, col="green"),
         cslider(name="ringtime", label="Ring Time", min=0.02, max=3, init=0.45,
-                rel="log", unit="s", half=True, col="blue"),
+                rel="log", unit="sec", half=True, col="blue"),
         cslider(name="drive", label="Input Drive", min=0.1, max=4, init=1,
                 rel="log", half=True, col="orange"),
         cpopup(name="stiffness", label="Stiffness", value=list(RING_STIFFNESS), init="Balanced", rate="i"),

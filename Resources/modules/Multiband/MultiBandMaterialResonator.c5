@@ -12,6 +12,8 @@ class Module(BaseModule):
 
         # Crossovers :
             The three frequencies separating the four input bands.
+        # Low / Low Mid / High Mid / High Frequency & Mix :
+            Lowest modal frequency (Hz) and per-band dry/wet blend for each of the four bands.
         # Material Morph :
             Move between Material A at 0 and Material B at 1.
         # Input Texture :

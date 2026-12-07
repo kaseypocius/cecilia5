@@ -174,6 +174,8 @@ def refresh(frame):
                 widget.onChangeMode(0)
             elif not downstream:
                 widget.modebutton.Show(not getattr(widget, 'file_only', False))
+        from .Control import refreshCorpusReplacedInputs
+        refreshCorpusReplacedInputs(module)
     frame.controlPanel.pluginsPanel.Enable(bool(session.modules))
     frame.controlPanel.transportButtons.Enable(bool(session.modules))
     if hasattr(frame.controlPanel, "offlineRenderBtn"):

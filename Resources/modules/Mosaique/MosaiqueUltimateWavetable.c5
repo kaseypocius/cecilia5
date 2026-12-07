@@ -49,6 +49,9 @@ class Module(MosaiqueSource.SliceSources, BaseModule):
             and the polyphony spread apply independently to each voice.
         # Wave Position, Scan Rate and Scan Depth :
             Table index and the speed and amount of its scan oscillator.
+        # Mod Wave Position, Mod Sharpness, Pitch Mod Position, Amp Mod Position :
+            Table read positions for Wavetable/Wavetable File modulators and
+            shaping sharpness for Pulse/Bipolar Pulse modulators.
         # Pitch Ratio, Pitch Index and Cross Return :
             Pitch modulator frequency relative to the carrier, modulation
             strength and reciprocal FM strength. In Hard Sync, the ratio
@@ -86,15 +89,35 @@ class Module(MosaiqueSource.SliceSources, BaseModule):
 
     Popups & Toggles
 
-        # Bank, Frame Sizes and Modulation Modes :
-            File, waveform, rate source and oscillator mode choices apply on Play.
+        # Bank, Frame Sizes (A / B / Pitch / Amp) and Modulation Modes :
+            File frame sizes, Cycle Mode, Scan Wave, Amp Rate Source, Filter LFO Wave,
+            and oscillator modulation mode choices apply on Play (init-only).
         # Filter Type and Level Balance :
             Select the filter response and output balancing during playback.
             Match Dry balances the filtered signal to the unfiltered oscillator.
         # Pitch Ratios and Filter Ratios :
             Positive multipliers randomly selected per voice.
         # Polyphony :
-            Standard Cecilia voice count and spread, including Hasegawa.
+            Standard Cecilia voice count and chords, including Hasegawa (init-only).
+
+    Mosaïque Controls
+
+        # X / Y / Z :
+            3D coordinate in the Mosaïque corpus (-1 to 1).
+        # Neighbors :
+            Number of nearest corpus slices kept in the match pool.
+        # Match Rate :
+            Rate, in Hz, at which the corpus is queried for new slice matches.
+        # Warp X / Warp Y / Warp Z :
+            Evenly redistribute corpus slices along each axis.
+        # Neighbor Choice :
+            Select the closest match, cycle through neighbors, or pick randomly.
+        # Hold Match :
+            Freeze the current corpus slice match.
+        # Match Source :
+            Query the local Corpus JSON or receive live slice IDs from Max over OSC (init-only).
+        # Bridge Ports :
+            Two UDP ports (send, receive) for the Live Max OSC bridge (init-only).
     """
 
     def __init__(self):
@@ -295,8 +318,8 @@ Interface = [
 
     cslider(name="frequency", label="Frequency", min=10, max=6000, init=110, rel="log", unit="Hz", col="blue1"),
     cslider(name="position", label="Wave Position", min=0, max=1, init=.55, col="purple1"),
-    cslider(name="transpose", label="Transpose", min=-4800, max=4800, init=0, unit="cnts", half=True, col="blue1"),
-    cslider(name="pitchjitter", label="Pitch Jitter", min=0, max=2400, init=0, unit="cnts", half=True, col="blue2"),
+    cslider(name="transpose", label="Transpose", min=-4800, max=4800, init=0, unit="cents", half=True, col="blue1"),
+    cslider(name="pitchjitter", label="Pitch Jitter", min=0, max=2400, init=0, unit="cents", half=True, col="blue2"),
     cslider(name="scanrate", label="Scan Rate", min=.01, max=50, init=.4, rel="log", unit="Hz", half=True, col="purple1"),
     cslider(name="scandepth", label="Scan Depth", min=0, max=.5, init=.13, half=True, col="purple1"),
     cslider(name="pitchratio", label="Pitch Ratio", min=.001, max=16, init=.5, rel="log", half=True, col="orange1"),
@@ -321,7 +344,7 @@ Interface = [
     cslider(name="filtersweep", label="Filter LFO Depth", min=0, max=6, init=0, unit="oct", half=True, col="green2"),
     cslider(name="cutoffjitter", label="Cutoff Jitter", min=0, max=.99, init=0, half=True, col="green2"),
     cslider(name="qjitter", label="Q Jitter", min=0, max=.99, init=0, half=True, col="green2"),
-    cslider(name="filtermix", label="Filter Mix", min=0, max=1, init=1, half=True, col="green1"),
+    cslider(name="filtermix", label="Filter Mix", min=0, max=1, init=1, half=True, col="green1", unit=""),
     cslider(name="choicerate", label="Ratio Rate", min=.05, max=100, init=2, rel="log", unit="Hz", half=True, col="green1"),
     cslider(name="jitterrate", label="Jitter Rate", min=.01, max=100, init=1, rel="log", unit="Hz", half=True, col="blue2"),
     cslider(name="panjitter", label="Pan Jitter", min=0, max=1, init=0, half=True, col="blue2"),
@@ -344,8 +367,8 @@ Interface = [
     cpopup(name="filtertype", label="Filter Type", value=FILTER_TYPES, init="Off", col="green1"),
     cpopup(name="filterwave", label="Filter LFO Wave", value=LFO_WAVES, init="Sine", rate="i"),
     cpopup(name="balance", label="Level Balance", value=["Off", "Compress", "Match Dry"], init="Off", col="blue1"),
-    cgen(name="pitchratios", label="Pitch Ratios", init=[1], col="blue1"),
-    cgen(name="filterratios", label="Filter Ratios", init=[1], col="green1"),
+    cgen(name="pitchratios", label="Pitch Ratios", init=[1], col="blue1", help="Comma-separated pitch multipliers stepped across voices/cycles (e.g. 1, 1.25, 1.5, 2)."),
+    cgen(name="filterratios", label="Filter Ratios", init=[1], col="green1", help="Comma-separated filter cutoff multipliers (e.g. 0.5, 1, 2)."),
     cpoly(),
     *MosaiqueSource.controls(neighbors=2),
 ]

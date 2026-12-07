@@ -13,6 +13,8 @@ class Module(BaseModule):
 
         # Crossovers :
             The three frequencies separating the four input bands.
+        # Low / Low Mid / High Mid / High Frequency & Mix :
+            Fundamental string pitch (Hz) and per-band dry/wet blend for each of the four bands.
         # Pick Position :
             Distance from the bridge as a fraction of the string length.
         # Brightness :

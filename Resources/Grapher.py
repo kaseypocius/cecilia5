@@ -37,7 +37,7 @@ class MyFileDropTarget(wx.FileDropTarget):
             pass
 
 class Line:
-    def __init__(self, data, yrange, colour, label='', log=False, name='', size=8192, slider=None, suffix='', curved=False):
+    def __init__(self, data, yrange, colour, label='', log=False, name='', size=8192, slider=None, suffix='', curved=False, table=False):
         self.data = data
         self.yrange = yrange
         self.scale = yrange[1] - yrange[0]
@@ -47,6 +47,7 @@ class Line:
         self.name = name
         self.size = size
         self.slider = slider
+        self.table = bool(table)
         self.show = 1
         self.suffix = suffix
         self.colour = colour[0]
@@ -183,6 +184,9 @@ class Line:
 
     def getCurved(self):
         return self.curved
+
+    def isTable(self):
+        return self.table
 
     def getLines(self):
         return self.lines
@@ -362,10 +366,10 @@ class Grapher(plot.PlotCanvas):
                     break
         self.draw()
 
-    def createLine(self, data, yrange, colour, label='', log=False, name='', size=8192, slider=None, suffix='', curved=False):
+    def createLine(self, data, yrange, colour, label='', log=False, name='', size=8192, slider=None, suffix='', curved=False, table=False):
         if data[0][0] != 0: data[0][0] = 0
         if data[-1][0] != self.totaltime: data[-1][0] = self.totaltime
-        self.data.append(Line(data, yrange, colour, label, log, name, size, slider, suffix, curved))
+        self.data.append(Line(data, yrange, colour, label, log, name, size, slider, suffix, curved, table=table))
         # self.draw()
 
     def onCopy(self):
@@ -596,7 +600,19 @@ class Grapher(plot.PlotCanvas):
                 self.visibleLines.append(l)
         lines.extend(markers)
 
-        gc = plot.PlotGraphics(lines, 'Title', '', '')
+        if curve.isTable() and self.totaltime > 0:
+            self._xTickScale = 1.0 / self.totaltime
+            lbl_low = curve.getLabel().lower()
+            if 'bin' in lbl_low or 'spectral' in lbl_low:
+                x_label = '[Table] Frequency Bins (0.0 = Low → 1.0 = High)'
+            elif 'transfer' in lbl_low:
+                x_label = '[Table] Input Amplitude (0.0 = -1 → 1.0 = +1)'
+            else:
+                x_label = '[Table] Normalized Position (0.0 → 1.0)'
+        else:
+            self._xTickScale = None
+            x_label = ''
+        gc = plot.PlotGraphics(lines, 'Title', x_label, '')
         self.Draw(gc, xAxis=(0, self.totaltime), yAxis=currentYrange)
         self._currentData = self.getRawData()
 
@@ -1390,11 +1406,12 @@ class CECGrapher(wx.Panel):
 
     def createLines(self, list):
         for l in list:
-            self.createLine(l[0], l[1], l[2], l[3], l[4], l[5], l[6], l[7])
+            table = l[8] if len(l) > 8 else False
+            self.createLine(l[0], l[1], l[2], l[3], l[4], l[5], l[6], l[7], table=table)
         self.plotter.draw()
 
-    def createLine(self, points, yrange, colour, label, log, name, size, curved=False):
-        self.plotter.createLine(points, yrange, colour, label, log, name, size, curved=curved)
+    def createLine(self, points, yrange, colour, label, log, name, size, curved=False, table=False):
+        self.plotter.createLine(points, yrange, colour, label, log, name, size, curved=curved, table=table)
 
     def createSliderLines(self, list):
         for l in list:
@@ -1684,7 +1701,7 @@ def buildGrapher(grapher):
         col = checkColourValidity(col)
         colour = CeciliaLib.chooseColourFromName(col)
         labelList.append(label)
-        linelist.append([func, (mini, maxi), colour, label, log, name, size, curved])
+        linelist.append([func, (mini, maxi), colour, label, log, name, size, curved, bool(widget.get('table', False))])
     if linelist:
         grapher.createLines(linelist)
 

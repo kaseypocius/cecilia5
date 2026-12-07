@@ -27,12 +27,12 @@ class Module(BaseModule):
         # FFT Envelope : 
             Windowing shape of the FFT
         # FFT Overlaps : 
-            Number of FFT overlaping analysis
+            Number of FFT overlapping analysis
         # Polyphony Voices : 
             Number of voices played simultaneously (polyphony), 
             only available at initialization time
-        # Polyphony Spread : 
-            Pitch variation between voices (chorus), 
+        # Polyphony Chords : 
+            Pitch intervals between voices (chords or Hasegawa harmonic ranks), 
             only available at initialization time
 
     """
@@ -74,8 +74,8 @@ class Module(BaseModule):
 
 Interface = [   csampler(name="snd"), 
                 cgraph(name="env", label="Overall Amplitude", func=[(0,1),(1,1)], col="blue"),
-                cslider(name="gthresh", label="Gate Threshold", min=-120, max=0, init=-30, rel="lin", unit="db", col="orange"),
-                cslider(name="gatt", label="Gate Attenuation", min=-120, max=0, init=-120, rel="lin", unit="db", col="purple1"),
+                cslider(name="gthresh", label="Gate Threshold", min=-120, max=0, init=-30, rel="lin", unit="dB", col="orange"),
+                cslider(name="gatt", label="Gate Attenuation", min=-120, max=0, init=-120, rel="lin", unit="dB", col="purple1"),
                 cpopup(name="fftsize", label="FFT Size", init="1024", value=FFT_SIZES, col="red"),
                 cpopup(name="wtype", label="FFT Envelope", init="Hanning", col="red", value=["Rectangular", "Hamming", "Hanning", "Bartlett",
                             "Blackman 3", "Blackman 4", "Blackman 7", "Tuckey", "Sine"]),

@@ -35,12 +35,12 @@ class Module(BaseModule):
         # FFT Envelope : 
             Windowing shape of the FFT
         # FFT Overlaps : 
-            Number of FFT overlaping analysis
+            Number of FFT overlapping analysis
         # Polyphony Voices : 
             Number of voices played simultaneously (polyphony), 
             only available at initialization time
-        # Polyphony Spread : 
-            Pitch variation between voices (chorus), 
+        # Polyphony Chords : 
+            Pitch intervals between voices (chords or Hasegawa harmonic ranks), 
             only available at initialization time
 
     """

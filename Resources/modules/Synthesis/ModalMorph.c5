@@ -72,7 +72,7 @@ Interface = [
     cslider(name="strikerate", label="Strike Rate", min=0.25, max=16, init=2.5,
             rel="log", unit="Hz", half=True, col="blue"),
     cslider(name="decay", label="Decay", min=0.05, max=3, init=0.8,
-            rel="log", unit="s", half=True, col="blue"),
+            rel="log", unit="sec", half=True, col="blue"),
     cpopup(name="materiala", label="Material A", value=list(MATERIALS), init="Wood", rate="i"),
     cpopup(name="materialb", label="Material B", value=list(MATERIALS), init="Bell", rate="i"),
     cpoly(),

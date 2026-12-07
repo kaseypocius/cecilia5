@@ -304,7 +304,9 @@ class Slider(_SliderValueEvents, wx.Panel):
         if self.HasCapture():
             self.ReleaseMouse()
         if self.cecslider.getUp() and CeciliaLib.getVar("currentModule") is not None:
-            getattr(CeciliaLib.getVar("currentModule"), self.cecslider.name + "_up")(self.GetValue())
+            handler = getattr(CeciliaLib.getVar("currentModule"), self.cecslider.name + "_up", None)
+            if handler is not None:
+                handler(self.GetValue())
 
     def OnResize(self, evt):
         self.createSliderBitmap()
@@ -479,7 +481,7 @@ class HSlider(Slider):
 
 class CECSlider:
     def __init__(self, parent, minvalue, maxvalue, init=None, label='slider', unit='', valtype='float',
-                 log=False, name='', gliss=.025, midictl=None, tooltip='', up=False, half=False):
+                 log=False, name='', gliss=.025, midictl=None, tooltip='', up=False, half=False, init_only=False):
         self.widget_type = "slider"
         self.parent = parent
         self.valtype = valtype
@@ -508,7 +510,8 @@ class CECSlider:
         self.setMidiCtl(midictl)
 
         self.label = Label(parent, label, size=(100, 16), outFunction=self.onLabelClick, dclickFunction=self.onLabelDClick)
-        CeciliaLib.setToolTip(self.label, TT_SLIDER_LABEL)
+        label_tip = CeciliaLib.formatWidgetToolTip(label, tooltip, '' if init_only else TT_SLIDER_LABEL, init_only=init_only)
+        CeciliaLib.setToolTip(self.label, label_tip)
         if self.half:
             unitX = 100
         else:
@@ -902,7 +905,9 @@ class RangeSlider(_SliderValueEvents, wx.Panel):
         if self.HasCapture():
             self.ReleaseMouse()
         if self.cecslider.getUp() and CeciliaLib.getVar("currentModule") is not None:
-            getattr(CeciliaLib.getVar("currentModule"), self.cecslider.name + "_up")(self.GetValue())
+            handler = getattr(CeciliaLib.getVar("currentModule"), self.cecslider.name + "_up", None)
+            if handler is not None:
+                handler(self.GetValue())
 
     def OnResize(self, evt):
         self.createSliderBitmap()
@@ -1065,7 +1070,7 @@ class HRangeSlider(RangeSlider):
 
 class CECRange:
     def __init__(self, parent, minvalue, maxvalue, init=None, label='range', unit='', valtype='float',
-                 log=False, name='', gliss=.025, midictl=None, tooltip='', up=False):
+                 log=False, name='', gliss=.025, midictl=None, tooltip='', up=False, init_only=False):
         self.widget_type = "range"
         self.parent = parent
         self.valtype = valtype
@@ -1092,7 +1097,7 @@ class CECRange:
         self.setMidiCtl(midictl)
 
         self.label = Label(parent, label, size=(100, 16), outFunction=self.onLabelClick, dclickFunction=self.onLabelDClick)
-        CeciliaLib.setToolTip(self.label, TT_RANGE_LABEL)
+        CeciliaLib.setToolTip(self.label, CeciliaLib.formatWidgetToolTip(label, tooltip, '' if init_only else TT_RANGE_LABEL, init_only=init_only))
         self.entryUnit = RangeEntryUnit(parent, self.slider.GetValue(), unit, size=(120, 16), valtype=valtype, outFunction=self.entryReturn)
         CeciliaLib.setToolTip(self.entryUnit, TT_RANGE_DISPLAY)
         self.buttons = PlayRecButtons(parent, self, size=(40, 16))
@@ -1551,7 +1556,9 @@ class SplitterSlider(_SliderValueEvents, wx.Panel):
         if self.HasCapture():
             self.ReleaseMouse()
         if self.cecslider.getUp() and CeciliaLib.getVar("currentModule") is not None:
-            getattr(CeciliaLib.getVar("currentModule"), self.cecslider.name + "_up")(self.GetValue())
+            handler = getattr(CeciliaLib.getVar("currentModule"), self.cecslider.name + "_up", None)
+            if handler is not None:
+                handler(self.GetValue())
 
     def OnResize(self, evt):
         self.createSliderBitmap()
@@ -1712,7 +1719,7 @@ class CECSplitter:
         self.setMidiCtl(midictl)
 
         self.label = Label(parent, label, size=(100, 16))
-        CeciliaLib.setToolTip(self.label, TT_SPLITTER_LABEL)
+        CeciliaLib.setToolTip(self.label, CeciliaLib.formatWidgetToolTip(label, tooltip, TT_SPLITTER_LABEL))
         self.entryUnit = SplitterEntryUnit(parent, self.slider.GetValue(), unit,
                                            size=(120, 16), num=num_knobs, 
                                            valtype=valtype, outFunction=self.entryReturn)
@@ -1927,9 +1934,11 @@ def buildHorizontalSlidersBox(parent, list):
                 CeciliaLib.showErrorDialog('Error when building interface!', "'min' or 'max' arguments can't be 0 for a logarithmic slider. Reset to 'lin'.")
                 log = False
             if widget['type'] == 'cslider':
-                sl = CECSlider(parent, mini, maxi, init, label, unit, valtype, log, name, gliss, midictl, tooltip, up, half)
+                init_only = bool(up and widget.get('col') == 'grey')
+                sl = CECSlider(parent, mini, maxi, init, label, unit, valtype, log, name, gliss, midictl, tooltip, up, half, init_only=init_only)
             elif widget['type'] == 'crange':
-                sl = CECRange(parent, mini, maxi, init, label, unit, valtype, log, name, gliss, midictl, tooltip, up)
+                init_only = bool(up and widget.get('col') == 'grey')
+                sl = CECRange(parent, mini, maxi, init, label, unit, valtype, log, name, gliss, midictl, tooltip, up, init_only=init_only)
             else:
                 num_knobs = widget['num_knobs']
                 sl = CECSplitter(parent, mini, maxi, init, label, unit, valtype, num_knobs, log, name, gliss, midictl, tooltip, up)

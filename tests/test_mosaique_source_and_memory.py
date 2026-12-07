@@ -127,6 +127,10 @@ class MosaiqueSourceTests(unittest.TestCase):
         self.assertEqual(set(fixed_by_name), {"x", "y", "z", "warpx", "warpy", "warpz"})
         for axis in ("x", "y", "z"):
             self.assertEqual(fixed_by_name["warp" + axis]["rate"], "i")
+            self.assertTrue(fixed_by_name[axis]["up"])
+            self.assertEqual(fixed_by_name[axis]["col"], "grey")
+            self.assertFalse(fixed_by_name[axis]["half"])
+            self.assertEqual(fixed_by_name[axis]["unit"], "")
 
         live_pair = MosaiqueSource.controls(live=True, pair=True, neighbors=4)
         live_by_name = {ctrl["name"]: ctrl for ctrl in live_pair}

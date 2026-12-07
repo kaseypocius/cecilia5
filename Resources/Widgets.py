@@ -386,7 +386,11 @@ class MainLabel(wx.Panel):
         gc.SetPen(self.borderPen)
         gc.DrawRoundedRectangle(rec[0], rec[1], rec[2] - 1, rec[3] - 1, 3)
         dc.SetTextForeground(LABEL_LABEL_COLOUR)
-        dc.DrawLabel(self.label, wx.Rect(0, 1, w - 5, h - 1), wx.ALIGN_CENTER_VERTICAL | wx.ALIGN_RIGHT)
+        max_w = max(8, w - 8)
+        display = self.label
+        if dc.GetTextExtent(display)[0] > max_w:
+            display = wx.Control.Ellipsize(display, dc, wx.ELLIPSIZE_END, max_w, wx.ELLIPSIZE_FLAGS_NONE)
+        dc.DrawLabel(display, wx.Rect(3, 1, w - 8, h - 1), wx.ALIGN_CENTER_VERTICAL | wx.ALIGN_RIGHT)
 
     def setItalicLabel(self, label):
         self.italic = True

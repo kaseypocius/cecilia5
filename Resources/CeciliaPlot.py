@@ -549,6 +549,7 @@ class PlotCanvas(wx.Panel):
         self._pointShift = 0
         self._xSpec = 'auto'
         self._ySpec = 'auto'
+        self._xTickScale = None
         self._gridEnabled = False
         self._legendEnabled = False
         self._titleEnabled = True
@@ -1558,8 +1559,11 @@ class PlotCanvas(wx.Panel):
     def _xticks(self, *args):
         if self._logscale[0]:
             return self._logticks(*args)
-        else:
-            return self._ticks(*args)
+        scale = getattr(self, '_xTickScale', None)
+        if scale:
+            lower, upper = args
+            return [(val / scale, label) for val, label in self._ticks(lower * scale, upper * scale)]
+        return self._ticks(*args)
 
     def _yticks(self, *args):
         if self._logscale[1]:

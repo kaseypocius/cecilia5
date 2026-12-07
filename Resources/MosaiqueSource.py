@@ -19,24 +19,33 @@ def corpus_input(*, optional=False):
 
 
 def controls(*, live=True, pair=False, neighbors=1):
-    choices = [cslider(name=axis, label=axis.upper(), min=-1, max=1, init=0, half=True, col="green",
+    choices = [cslider(name=axis, label=axis.upper(), min=-1, max=1, init=0, unit="",
+                      half=live, up=not live, col="green" if live else "grey",
                       help="Coordinate used when playback starts." if not live else "Coordinate in the corpus.")
                for axis in AXES]
     choices += [ctoggle(name="warp" + axis, label="Warp " + axis.upper(), init=False,
-                        rate="k" if live else "i", col="green1") for axis in AXES]
+                        rate="k" if live else "i", col="green1",
+                        help=f"Evenly redistribute corpus slices along {axis.upper()}.") for axis in AXES]
     if pair:
         choices.append(cpopup(name="corpusinput", label="Corpus Input", value=["First", "Second", "Both"],
-                              init="Both", rate="i"))
+                              init="Both", rate="i",
+                              help="Choose which input(s) are supplied by Corpus JSON vs. external audio."))
     if live:
         choices += [
-            cslider(name="neighbors", label="Neighbors", min=1, max=16, init=neighbors, res="int", half=True, col="green"),
-            cslider(name="matchrate", label="Match Rate", min=.5, max=40, init=6, rel="log", unit="Hz", col="green"),
+            cslider(name="neighbors", label="Neighbors", min=1, max=16, init=neighbors, res="int", unit="", half=True, col="green",
+                    help="Number of nearest corpus slices kept in the match pool."),
+            cslider(name="matchrate", label="Match Rate", min=.5, max=40, init=6, rel="log", unit="Hz", col="green",
+                    help="How often the corpus is queried for a new slice match."),
             cpopup(name="neighbormode", label="Neighbor Choice", value=["Closest", "Cycle", "Random"],
-                   init="Closest", rate="k"),
-            ctoggle(name="hold", label="Hold Match", init=False, col="green1"),
+                   init="Closest", rate="k",
+                   help="Select the closest slice, cycle through neighbors, or pick randomly."),
+            ctoggle(name="hold", label="Hold Match", init=False, col="green1",
+                    help="Freeze the current corpus slice match."),
             cpopup(name="matchsource", label="Match Source", value=["Local Corpus", "Live Max"],
-                   init="Local Corpus", rate="i"),
-            cgen(name="bridgeports", label="Bridge Ports", init=list(MosaiqueBridge.DEFAULT_PORTS), rate="i"),
+                   init="Local Corpus", rate="i",
+                   help="Query the local Corpus JSON or receive live slice IDs from Max over OSC."),
+            cgen(name="bridgeports", label="Bridge Ports", init=list(MosaiqueBridge.DEFAULT_PORTS), rate="i",
+                 help="Two UDP ports (send, receive) for Live Max OSC bridge, e.g. 9001, 9002."),
         ]
     return choices
 

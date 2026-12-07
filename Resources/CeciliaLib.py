@@ -297,6 +297,33 @@ class CECTooltip(STT.SuperToolTip):
         else:
             self.EnableTip(False)
 
+def formatWidgetToolTip(label='', help_text='', base_tip='', *, init_only=False, optional=False):
+    """Build a tooltip string (line 1 = bold header) combining widget help, tags, and interaction hints."""
+    header = str(label).strip() if label else ''
+    parts = []
+    tags = []
+    if optional:
+        tags.append('Optional input')
+    if init_only:
+        tags.append('Init-only (takes effect when playback starts)')
+    if tags:
+        parts.append(' · '.join(tags) + '.')
+    if help_text and str(help_text).strip():
+        parts.append(str(help_text).strip())
+    base = str(base_tip).strip() if base_tip else ''
+    if base:
+        if header and '\n' in base:
+            base_body = base.split('\n', 1)[1].strip()
+        else:
+            base_body = base
+        if base_body:
+            parts.append(base_body)
+    if not header:
+        return base
+    body = '\n\n'.join(parts)
+    return f"{header}\n{body}" if body else header
+
+
 def setToolTip(obj, tip, near_mouse=False):
     pruneTooltips()
     if "\n" in tip:

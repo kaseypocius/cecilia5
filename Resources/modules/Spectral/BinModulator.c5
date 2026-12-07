@@ -27,7 +27,7 @@ class Module(BaseModule):
         # FM Depth : 
             Amplitude of the modulating oscillators.
         # Dry / Wet : 
-            Mix between the original signal and the delayed signals
+            Mix between the original signal and the processed signal
 
     Graph Only
     
@@ -54,12 +54,12 @@ class Module(BaseModule):
         # FFT Envelope : 
             Windowing shape of the FFT
         # FFT Overlaps : 
-            Number of FFT overlaping analysis
+            Number of FFT overlapping analysis
         # Polyphony Voices : 
             Number of voices played simultaneously (polyphony), 
             only available at initialization time
-        # Polyphony Spread : 
-            Pitch variation between voices (chorus), 
+        # Polyphony Chords : 
+            Pitch intervals between voices (chords or Hasegawa harmonic ranks), 
             only available at initialization time
         
     """
@@ -158,7 +158,7 @@ Interface = [   csampler(name="snd"),
                 cslider(name="fmfreq", label="FM Base Freq", min=0.0001, max=100, init=2, rel="log", unit="Hz", col="orange1"),
                 cslider(name="fmspread", label="FM Spread", min=-1, max=1, init=0.1, rel="lin", unit="x", col="orange2"),
                 cslider(name="fmdepth", label="FM Depth", min=0, max=1, init=0.1, rel="lin", unit="x", col="orange3"),
-                cslider(name="mix", label="Dry / Wet", min=0, max=1, init=1, rel="lin", unit="x", col="blue"),
+                cslider(name="mix", label="Dry / Wet", min=0, max=1, init=1, rel="lin", unit="", col="blue"),
                 cbutton(name="reset", label="Reset", col="blue2"),
                 cpopup(name="routing", label="Routing", init="Amp Only", value=["Amp Only", "Freq Only", "Amp -> Freq"], col="blue2"),
                 cpopup(name="ampmodshape", label="AM Shape", init="Sine", 

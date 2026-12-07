@@ -22,7 +22,7 @@ from .Polyphony import HASEGAWA_POPUPS
 import Resources.CeciliaLib as CeciliaLib
 
 class CECPopup:
-    def __init__(self, parent, label, values, init, rate, name, colour, tooltip=True, output=True):
+    def __init__(self, parent, label, values, init, rate, name, colour, tooltip=True, output=True, help_text=''):
         self.type = "popup"
         self.name = name
         self.output = output
@@ -30,7 +30,9 @@ class CECPopup:
         self.label = Label(parent, label, colour=colour[0])
         self.popup = CustomMenu(parent, values, init, size=(100, 20), outFunction=self.onPopup, colour=colour[1])
         if tooltip:
-            CeciliaLib.setToolTip(self.label, TT_POPUP)
+            tip = CeciliaLib.formatWidgetToolTip(label, help_text, TT_POPUP, init_only=(rate == 'i'))
+            CeciliaLib.setToolTip(self.label, tip)
+            CeciliaLib.setToolTip(self.popup, tip)
 
     def getName(self):
         return self.name
@@ -46,8 +48,14 @@ class CECPopup:
 
     def setValue(self, value, out=False):
         self.popup.setByIndex(value, out)
+        if self.name == 'corpusinput':
+            from .Control import refreshCorpusReplacedInputs
+            refreshCorpusReplacedInputs(getattr(self, '_cecilia_owner', None))
 
     def onPopup(self, value, label):
+        if self.name == 'corpusinput':
+            from .Control import refreshCorpusReplacedInputs
+            refreshCorpusReplacedInputs(getattr(self, '_cecilia_owner', None))
         if CeciliaLib.getVar("currentModule") is not None and self.output and self.rate == "k":
             getattr(CeciliaLib.getVar("currentModule"), self.name)(value, label)
 
@@ -57,13 +65,16 @@ class CECToggle:
         self.name = name
         self.rate = rate
         self.output = output
+        tip = CeciliaLib.formatWidgetToolTip(label, tooltip, TT_TOGGLE, init_only=(rate == 'i'))
         if label != '':
             if stack:
                 self.label = Label(parent, label, colour=colour[0], size=(210, 20))
             else:
                 self.label = Label(parent, label, colour=colour[0], size=(100, 20))
-            CeciliaLib.setToolTip(self.label, TT_TOGGLE)
+            CeciliaLib.setToolTip(self.label, tip)
         self.toggle = Toggle(parent, init, outFunction=self.onToggle, colour=colour[1])
+        if label != '' or tooltip:
+            CeciliaLib.setToolTip(self.toggle, tip)
 
     def getName(self):
         return self.name
@@ -84,7 +95,9 @@ class CECButton:
         self.name = name
         self.label = Label(parent, label, colour=colour[0])
         self.button = Button(parent, outFunction=self.onButton, colour=(colour[1], colour[0]))
-        CeciliaLib.setToolTip(self.label, TT_BUTTON)
+        tip = CeciliaLib.formatWidgetToolTip(label, tooltip, TT_BUTTON)
+        CeciliaLib.setToolTip(self.label, tip)
+        CeciliaLib.setToolTip(self.button, tip)
 
     def getValue(self):
         return 0
@@ -105,7 +118,9 @@ class CECGen:
         self.popup = popup
         self.label = Label(parent, label, colour=colour[0])
         self.entry = ListEntry(parent, ", ".join([str(x) for x in init]), colour=colour[1], outFunction=self.onEntry)
-        CeciliaLib.setToolTip(self.label, TT_GEN)
+        tip = CeciliaLib.formatWidgetToolTip(label, tooltip, TT_GEN, init_only=(rate == 'i'))
+        CeciliaLib.setToolTip(self.label, tip)
+        CeciliaLib.setToolTip(self.entry, tip)
 
     def getName(self):
         return self.name
@@ -238,7 +253,7 @@ def buildTogglePopupBox(parent, list):
                 colour = CeciliaLib.chooseColourFromName(col)
             else:
                 colour = CeciliaLib.chooseColourFromName("grey")
-            cpopup = CECPopup(parent, label, values, init, rate, name, colour)
+            cpopup = CECPopup(parent, label, values, init, rate, name, colour, help_text=tooltip)
             box = wx.FlexGridSizer(1, 2, 2, 10)
             box.AddMany([(cpopup.label, 0, wx.TOP | wx.ALIGN_RIGHT, 2), (cpopup.popup, 0, wx.TOP | wx.ALIGN_LEFT, 2)])
             mainBox.Add(box, 0, wx.TOP | wx.BOTTOM, 1)

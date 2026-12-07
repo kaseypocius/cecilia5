@@ -304,10 +304,12 @@ class CECControl(scrolled.ScrolledPanel):
                                   optional=widgets[w].get('optional', False),
                                   file_only=widgets[w].get('file_only', False),
                                   file_type=widgets[w].get('file_type', 'audio'),
-                                  corpus=widgets[w].get('corpus', False))
+                                  corpus=widgets[w].get('corpus', False),
+                                  help_text=widgets[w].get('help', ''))
                 self.cfileinList.append(cFileIn)
             elif widgets[w]['type'] == 'csampler':
-                cSampler = CSampler(self.inputPanel, label=widgets[w].get('label', ''), name=widgets[w]['name'])
+                cSampler = CSampler(self.inputPanel, label=widgets[w].get('label', ''), name=widgets[w]['name'],
+                                    help_text=widgets[w].get('help', ''))
                 self.cfileinList.append(cSampler)
                 samplersList.append(cSampler)
 
@@ -681,9 +683,33 @@ class CECControl(scrolled.ScrolledPanel):
     def resetVuMeter(self):
         self.vuMeter.resetMax()
 
+def refreshCorpusReplacedInputs(module=None):
+    """Visually tag and disable hybrid audio inputs currently supplied by Corpus JSON."""
+    from .MosaiqueSource import corpus_variant_base, paired_inputs, SPECTRAL_PAIR
+
+    if module is None:
+        session = getattr(CeciliaLib, 'session', None)
+        module = getattr(session, 'selected', None) if session is not None else None
+    if module is None or getattr(module, 'inputs', None) is None:
+        return
+    base = corpus_variant_base(getattr(module, 'path', ''))
+    if base not in SPECTRAL_PAIR:
+        return
+    popups = module.state.get('userTogglePopups', [])
+    corpus_idx = 2
+    for widget in popups:
+        if widget.getName() == 'corpusinput':
+            corpus_idx = widget.getValue()
+            break
+    replaced = set(paired_inputs(corpus_idx))
+    for widget in getattr(module.inputs, 'cfileinList', []):
+        if widget.name in ('snd1', 'snd2') and hasattr(widget, 'setCorpusReplaced'):
+            widget.setCorpusReplaced(widget.name in replaced)
+
+
 class CInputBase(wx.Panel):
     def __init__(self, parent, id=-1, label='', size=(-1, -1), style=wx.BORDER_NONE, name='', file_type='audio',
-                 corpus=False, clearable=False):
+                 corpus=False, clearable=False, help_text=''):
         wx.Panel.__init__(self, parent, id, size=size, style=style, name=name)
         self.SetBackgroundColour(BACKGROUND_COLOUR)
 
@@ -692,6 +718,9 @@ class CInputBase(wx.Panel):
         self.file_type = file_type
         self.label = label
         self.name = name
+        self.optional = clearable
+        self.help_text = help_text
+        self._corpus_replaced = False
         self.duration = 0
         self.chnls = 0
         self.type = ''
@@ -706,11 +735,19 @@ class CInputBase(wx.Panel):
 
         # Static label for the popup menu
         line1 = wx.BoxSizer(wx.HORIZONTAL)
-        textLabel = wx.StaticText(self, -1, self.label + ' :')
+        label_text = f"{self.label} (optional) :" if clearable else f"{self.label} :"
+        textLabel = wx.StaticText(self, -1, label_text)
+        self.textLabel = textLabel
         textLabel.SetFont(wx.Font(TEXT_LABELFORWIDGET_FONT, wx.FONTFAMILY_SWISS, wx.FONTSTYLE_NORMAL, wx.FONTWEIGHT_BOLD))
         textLabel.SetForegroundColour(TEXT_LABELFORWIDGET_COLOUR)
-        line1.Add(textLabel, 0, wx.LEFT, 2)
-        mainSizer.Add(line1, 0, wx.LEFT, 8)
+        line1.Add(textLabel, 0, wx.LEFT | wx.ALIGN_CENTER_VERTICAL, 2)
+        if clearable and not corpus:
+            line1.AddStretchSpacer()
+            clear_btn = wx.Button(self, label='Clear', style=wx.BU_EXACTFIT)
+            clear_btn.SetToolTip('Clear the selected file from this optional input.')
+            clear_btn.Bind(wx.EVT_BUTTON, self.onClearCorpus)
+            line1.Add(clear_btn, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 6)
+        mainSizer.Add(line1, 1, wx.EXPAND | wx.LEFT, 8)
 
         # Popup menu
         line2 = wx.BoxSizer(wx.HORIZONTAL)
@@ -718,7 +755,10 @@ class CInputBase(wx.Panel):
         self.fileMenu = FolderPopup(self, path=None, init='', outFunction=self.onSelectSound,
                                     emptyFunction=self.onLoadFile, backColour=CONTROLLABEL_BACK_COLOUR,
                                     recent_files=file_type == 'audio')
-        CeciliaLib.setToolTip(self.fileMenu, TT_SEL_SOUND if file_type == 'audio' else 'Select a JSON file.')
+        base_tip = TT_SEL_SOUND if file_type == 'audio' else 'Select a JSON file.'
+        tip = CeciliaLib.formatWidgetToolTip(self.label, help_text, base_tip, optional=clearable)
+        CeciliaLib.setToolTip(self.textLabel, tip)
+        CeciliaLib.setToolTip(self.fileMenu, tip)
         line2.Add(self.fileMenu, 0, wx.ALIGN_CENTER | wx.RIGHT, 6)
 
         self.modebutton = InputModeButton(self, 0, outFunction=self.onChangeMode)
@@ -753,6 +793,21 @@ class CInputBase(wx.Panel):
 
         CeciliaLib.getVar("userInputs")[self.name] = dict()
         CeciliaLib.getVar("userInputs")[self.name]['path'] = ''
+
+    def setCorpusReplaced(self, replaced):
+        self._corpus_replaced = bool(replaced)
+        if self._corpus_replaced:
+            self.textLabel.SetLabel(f"{self.label} (via Corpus) :")
+            self.textLabel.SetForegroundColour(LIGHTGREY_COLOUR)
+        else:
+            self.textLabel.SetLabel(f"{self.label} (optional) :" if self.optional else f"{self.label} :")
+            self.textLabel.SetForegroundColour(TEXT_LABELFORWIDGET_COLOUR)
+        self.fileMenu.setEnable(not self._corpus_replaced)
+        self.modebutton.Enable(not self._corpus_replaced)
+        if self.toolbox is not None:
+            self.toolbox.enable(not self._corpus_replaced)
+        self.Layout()
+        self.Refresh()
 
     def enable(self, state):
         if self.toolbox is not None:
@@ -961,9 +1016,9 @@ class CInputBase(wx.Panel):
 
 class Cfilein(CInputBase):
     def __init__(self, parent, id=-1, label='', size=(-1, -1), style=wx.BORDER_NONE, name='',
-                 optional=False, file_only=False, file_type='audio', corpus=False):
+                 optional=False, file_only=False, file_type='audio', corpus=False, help_text=''):
         CInputBase.__init__(self, parent, id, label=label, size=size, style=style, name=name,
-                            file_type=file_type, corpus=corpus, clearable=optional)
+                            file_type=file_type, corpus=corpus, clearable=optional, help_text=help_text)
         info = CeciliaLib.getVar("userInputs")[self.name]
         info['type'] = 'cfilein'
         self.optional = optional
@@ -1002,8 +1057,8 @@ class Cfilein(CInputBase):
         self.getSoundInfos(file)
 
 class CSampler(CInputBase):
-    def __init__(self, parent, id=-1, label='', size=(-1, -1), style=wx.BORDER_NONE, name=''):
-        CInputBase.__init__(self, parent, id, label=label, size=size, style=style, name=name)
+    def __init__(self, parent, id=-1, label='', size=(-1, -1), style=wx.BORDER_NONE, name='', help_text=''):
+        CInputBase.__init__(self, parent, id, label=label, size=size, style=style, name=name, help_text=help_text)
 
         CeciliaLib.getVar("userInputs")[self.name]['type'] = 'csampler'
 

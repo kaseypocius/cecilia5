@@ -66,7 +66,7 @@ Interface = [
             rel="log", unit="Hz", col="green"),
     cslider(name="hardness", label="Strike Hardness", min=0, max=1, init=0.7, col="orange"),
     cslider(name="decay", label="Decay", min=0.05, max=3, init=0.75,
-            rel="log", unit="s", col="blue"),
+            rel="log", unit="sec", col="blue"),
     cslider(name="inharmonicity", label="Inharmonicity", min=0, max=1, init=1, col="green"),
     cpopup(name="material", label="Material", value=list(MATERIALS), init="Metal", rate="i"),
     cpoly(),

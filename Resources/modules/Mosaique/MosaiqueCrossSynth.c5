@@ -33,14 +33,34 @@ class Module(MosaiqueSource.SpectralInputs, BaseModule):
         # FFT Envelope : 
             Windowing shape of the FFT
         # FFT Overlaps : 
-            Number of FFT overlaping analysis
+            Number of FFT overlapping analysis
         # Polyphony Voices : 
             Number of voices played simultaneously (polyphony), 
             only available at initialization time
-        # Polyphony Spread : 
-            Pitch variation between voices (chorus), 
+        # Polyphony Chords : 
+            Pitch intervals between voices (chords or Hasegawa harmonic ranks), 
             only available at initialization time
 
+    Mosaïque Controls
+
+        # X / Y / Z :
+            3D coordinate in the Mosaïque corpus (-1 to 1).
+        # Neighbors :
+            Number of nearest corpus slices kept in the match pool.
+        # Match Rate :
+            Rate, in Hz, at which the corpus is queried for new slice matches.
+        # Warp X / Warp Y / Warp Z :
+            Evenly redistribute corpus slices along each axis.
+        # Neighbor Choice :
+            Select the closest match, cycle through neighbors, or pick randomly.
+        # Hold Match :
+            Freeze the current corpus slice match.
+        # Match Source :
+            Query the local Corpus JSON or receive live slice IDs from Max over OSC (init-only).
+        # Bridge Ports :
+            Two UDP ports (send, receive) for the Live Max OSC bridge (init-only).
+        # Corpus Input :
+            Choose whether First, Second, or Both spectral inputs come from Corpus JSON (init-only).
     """
     def __init__(self):
         BaseModule.__init__(self)
@@ -105,7 +125,7 @@ Interface = [   csampler(name="snd1", label="Spectral Envelope"),
                 cgraph(name="env", label="Overall Amplitude", func=[(0,1),(1,1)], col="blue"),
                 cslider(name="prefiltf", label="Exc Pre Filter Freq", min=40, max=18000, init=150, rel="log", unit="Hz", col="green"),
                 cslider(name="prefiltq", label="Exc Pre Filter Q", min=.5, max=10, init=0.707, rel="log", col="green"),
-                cslider(name="mix", label="Dry / Wet", min=0, max=1, init=1, rel="lin", unit="x", col="blue"),
+                cslider(name="mix", label="Dry / Wet", min=0, max=1, init=1, rel="lin", unit="", col="blue"),
                 cpopup(name="prefilttype", label="Exc Pre Filter Type", init="Highpass", col="green", value=["Lowpass","Highpass","Bandpass","Bandstop"]),
                 cpopup(name="fftsize", label="FFT Size", init="1024", value=FFT_SIZES, col="red"),
                 cpopup(name="wtype", label="FFT Envelope", init="Hanning", col="red", value=["Rectangular", "Hamming", "Hanning", "Bartlett",

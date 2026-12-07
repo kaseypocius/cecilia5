@@ -26,8 +26,8 @@ class Module(BaseModule):
         # Polyphony Voices : 
             Number of voices played simultaneously (polyphony), 
             only available at initialization time
-        # Polyphony Spread : 
-            Pitch variation between voices (chorus), 
+        # Polyphony Chords : 
+            Pitch intervals between voices (chords or Hasegawa harmonic ranks), 
             only available at initialization time
     
     """
@@ -41,10 +41,10 @@ class Module(BaseModule):
         self.out = Mix(self.verb, voices=self.nchnls)
         
 Interface = [
-            csampler(name="snd", label="Audio"),
+            csampler(name="snd", label="Source Audio"),
             cfilein(name="impulse", label="Impulse response"),
             cgraph(name="env"),
-            cslider(name="drywet", label="Mix dry/wet", min=0, max=1, init=0.5, col="blue"),
+            cslider(name="drywet", label="Mix dry/wet", min=0, max=1, init=0.5, col="blue", unit=""),
             cpopup(name="fftsize", label="FFT Size", init="2048", value=FFT_SIZES, rate="i", col="red"),
             cpoly()
 ]

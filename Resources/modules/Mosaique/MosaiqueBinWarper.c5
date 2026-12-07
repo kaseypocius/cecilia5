@@ -38,14 +38,20 @@ class Module(MosaiqueSource.SpectralInputs, BaseModule):
         # FFT Envelope : 
             Windowing shape of the FFT
         # FFT Overlaps : 
-            Number of FFT overlaping analysis
+            Number of FFT overlapping analysis
         # Polyphony Voices : 
             Number of voices played simultaneously (polyphony), 
             only available at initialization time
-        # Polyphony Spread : 
-            Pitch variation between voices (chorus), 
+        # Polyphony Chords : 
+            Pitch intervals between voices (chords or Hasegawa harmonic ranks), 
             only available at initialization time
 
+    Mosaïque Controls
+
+        # X / Y / Z :
+            3D coordinate in the Mosaïque corpus used when playback starts (init-only).
+        # Warp X / Warp Y / Warp Z :
+            Evenly redistribute corpus slices along each axis (init-only).
     """
     spectral_buffer_input = 'snd'
 

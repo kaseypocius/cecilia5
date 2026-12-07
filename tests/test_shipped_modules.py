@@ -32,11 +32,6 @@ KNOWN_WIDGET_TYPES = {
     "cfilein", "csampler", "cgraph", "cslider", "crange",
     "ctoggle", "cpopup", "cbutton", "cgen", "cpoly", "csplitter",
 }
-# Legacy shipped modules whose default init slightly exceeds slider max (clamped at runtime).
-LEGACY_OUT_OF_RANGE_SLIDERS = {
-    ("Time/Granulator.c5", "cut"),
-    ("Time/Pelletizer.c5", "cut"),
-}
 
 # The 35 shipped modules not covered by dedicated headless DSP tests in other test_*.py files.
 UNCOVERED_BY_CATEGORY = {
@@ -189,9 +184,8 @@ class ShippedModuleCatalogTests(unittest.TestCase):
                         lo, hi, init = item["min"], item["max"], item["init"]
                         self.assertLess(lo, hi, f"{rel}:{name} min >= max")
                         self.assertTrue(math.isfinite(init))
-                        if (rel, name) not in LEGACY_OUT_OF_RANGE_SLIDERS:
-                            self.assertGreaterEqual(init, lo, f"{rel}:{name} init < min")
-                            self.assertLessEqual(init, hi, f"{rel}:{name} init > max")
+                        self.assertGreaterEqual(init, lo, f"{rel}:{name} init < min")
+                        self.assertLessEqual(init, hi, f"{rel}:{name} init > max")
                     elif wtype == "crange":
                         lo, hi, init = item["min"], item["max"], item["init"]
                         self.assertLess(lo, hi, f"{rel}:{name} min >= max")
@@ -244,6 +238,80 @@ class ShippedModuleCatalogTests(unittest.TestCase):
                         self.assertIsInstance(data, dict)
                         self.assertTrue(data, f"Empty preset {mod_name}/{preset}")
         self.assertGreater(total, 50)
+
+    def test_ux_clarity_contracts_across_all_modules(self):
+        from types import SimpleNamespace
+        from Resources import CeciliaLib, CeciliaPlot, Control
+
+        # 1. Tooltip formatter preserves widget label header, help text, and init-only/optional cues
+        tip = CeciliaLib.formatWidgetToolTip(
+            "Texture Morph", "0 is mallet, 1 is brush.", "SLIDER\nClick to select.", init_only=True,
+        )
+        self.assertTrue(tip.startswith("Texture Morph\n"))
+        self.assertIn("Init-only", tip)
+        self.assertIn("0 is mallet, 1 is brush.", tip)
+        self.assertIn("Click to select.", tip)
+        self.assertNotIn("\nSLIDER\n", tip)
+
+        opt_tip = CeciliaLib.formatWidgetToolTip("Wavetable A", "", "FILE\nChoose audio.", optional=True)
+        self.assertIn("Optional input.", opt_tip)
+
+        # 2. Table X-axis tick scaling helper maps [0, totalTime] to normalized [0, 1] ticks
+        canvas = CeciliaPlot.PlotCanvas.__new__(CeciliaPlot.PlotCanvas)
+        canvas._logscale = (False, False)
+        canvas._xTickScale = 1.0 / 30.0
+        canvas._multiples = [(2.0, math.log10(2.0)), (5.0, math.log10(5.0))]
+        canvas._useScientificNotation = False
+        ticks = canvas._xticks(0.0, 30.0)
+        self.assertTrue(ticks)
+        self.assertAlmostEqual(ticks[0][0], 0.0, places=5)
+        self.assertAlmostEqual(ticks[-1][0], 30.0, places=5)
+        self.assertEqual(ticks[-1][1].strip(), "1.0")
+
+        # 3. Hybrid Mosaïque pair inputs update corpus-replaced indicators from corpusinput
+        states = {}
+        class _FakeInput:
+            def __init__(self, name):
+                self.name = name
+            def setCorpusReplaced(self, flag):
+                states[self.name] = flag
+        fake_mod = SimpleNamespace(
+            path="Resources/modules/Mosaique/MosaiqueCrossSynth.c5",
+            inputs=SimpleNamespace(cfileinList=[_FakeInput("snd1"), _FakeInput("snd2"), _FakeInput("manifest")]),
+            state={"userTogglePopups": [SimpleNamespace(getName=lambda: "corpusinput", getValue=lambda: 2)]},
+        )
+        Control.refreshCorpusReplacedInputs(fake_mod)
+        self.assertEqual(states, {"snd1": True, "snd2": True})
+        fake_mod.state["userTogglePopups"] = [SimpleNamespace(getName=lambda: "corpusinput", getValue=lambda: 1)]
+        Control.refreshCorpusReplacedInputs(fake_mod)
+        self.assertEqual(states, {"snd1": False, "snd2": True})
+
+        # 4. Module-level clarity invariants across all 109 shipped modules
+        deprecated_units = {"db", "secs", "s", "cnts", "cts", "st"}
+        for rel, inst in self.compiled.items():
+            with self.subTest(module=rel):
+                doc = inst.module_class.__doc__ or ""
+                self.assertNotIn("Polyphony Spread", doc, f"Stale Polyphony Spread doc in {rel}")
+                widgets = inst.state["interfaceWidgets"]
+                inputs = [w for w in widgets if w["type"] in ("csampler", "cfilein")]
+                if len(inputs) > 1:
+                    for inp in inputs:
+                        self.assertNotEqual(inp.get("label"), "Audio", f"Generic Audio label in multi-input {rel}")
+                half_count = 0
+                for w in widgets:
+                    wt = w["type"]
+                    lbl = w.get("label", "")
+                    self.assertNotIn("discreet", lbl.lower(), f"Misspelled label {lbl!r} in {rel}")
+                    if wt in ("cslider", "crange", "csplitter"):
+                        unit = w.get("unit", "")
+                        self.assertNotIn(unit, deprecated_units, f"Non-standard unit {unit!r} in {rel}:{w['name']}")
+                        if unit == "%":
+                            self.assertGreater(w["max"], 1.0, f"0..1 slider using % unit in {rel}:{w['name']}")
+                        if w.get("half"):
+                            half_count += 1
+                    elif wt == "cgen":
+                        self.assertTrue(w.get("help", "").strip(), f"Missing cgen help hint in {rel}:{w['name']}")
+                self.assertEqual(half_count % 2, 0, f"Odd half=True slider count ({half_count}) in {rel}")
 
 
 @unittest.skipUnless(DSP_AVAILABLE, "Requires CECILIA_DSP_TESTS=1 and pyo")

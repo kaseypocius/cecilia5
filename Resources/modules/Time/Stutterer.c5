@@ -40,8 +40,8 @@ class Module(BaseModule):
         # Polyphony Voices : 
             Number of voices played simultaneously (polyphony), 
             only available at initialization time
-        # Polyphony Spread : 
-            Pitch variation between voices (chorus), 
+        # Polyphony Chords : 
+            Pitch intervals between voices (chords or Hasegawa harmonic ranks), 
             only available at initialization time
 
     """
@@ -88,13 +88,13 @@ class Module(BaseModule):
 Interface = [
     cfilein(name="table"),
     cgraph(name="env", label="Overall Amplitude", func=[(0,1),(1,1)], col="blue"),
-    cslider(name="transp", label="Transpose", min=-1200, max=1200, init=0, rel="lin", unit="cnts", col="red1"),
+    cslider(name="transp", label="Transpose", min=-1200, max=1200, init=0, rel="lin", unit="cents", col="red1"),
     cslider(name="dur", label="Segment Duration", min=10, max=500, init=200, unit="ms", col="green1"),
     cslider(name="step", label="Start Pos Step", min=-250.0, max=250.0, init=5, unit="ms", col="purple1"),
     cslider(name="xfade", label="Crossfade Dur", min=0, max=50, init=5, unit="%", col="orange2"),
     cslider(name="durrnd", label="Segment Dur Rand", min=0, max=1, init=0, unit="x", half=True, col="green2"),
     cslider(name="steprnd", label="Pos Step Rand", min=0, max=1, init=0.01, unit="x", half=True, col="purple2"),
-    cslider(name="initpos", label="Initial Start Pos", min=0.0, max=1.0, init=0, unit="%", col="grey"),
+    cslider(name="initpos", label="Initial Start Pos", min=0.0, max=1.0, init=0, unit="", up=True, col="grey"),
     cpopup(name="loopmode", label = "Loop Mode", init= "Forward", value=["Forward","Backward", "Two Ways"], col="green1"),
     cpoly()
 ]

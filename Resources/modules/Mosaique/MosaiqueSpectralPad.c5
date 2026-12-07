@@ -87,6 +87,13 @@ class Module(MosaiqueSource.SliceSources, BaseModule):
             Number of samples in each loop. Larger tables resolve narrower bands.
         # Channel Layout :
             Distributed uses a different phase on each output. Stereo Pairs repeats the stereo image.
+
+    Mosaïque Controls
+
+        # X / Y / Z :
+            3D coordinate in the Mosaïque corpus used when playback starts (init-only).
+        # Warp X / Warp Y / Warp Z :
+            Evenly redistribute corpus slices along each axis (init-only).
     """
 
     def __init__(self):

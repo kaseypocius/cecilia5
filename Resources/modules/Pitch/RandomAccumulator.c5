@@ -52,8 +52,8 @@ class Module(BaseModule):
         # Polyphony Voices : 
             Number of voices played simultaneously (polyphony), 
             only available at initialization time
-        # Polyphony Spread : 
-            Pitch variation between voices (chorus), 
+        # Polyphony Chords : 
+            Pitch intervals between voices (chords or Hasegawa harmonic ranks), 
             only available at initialization time
 
     """
@@ -101,8 +101,8 @@ Interface = [
     cslider(name="prefiltq", label="Pre-Filter Q", min=.5, max=10, init=0.707, rel="log", col="green2"),
     cslider(name="feed", label="Accum Feedback", min=0, max=1, init=0.5, rel="lin", col="purple1"),
     crange(name="min_max", label="Record Time Rand", min=0.5, max=10, init=[1,2], rel="log", unit="sec", col="orange1"),
-    cslider(name="buflen", label="Buffer Length", min=1, max=10, init=4, rel="lin", unit="sec", up=True),
-    cslider(name="seed", label="Global Seed", min=0, max=5000, init=0, rel="lin", res="int", unit="x", up=True),
+    cslider(name="buflen", label="Buffer Length", min=1, max=10, init=4, rel="lin", unit="sec", up=True, col="grey"),
+    cslider(name="seed", label="Global Seed", min=0, max=5000, init=0, rel="lin", res="int", unit="", up=True, col="grey"),
     cpopup(name="prefilttype", label="Pre-Filter Type", init="Lowpass", col="green1", value=["Lowpass","Highpass","Bandpass","Bandstop"]),
     cpopup(name="overlapped", label="Overlapped", init="Off", col="purple2", value=["Off","On"]),
     cpoly()

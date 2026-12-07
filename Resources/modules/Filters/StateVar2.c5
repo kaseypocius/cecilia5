@@ -94,8 +94,8 @@ Interface = [
     cslider(name="q", label="Filter Q", min=0.5, max=25, init=1, rel="log", unit="x", col="green2"),
     cslider(name="shelf", label="Filter Shelf", min=-12, max=12, init=-6, rel="lin", unit="dB", col="green3"),
     cslider(name="type", label="Type", min=0, max=1, init=0.5, rel="lin", unit="x", col="green4"),
-    cslider(name="drywet", label="Dry / Wet", min=0, max=1, init=1, rel="lin", unit="x", col="blue1"),
-    cgen(name="order", label="Filter Order", init=[0,1,2,3,4,5,6,7,8], col="green1"),
+    cslider(name="drywet", label="Dry / Wet", min=0, max=1, init=1, rel="lin", unit="", col="blue1"),
+    cgen(name="order", label="Filter Order", init=[0,1,2,3,4,5,6,7,8], col="green1", help="Comma-separated integer filter stages per voice (e.g. 1, 2, 4)."),
     cpopup(name="balance", label = "Balance", init= "Off", col="blue1", value=["Off","Compress", "Source"]),
     cpoly()
 ]

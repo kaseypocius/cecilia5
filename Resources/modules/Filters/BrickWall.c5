@@ -13,8 +13,8 @@ class Module(BaseModule):
         # Cutoff Frequency :
             Cutoff frequency, in Hz, of the filter.
         # Bandwidth :
-            Bandwith, in Hz, of the filter. 
-            Used only by bandpass and pnadstop filters.
+            Bandwidth, in Hz, of the filter. 
+            Used only by bandpass and bandstop filters.
         # Filter Order :
             Number of points of the filter kernel. A longer kernel means
             a sharper attenuation (and a higher CPU cost). This value is
@@ -35,8 +35,8 @@ class Module(BaseModule):
         # Polyphony Voices : 
             Number of voices played simultaneously (polyphony), 
             only available at initialization time
-        # Polyphony Spread : 
-            Pitch variation between voices (chorus), 
+        # Polyphony Chords : 
+            Pitch intervals between voices (chords or Hasegawa harmonic ranks), 
             only available at initialization time
 
     """
@@ -75,7 +75,7 @@ Interface = [
     cgraph(name="env", label="Overall Amplitude", func=[(0,1),(1,1)], col="blue1"),
     cslider(name="freq", label="Cutoff Frequency", min=20, max=18000, init=1000, rel="log", unit="Hz", col="green1"),
     cslider(name="bw", label="Bandwidth", min=20, max=18000, init=1000, rel="log", unit="Hz", col="green2"),
-    cslider(name="order", label="Filter Order", min=32, max=1024, init=256, res="int", rel="lin", up=True, col="grey"),
+    cslider(name="order", label="Filter Order", min=32, max=1024, init=256, res="int", rel="lin", up=True, col="grey", unit=""),
     cpopup(name="type", label="Filter Type", value=["Lowpass", "Highpass","Bandstop","Bandpass"], init="Lowpass", col="green1"),
     cpopup(name="balance", label = "Balance", init= "Off", col="blue1", value=["Off","Compress", "Source"]),
     cpoly()
