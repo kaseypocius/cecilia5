@@ -52,7 +52,7 @@ from .OfflineRender import (
     RenderSummary,
     apply_preset_to_snapshot,
     apply_sound_to_snapshot,
-    extract_disjoint_output_branches,
+    disjoint_output_branches,
     list_module_presets,
     load_preset_dict,
 )
@@ -1066,7 +1066,7 @@ class OfflineRenderDialog(wx.Frame):
             return
         try:
             snap = CeciliaLib.captureSession()
-            branches = extract_disjoint_output_branches(snap)
+            branches = disjoint_output_branches(snap)
         except Exception:
             branches = None
         n_mods = len(CeciliaLib.session.modules)

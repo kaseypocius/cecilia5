@@ -167,3 +167,9 @@ at startup, loads it into one memory table, and removes the temporary file.
 Each slice keeps its source sample rate for correct playback pitch.
 [Mosaïque slice lookup](https://github.com/LFO-lab/Mosaique/blob/v0.2b/_mosaique.sliceInfos.maxpat#L259-L412)
 [Mosaïque file import](https://github.com/LFO-lab/Mosaique/blob/v0.2b/_mosaique.corpus.maxpat#L6169-L6385)
+
+Packing limits temporary buffers by the number of output channels. Corpus
+wavetable modules build their band-limited matrices a page at a time and
+retain the pages so XYZ sweeps can switch between them during playback.
+Large corpora still need RAM for the packed audio or all unique wavetables.
+[Corpus bank packing](../../Resources/MosaiqueGranular.py) · [Wavetable preparation](../../Resources/Wavetable.py) · [Offline RAM budget](../../OFFLINE_RENDER.md#mosaique-corpus-inputs)

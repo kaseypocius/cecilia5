@@ -91,13 +91,16 @@ class AudioReader:
         self.position += count
         return result
 
-    def blocks(self, start=0, frames=None):
+    def blocks(self, start=0, frames=None, *, max_block_frames=None):
         self.seek(start)
         remaining = self.info.frames-start if frames is None else int(frames)
         if remaining < 0 or start+remaining > self.info.frames:
             raise ValueError('Audio segment exceeds file length')
+        block_frames = self.block_frames
+        if max_block_frames is not None:
+            block_frames = min(block_frames, max(1, int(max_block_frames)))
         while remaining:
-            count = min(remaining, self.block_frames)
+            count = min(remaining, block_frames)
             yield self.read(count)
             remaining -= count
 

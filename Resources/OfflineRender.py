@@ -602,11 +602,8 @@ def has_active_master_plugins(snapshot: Dict[str, Any]) -> bool:
     return False
 
 
-def extract_disjoint_output_branches(snapshot: Dict[str, Any]) -> Optional[List[Tuple[str, Dict[str, Any], bool]]]:
-    """If the session has >= 2 pairwise-disjoint branches feeding Output, return isolated snapshots.
-
-    Returns a list of `(branch_label, branch_snapshot, is_muted)` tuples, or None if not decomposable.
-    """
+def disjoint_output_branches(snapshot):
+    """Find independent output routes without copying module settings or automation."""
     modules = snapshot.get("modules") or []
     out_conns = list(snapshot.get("output_connections") or [])
     if len(modules) < 2 or len(out_conns) < 2:
@@ -616,7 +613,6 @@ def extract_disjoint_output_branches(snapshot: Dict[str, Any]) -> Optional[List[
     source_ids = set(snapshot.get("source_ids") or [])
     muted_ids = set(snapshot.get("muted_ids") or [])
     mod_by_id = {m["id"]: m for m in modules}
-    order_index = {m["id"]: idx for idx, m in enumerate(modules)}
 
     # Reachable from sources
     reachable = set(source_ids)
@@ -656,32 +652,33 @@ def extract_disjoint_output_branches(snapshot: Dict[str, Any]) -> Optional[List[
             return None
         seen_nodes |= anc
 
-    branches: List[Tuple[str, Dict[str, Any], bool]] = []
+    branches = []
     for idx, (oid, anc) in enumerate(branch_sets):
-        ordered_ids = sorted(anc, key=lambda i: order_index[i])
-        b_mods = [copy.deepcopy(mod_by_id[i]) for i in ordered_ids]
-        b_sources = [i for i in snapshot.get("source_ids", []) if i in anc]
-        b_conns = [[a, b] for a, b in connections if a in anc and b in anc]
-        # Note: in multi-output mode (audio.py line 1894), muting the output node mutes the branch to 0.
-        branch_muted = oid in muted_ids
-        b_muted = [i for i in snapshot.get("muted_ids", []) if i in anc and i != oid]
-
-        b_snap = copy.deepcopy(snapshot)
-        b_snap["modules"] = b_mods
-        b_snap["source_ids"] = b_sources
-        b_snap["source_id"] = b_sources[0]
-        b_snap["selected_id"] = oid
-        b_snap["connections"] = b_conns
-        b_snap["output_connections"] = [oid]
-        b_snap["muted_ids"] = b_muted
-        b_snap["positions"] = {k: v for k, v in (snapshot.get("positions") or {}).items() if k in anc}
-        # Strip master plugins & gain/fade on intermediate stem; applied once on mixed master
-        b_snap["output"]["plugins"] = {}
-        b_snap["output"]["userGraph"] = {}
-        b_snap["output"]["gainSlider"] = 0.0
-
         mod_name = os.path.splitext(os.path.basename(mod_by_id[oid]["module_path"]))[0]
-        branches.append((f"branch_{idx + 1}_{mod_name}", b_snap, branch_muted))
+        branches.append((f"branch_{idx + 1}_{mod_name}", oid, anc, oid in muted_ids))
+    return branches
+
+
+def extract_disjoint_output_branches(snapshot: Dict[str, Any]) -> Optional[List[Tuple[str, Dict[str, Any], bool]]]:
+    """Return `(label, isolated_snapshot, is_muted)` for independent output branches."""
+    routes = disjoint_output_branches(snapshot)
+    if routes is None:
+        return None
+
+    branches = []
+    for label, oid, anc, branch_muted in routes:
+        b_mods = [module for module in snapshot["modules"] if module["id"] in anc]
+        b_sources = [i for i in snapshot.get("source_ids", []) if i in anc]
+        b_conns = [[a, b] for a, b in (snapshot.get("connections") or []) if a in anc and b in anc]
+        b_muted = [i for i in (snapshot.get("muted_ids") or []) if i in anc and i != oid]
+
+        b_snap = copy.deepcopy(dict(
+            snapshot, modules=b_mods, source_ids=b_sources, source_id=b_sources[0], selected_id=oid,
+            connections=b_conns, output_connections=[oid], muted_ids=b_muted,
+            positions={k: v for k, v in (snapshot.get("positions") or {}).items() if k in anc},
+            output=dict(snapshot["output"], plugins={}, userGraph={}, gainSlider=0.0),
+        ))
+        branches.append((label, b_snap, branch_muted))
 
     return branches
 
@@ -2472,7 +2469,7 @@ class OfflineRenderManager:
             return "single"
 
         if job.export_stems or self.settings.export_stems:
-            if extract_disjoint_output_branches(job.snapshot) is not None:
+            if disjoint_output_branches(job.snapshot) is not None:
                 return "branches"
 
         if threads <= 1 or mode == "single":
@@ -2484,7 +2481,7 @@ class OfflineRenderManager:
             return "single"
 
         total_dur = float(job.duration_override or job.snapshot["output"]["totalTime"])
-        can_branch = extract_disjoint_output_branches(job.snapshot) is not None
+        can_branch = disjoint_output_branches(job.snapshot) is not None
 
         if mode == "branches":
             return "branches" if can_branch else "single"
@@ -2720,7 +2717,7 @@ class OfflineRenderManager:
                     job.stem_paths = [info["path"] for info in job.module_results.values()]
 
                 elif strategy == "branches":
-                    branches = extract_disjoint_output_branches(job.snapshot)
+                    branches = disjoint_output_branches(job.snapshot)
                     assert branches is not None
                     tmp_dir = self._make_temp_dir()
                     want_stems = job.export_stems or self.settings.export_stems
@@ -2730,7 +2727,11 @@ class OfflineRenderManager:
 
                     branch_futures = []
                     branch_files: List[Optional[str]] = [None] * len(branches)
-                    for b_i, (b_lbl, b_snap, b_muted) in enumerate(branches):
+                    # Every worker replays the same graph and exports its own
+                    # output node. Serialize one shared snapshot into each worker.
+                    output = dict(job.snapshot["output"], plugins={}, userGraph={}, gainSlider=0.0)
+                    context_snapshot = copy.deepcopy(dict(job.snapshot, output=output))
+                    for b_i, (b_lbl, output_id, _, b_muted) in enumerate(branches):
                         if b_muted:
                             sub_fracs[b_i] = 1.0
                             continue
@@ -2742,14 +2743,10 @@ class OfflineRenderManager:
                                 self._track_output(export_path)
                         stem_path = os.path.join(tmp_dir, f"{b_lbl}.wav")
                         branch_files[b_i] = stem_path
-                        context_snapshot = copy.deepcopy(job.snapshot)
-                        context_snapshot["output"]["plugins"] = {}
-                        context_snapshot["output"]["userGraph"] = {}
-                        context_snapshot["output"]["gainSlider"] = 0.0
                         bspec = {
                             "job_id": f"{job.job_id}_b{b_i}",
                             "snapshot": context_snapshot,
-                            "output_ids": b_snap["output_connections"],
+                            "output_ids": [output_id],
                             "raw_output": True,
                             "scratch_dir": tmp_dir,
                             "output_path": stem_path,
@@ -2805,6 +2802,7 @@ class OfflineRenderManager:
                     sub_fracs = [0.0] * max_k
 
                     chunk_futures = []
+                    c_snap = copy.deepcopy(job.snapshot)
                     for k in range(max_k):
                         s_k = int(round(k * total_frames / max_k))
                         e_k = total_frames if k == max_k - 1 else int(round((k + 1) * total_frames / max_k))
@@ -2814,7 +2812,6 @@ class OfflineRenderManager:
                         # A bounded preroll cannot preserve feedback, convolution tails,
                         # oscillator phase, automation or stochastic module history.
                         p_k = a_k
-                        c_snap = copy.deepcopy(job.snapshot)
                         c_path = os.path.join(tmp_dir, f"chunk_{k:03d}.wav")
                         chunk_meta.append({
                             "path": c_path,

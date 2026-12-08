@@ -178,10 +178,19 @@ class SliceSelection:
                 update(selected)
 
     def read(self, describe, render):
-        from .audio import Interp, Sig, SigTo
+        from .audio import Sig
+
+        def reader(value):
+            region = Sig(value)
+            return render(region), lambda target: setattr(region, 'value', target)
+
+        return self.crossfade(describe, reader)
+
+    def crossfade(self, describe, reader):
+        from .audio import Interp, SigTo
 
         value = describe(self.selected)
-        regions = [Sig(value), Sig(value)]
+        signals, select = zip(reader(value), reader(value))
         fade = SigTo(0, time=.012, init=0)
         lane = 0
 
@@ -190,12 +199,12 @@ class SliceSelection:
             target = describe(selected)
             if value != target:
                 lane = 1 - lane
-                regions[lane].value = target
+                select[lane](target)
                 fade.value = lane
                 value = target
 
         self.bindings.append(update)
-        return Interp(render(regions[0]), render(regions[1]), fade)
+        return Interp(signals[0], signals[1], fade)
 
     def close(self):
         self.clock.stop()

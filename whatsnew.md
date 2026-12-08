@@ -1,5 +1,13 @@
 # Changes #
 
+## Mosaïque and offline render memory — December 8, 2026
+
+Mosaïque limits conversion buffers when packing wide audio banks and builds
+corpus wavetables in pages. Corpus analysis stores descriptors in a single
+numeric buffer, and XYZ matching searches in blocks. The offline coordinator
+shares settings and automation snapshots among chunks or branches of the same
+job. [Measurements and test coverage](tests/README.md#corpus-memory-regressions)
+
 ## Mosaïque corpus inputs for synthesis and spectral processing — December 7, 2026
 
 The **Mosaique** category contains MosaiqueConcat, MosaiqueUltimateGrainer,

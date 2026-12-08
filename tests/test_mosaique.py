@@ -157,6 +157,25 @@ class MosaiqueWarpTests(unittest.TestCase):
         self.assertAlmostEqual(distance, 0)
         self.assertEqual(Corpus(slices[:1], {}).nearest((0, 0, 0), warp_axes=warp), ((slices[0], 0),))
 
+    def test_blockwise_matches_keep_stable_ties_and_corpus_filters(self):
+        from Resources import MosaiqueCorpus
+
+        origins = [(0, 0, 0), (0, 0, 0), (1, 0, .5), (-1, 0, 1), (0, 0, 0)]
+        entries = [MosaiqueCorpus.Slice(group, i, 'source.wav', i, 1, RATE, 1, point)
+                   for group in (1, 2, 3) for i, point in enumerate(origins)]
+        corpus = MosaiqueCorpus.Corpus(entries, {})
+        queries = [((0, 0, 0), 4, None, (False, False, False)),
+                   ((1, 0, 1), 1, (2, 3), (True, False, True)),
+                   ((0, 1, 0), 20, (1, 3), (True, True, True)),
+                   ((0, 0, 0), 3, (), (False, False, False))]
+        expected = [corpus.nearest(point, k, groups, warp_axes=axes)
+                    for point, k, groups, axes in queries]
+        self.assertEqual([entry for entry, _ in expected[0]], [entries[i] for i in (0, 1, 4, 5)])
+        with patch.object(MosaiqueCorpus, 'MATCH_BLOCK_SIZE', 3):
+            for (point, k, groups, axes), matches in zip(queries, expected):
+                with self.subTest(point=point, k=k, groups=groups, axes=axes):
+                    self.assertEqual(corpus.nearest(point, k, groups, warp_axes=axes), matches)
+
 
 @unittest.skipUnless(DSP_AVAILABLE, 'Requires native Cecilia audio fixtures')
 class MosaiqueCorpusBuilderTests(unittest.TestCase):
@@ -295,6 +314,7 @@ class _AudioChecks(unittest.TestCase):
         from check_all_modules import snapshot
         from check_spectral_audio import live_render
         from Resources.AudioFileIO import AudioWriter
+        from Resources.Wavetable import CORPUS_PAGE_ROWS
 
         with tempfile.TemporaryDirectory() as directory:
             folder = Path(directory)
@@ -304,15 +324,29 @@ class _AudioChecks(unittest.TestCase):
             b = .35 * np.sin(23 * phase)
             guard = np.full(37, .98)
             packed = np.r_[guard, a, guard, b, guard]
-            with AudioWriter(folder / 'bank.wav', RATE, 1, len(packed)) as writer:
+            # Keep the two matches on different native matrix pages.
+            filler_frames = 64
+            filler = np.zeros((CORPUS_PAGE_ROWS - 1) * filler_frames)
+            with AudioWriter(folder / 'bank.wav', RATE, 1, len(packed) + len(filler)) as writer:
                 writer.write(packed[:, None])
+                writer.write(filler[:, None])
             start_a = len(guard)
             start_b = 2 * len(guard) + length
+            last = f'1 {CORPUS_PAGE_ROWS + 1}'
+            points = {'1 1': [-1, 0, 0], last: [1, 0, 0]}
+            infos = {
+                name: [1, RATE, length * 1000 / RATE, start, start + length - 1, 1]
+                for name, start in (('1 1', start_a), (last, start_b))
+            }
+            for index in range(CORPUS_PAGE_ROWS - 1):
+                name = f'1 {index + 2}'
+                start = len(packed) + index * filler_frames
+                points[name] = [0, 0, 0]
+                infos[name] = [1, RATE, filler_frames * 1000 / RATE, start, start + filler_frames - 1, 1]
             manifest = folder / 'bank.json'
             manifest.write_text(json.dumps({
-                'Corpus3D': {'data': {'1 1': [-1, 0, 0], '1 2': [1, 0, 0]}},
-                'CorpusInfos': {'data': {f'1 {i}': [1, RATE, length*1000/RATE, start, start+length-1, 1]
-                                         for i, start in enumerate((start_a, start_b), 1)}},
+                'Corpus3D': {'data': points},
+                'CorpusInfos': {'data': infos},
                 'CeciliaAudioBanks': {'1': 'bank.wav'},
             }))
             wavetable = snapshot_for('MosaiqueWavetableMorph', category='Mosaique', seconds=2.3,

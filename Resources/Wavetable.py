@@ -13,6 +13,9 @@ WAVETABLE_BANK_CHOICES = ["Auto", "Built-in", "A Only", "B Only"]
 MAX_FRAMES = 512
 TABLE_SIZE = 1024
 HARMONIC_BANDS = (1, 8, 32, 128, 384)
+# Keep each native matrix page small (16 rows = 16k Python floats transiently)
+# so pymalloc/libmalloc arenas do not inflate RSS while filling pyo.NewMatrix.
+CORPUS_PAGE_ROWS = 16
 BUILTIN_PARTIALS = (
     [1.0],
     [(-1) ** ((n - 1) // 2) / n ** 2 if n % 2 else 0.0 for n in range(1, 25)],
@@ -105,7 +108,7 @@ def load_wavetable(module):
 class WavetableBank:
     """One set of band-limited matrices shared by all oscillators and voices."""
 
-    def __init__(self, harmonics, sample_rate, *, progress=None, bounded_fft=False):
+    def __init__(self, harmonics, sample_rate, *, progress=None, peak=None):
         # Use the precision selected by Cecilia's audio server.
         from .audio import NewMatrix
 
@@ -125,44 +128,37 @@ class WavetableBank:
         self.matrices = []
         if progress is not None:
             progress(0.0)
-        if bounded_fft:
-            peak = max(float(np.max(np.abs(block))) for block in _wave_blocks(harmonics))
-        else:
-            full_bank = np.fft.irfft(harmonics, n=TABLE_SIZE, axis=1)
-            peak = float(np.max(np.abs(full_bank)))
-        peak = max(peak, np.finfo(float).tiny)
+        if peak is None:
+            peak = _bank_peak(harmonics)
         for count in bands:
-            partials = harmonics[:, :count + 1]
-            if bounded_fft:
-                # pyo requires Python rows for one complete matrix. Keep the
-                # FFT arrays and normalization copies to one block of rows.
-                rows = []
-                for waves in _wave_blocks(partials):
-                    rows.extend(_periodic_rows(waves, peak))
-            else:
-                waves = full_bank if count == bands[-1] else np.fft.irfft(partials, n=TABLE_SIZE, axis=1)
-                rows = _periodic_rows(waves, peak)
-            self.matrices.append((count, NewMatrix(self.width, self.rows, rows)))
-            del rows
+            waves = np.fft.irfft(harmonics[:, :count + 1], n=TABLE_SIZE, axis=1)
+            self.matrices.append((count, NewMatrix(self.width, self.rows, _periodic_rows(waves, peak))))
             if progress is not None:
                 progress(len(self.matrices) / len(bands))
 
     def read(self, phase, position, frequency):
+        from .audio import Sig
+
+        # Position one reaches the final frame without wrapping to the first.
+        y = Sig(position, mul=(self.rows - 1) / self.rows)
+        return self._read_at(phase, y, frequency)[0]
+
+    def _read_at(self, phase, y, frequency):
         from .audio import Clip, Interp, MatrixPointer, Sig
 
-        # A phase just under one reaches the guard sample. Position one
-        # reaches the final frame without wrapping back to the first.
+        # A phase just under one reaches the guard sample.
         # Sig retains the upstream graph, including any modulator matrices.
         x = Sig(phase, mul=TABLE_SIZE / self.width)
-        y = Sig(position, mul=(self.rows - 1) / self.rows)
         _, matrix = self.matrices[0]
         signal = MatrixPointer(matrix, x, y)
+        readers = [signal]
         for count, matrix in self.matrices[1:]:
             band = MatrixPointer(matrix, x, y)
+            readers.append(band)
             limit = 0.46 * self.sample_rate / count
             blend = Clip((limit - frequency) / (0.25 * limit), min=0, max=1)
             signal = Interp(signal, band, blend)
-        return signal
+        return signal, readers
 
 
 def _wave_blocks(harmonics):
@@ -171,9 +167,17 @@ def _wave_blocks(harmonics):
         yield np.fft.irfft(harmonics[start:start + rows_per_block], n=TABLE_SIZE, axis=1)
 
 
+def _bank_peak(harmonics):
+    peak = max(float(np.max(np.abs(block))) for block in _wave_blocks(harmonics))
+    return max(peak, np.finfo(float).tiny)
+
+
 def _periodic_rows(waves, peak):
     # Preserve each row's phase wrap independently of the next row.
-    return (np.concatenate((waves, waves[:, :1]), axis=1) / peak).tolist()
+    periodic = np.empty((waves.shape[0], waves.shape[1] + 1))
+    np.divide(waves, peak, out=periodic[:, :-1])
+    periodic[:, -1] = periodic[:, 0]
+    return periodic.tolist()
 
 
 def corpus_cycles(corpus, frame_size):
@@ -186,18 +190,38 @@ def corpus_cycles(corpus, frame_size):
     return groups
 
 
+def _padded_rows(rows):
+    return max(2, 1 << (rows - 1).bit_length())
+
+
+def corpus_bank_bytes(rows, sample_width):
+    if rows <= 0:
+        return 0
+    pages, tail = divmod(rows, CORPUS_PAGE_ROWS)
+    native_rows = pages * _padded_rows(CORPUS_PAGE_ROWS) + (_padded_rows(tail) if tail else 0)
+    page_rows = _padded_rows(min(rows, CORPUS_PAGE_ROWS))
+    # Retain the native matrices (including per-row C pointer/allocator overhead)
+    # and harmonic vectors. Python rows and temporary arrays are per-page.
+    native = native_rows * len(HARMONIC_BANDS) * ((TABLE_SIZE + 2) * sample_width + 512)
+    harmonics = rows * (HARMONIC_BANDS[-1] + 1) * (2 * sample_width)
+    scratch = page_rows * ((TABLE_SIZE + 1) * 56 + 128)
+    return native + harmonics + scratch
+
+
 class CorpusWavetableBank:
     """One band-limited cycle per slice, morphing between neighboring matches."""
 
     def __init__(self, module, corpus, frame_size):
         from itertools import groupby
+        from .RenderMemory import sample_width
 
         groups = corpus_cycles(corpus, frame_size)
         # Keep each source open while its ranges are read; all IDs referring
         # to the same waveform share one native row.
         ordered = sorted(groups, key=lambda key: key[0])
         self.rows = {}
-        harmonics = np.zeros((len(groups), HARMONIC_BANDS[-1] + 1), dtype=np.complex128)
+        harmonic_dtype = np.complex128 if sample_width() == 8 else np.complex64
+        harmonics = np.zeros((len(groups), HARMONIC_BANDS[-1] + 1), dtype=harmonic_dtype)
         module.reportPreparation("Reading corpus wavetable cycles", 0.0)
         for path, rows in groupby(enumerate(ordered), key=lambda item: item[1][0]):
             with AudioReader(path) as source:
@@ -205,19 +229,58 @@ class CorpusWavetableBank:
                     _, start, length = key
                     spectrum = _cycle_harmonics(_read_cycle(source, start, length), path)
                     harmonics[row, :len(spectrum)] = spectrum
-                    position = row / max(1, len(groups) - 1)
-                    self.rows.update((entry, position) for entry in groups[key])
+                    self.rows.update((entry, row) for entry in groups[key])
                     module.reportPreparation("Reading corpus wavetable cycles", (row + 1) / len(groups))
-        self.bank = WavetableBank(harmonics, module.sr, bounded_fft=True,
-                                  progress=lambda fraction: module.reportPreparation("Building corpus wavetables", fraction))
+        module.reportPreparation("Building corpus wavetables", 0.0)
+        peak = _bank_peak(harmonics)
+        self.pages = []
+        total_rows = len(harmonics)
+        for start in range(0, total_rows, CORPUS_PAGE_ROWS):
+            page = harmonics[start:start + CORPUS_PAGE_ROWS]
+            count = len(page)
+            # A power-of-two height makes every selected row index exactly
+            # representable in native single-precision DSP.
+            if count < _padded_rows(count):
+                page = np.pad(page, ((0, _padded_rows(count) - count), (0, 0)), mode='edge')
+            self.pages.append(WavetableBank(page, module.sr, peak=peak))
+            module.reportPreparation("Building corpus wavetables", (start + count) / total_rows)
+        del harmonics
         self.selection = module.live_slices(corpus)
+
+    def _row_reader(self, phase, row, frequency):
+        from .audio import Sig
+
+        def locate(row_index):
+            page, offset = divmod(row_index, CORPUS_PAGE_ROWS)
+            bank = self.pages[page]
+            return bank, offset / bank.rows
+
+        bank, position = locate(row)
+        y = Sig(position)
+        signal, readers = bank._read_at(phase, y, frequency)
+
+        def select(row_index):
+            nonlocal bank
+            target, position = locate(row_index)
+            if target is not bank:
+                for reader, (_, matrix) in zip(readers, target.matrices):
+                    reader.setMatrix(matrix)
+                bank = target
+            y.value = position
+
+        return signal, select
 
     def read(self, phase, position, frequency):
         from .audio import Interp
 
         def render(rows):
-            near = self.bank.read(phase, rows[0], frequency)
-            next_match = self.bank.read(phase, rows[1], frequency)
-            return Interp(near, next_match, position)
+            near, select_near = self._row_reader(phase, rows[0], frequency)
+            next_match, select_next = self._row_reader(phase, rows[1], frequency)
 
-        return self.selection.read(lambda pair: [self.rows[entry] for entry in pair], render)
+            def select(target):
+                select_near(target[0])
+                select_next(target[1])
+
+            return Interp(near, next_match, position), select
+
+        return self.selection.crossfade(lambda pair: tuple(self.rows[entry] for entry in pair), render)

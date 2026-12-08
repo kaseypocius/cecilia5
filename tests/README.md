@@ -72,6 +72,31 @@ audit matched single-pass and chunked masters and taps sample for sample, and
 parallel branch playback agreed within the normal tolerance.
 [Audio and corpus tests](test_mosaique.py) [GUI test](test_chain_integration.py)
 
+### Corpus memory regressions
+
+The December 8 macOS probes used the same inputs and Python environment before
+and after the changes. Peak RSS includes the interpreter and implementation's
+native allocations. Traced peak measures Python and NumPy allocations tracked
+by `tracemalloc` during the operation.
+
+| Workload | Metric | Before | After |
+| --- | --- | ---: | ---: |
+| Pack 262,144 mono frames into a 64-channel CAF | Traced peak | 272.01 MiB | 2.31 MiB |
+| Pack 262,144 mono frames into a 64-channel CAF | Peak RSS | 308.84 MiB | 48.75 MiB |
+| Prepare wavetables from 4,096 separate 64-sample ranges | Peak RSS | 425.52 MiB | 244.95 MiB |
+| Query 8 warped neighbors from 2 groups in a 250,000-point corpus | Traced peak | 9.54 MiB | 1.20 MiB |
+| Project 50,000 slice descriptors onto XYZ | Traced peak | 27.85 MiB | 9.98 MiB |
+
+The packing test checks the write size, channel wrapping, and silent guard
+frames. Matching tests compare filtered and warped queries across block
+boundaries. Audio tests exercise transitions between wavetable pages in live
+DSP and offline, plus single-pass and chunked replay. The query and projection
+probes produced identical results before and after the changes.
+[Corpus and audio tests](test_mosaique.py) · [Memory guard tests](test_mosaique_source_and_memory.py)
+
+Native DSP discovery completed with **278 passed and 70 skipped** across 348
+tests, including the six offline engine integration cases.
+
 ## Physical modeling and multichannel tests — December 3, 2026
 
 ```sh

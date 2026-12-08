@@ -350,6 +350,46 @@ class MosaiquePackingAndBudgetTests(unittest.TestCase):
             corpus = MosaiqueCorpus.load_corpus(manifest, memory_limit=10 * 1024**2)
             self.assertEqual(len(corpus.slices), 2)
 
+    def test_corpus_lazy_warp_bisect_get_and_argpartition_tie_parity(self):
+        # Verify lazy _warped_xyz, O(log N) bisect get(), duplicate rejection, and exact tie-breaking
+        pts = [
+            (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), (1.0, 0.0, 0.0),
+            (1.0, 0.0, 0.0), (1.0, 0.0, 0.0), (2.0, 0.0, 0.0),
+            (1.0, 0.0, 0.0), (-1.0, 0.0, 0.0),
+        ]
+        entries = [
+            MosaiqueCorpus.Slice(group, idx, "bank.wav", idx * 10, 10, 44100, 1, pt)
+            for group in (1, 2) for idx, pt in enumerate(pts, 1)
+        ]
+        corpus = MosaiqueCorpus.Corpus(entries, {})
+        self.assertIsNone(corpus._warped_xyz)
+
+        # Unwarped query must NOT build _warped_xyz
+        unwarped = corpus.nearest((0.0, 0.0, 0.0), 5, warp_axes=(False, False, False))
+        self.assertIsNone(corpus._warped_xyz)
+        self.assertEqual([(s.corpus_id, s.slice_id) for s, _ in unwarped], [(1, 1), (1, 2), (2, 1), (2, 2), (1, 3)])
+
+        # Blockwise argpartition must match full-corpus scan identically even with boundary ties
+        with patch.object(MosaiqueCorpus, "MATCH_BLOCK_SIZE", 3):
+            blocked = corpus.nearest((0.0, 0.0, 0.0), 5, warp_axes=(False, False, False))
+            self.assertEqual(blocked, unwarped)
+            single_group = corpus.nearest((0.0, 0.0, 0.0), 4, corpora=(2,))
+            self.assertEqual([(s.corpus_id, s.slice_id) for s, _ in single_group], [(2, 1), (2, 2), (2, 3), (2, 4)])
+
+        # Warped query builds _warped_xyz lazily
+        warped = corpus.nearest((0.0, 0.0, 0.0), 3, warp_axes=(True, False, False))
+        self.assertIsNotNone(corpus._warped_xyz)
+        self.assertEqual(len(warped), 3)
+
+        # bisect-backed get() and duplicate ID guard
+        self.assertEqual(corpus.get(1, 1).slice_id, 1)
+        self.assertEqual(corpus.get(2, 8).slice_id, 8)
+        self.assertIsNone(corpus.get(1, 99))
+        self.assertIsNone(corpus.get(3, 1))
+        with self.assertRaises(ValueError):
+            MosaiqueCorpus.Corpus([entries[0], entries[0]], {})
+        self.assertEqual(Wavetable.corpus_bank_bytes(0, 4), 0)
+
     def test_concat_banks_packs_sparse_and_skips_whole_or_dense_files(self):
         with tempfile.TemporaryDirectory(prefix="cec_cbank_") as tmp:
             folder = Path(tmp)
@@ -383,7 +423,16 @@ class MosaiquePackingAndBudgetTests(unittest.TestCase):
             self.assertEqual(bank.frames, 128 + 8)
 
             out = folder / "packed_4ch.caf"
-            bank.write(out, 44100)
+            block_sizes = []
+            write = AudioWriter.write
+
+            def record_block(writer, block):
+                block_sizes.append(block.size)
+                return write(writer, block)
+
+            with patch.object(MosaiqueGranular, "BLOCK_SAMPLES", 12), patch.object(AudioWriter, "write", record_block):
+                bank.write(out, 44100)
+            self.assertLessEqual(max(block_sizes), 12)
             with AudioReader(out) as reader:
                 self.assertEqual((reader.info.frames, reader.info.channels), (bank.frames, 4))
                 data = reader.read(bank.frames)
@@ -648,6 +697,9 @@ class MosaiqueMemoryTests(unittest.TestCase):
             self.assertIn("FFT buffers", text)
             self.assertIn("Suggestions:", text)
             self.assertIn("RAM Budget", text)
+            with patch.object(MosaiqueCorpus, "load_corpus", side_effect=AssertionError("Unexpected corpus load")):
+                text = MosaiqueMemory.format_memory_breakdown(snap, 2, 44100, corpus_indexes={})
+            self.assertIn("FFT buffers", text)
 
 
 @unittest.skipUnless(DSP_AVAILABLE, "Requires CECILIA_DSP_TESTS=1 and pyo")

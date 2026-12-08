@@ -275,7 +275,11 @@ Worker memory estimates include the packed audio used by live slice readers
 and the band-limited tables built by the wavetable modules. The Render Monitor
 shows index reading, slice packing, wavetable construction, or analysis as
 applicable. Each chunk prepares the inputs needed to replay its part of the
-timeline. [Memory estimates](Resources/RenderMemory.py) · [Render monitor](#render-monitor)
+timeline. Packing limits each conversion block by the destination channel
+count. Wavetable construction budgets retained matrices and a single page of
+temporary conversion data. The coordinator shares one settings snapshot among
+chunks or branches of a job. Each worker still needs its own DSP tables.
+[Corpus memory estimates](Resources/MosaiqueMemory.py) · [Render monitor](#render-monitor)
 
 ### DSP verification
 

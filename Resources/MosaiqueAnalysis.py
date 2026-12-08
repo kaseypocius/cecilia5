@@ -1,5 +1,6 @@
 """Build a playable Mosaïque corpus from Cecilia's local audio files."""
 
+from array import array
 from concurrent.futures import CancelledError
 from dataclasses import dataclass
 from functools import lru_cache
@@ -18,6 +19,7 @@ SLICING_MODES = ('files', 'fixed', 'onsets')
 MIN_SECONDS = 0.03
 MAX_SECONDS = 30
 DEFAULT_SECONDS = 0.25
+DESCRIPTOR_COUNT = 13
 AUDIO_SUFFIXES = {'.wav', '.wave', '.aif', '.aiff', '.aifc', '.flac', '.ogg', '.sd2', '.au', '.caf', '.mp3'}
 
 
@@ -63,7 +65,7 @@ def _analysis_window(rate):
     edges = 700 * np.expm1(np.linspace(np.log1p(low / 700), np.log1p(high / 700), 34))
     lower, center, upper = (part[:, None] for part in (edges[:-2], edges[1:-1], edges[2:]))
     filters = np.maximum(0, np.minimum((bins - lower) / (center - lower), (upper - bins) / (upper - center)))
-    basis = np.cos(np.pi / 32 * np.arange(1, 14)[:, None] * (np.arange(32) + 0.5)) / 4
+    basis = np.cos(np.pi / 32 * np.arange(1, DESCRIPTOR_COUNT + 1)[:, None] * (np.arange(32) + 0.5)) / 4
     return window, filters, basis
 
 
@@ -76,12 +78,14 @@ def _describe(source, start, end, window, filters, basis):
     count = min(32, max(1, 1 + (length - window_size) // (window_size // 4)))
     centers = np.linspace(half, length - half, count, dtype=int)
     power_scale = 1 / np.sum(window) ** 2
-    spectra = []
+    total = np.zeros(DESCRIPTOR_COUNT, dtype=np.float64)
+    seen = 0
     for frame in mono_centered_frames(source, start, length, centers, window_size):
         power = np.abs(np.fft.rfft(frame * window)) ** 2 * power_scale
         bands = np.einsum('ij,j->i', filters, power)
-        spectra.append(basis @ np.log(np.maximum(bands, 1e-14)))
-    return np.mean(spectra, axis=0)
+        total += basis @ np.log(np.maximum(bands, 1e-14))
+        seen += 1
+    return total / seen
 
 
 def _onset_boundaries(source, window, sensitivity, minimum, report):
@@ -131,19 +135,22 @@ def _slice_ranges(source, settings, window, report):
             yield start + size * index // count, start + size * (index + 1) // count
 
 
-def _project_to_xyz(descriptors):
-    features = np.asarray(descriptors, dtype=float)
-    centered = features - features.mean(axis=0)
-    spread = centered.std(axis=0)
-    scaled = np.divide(centered, spread, out=np.zeros_like(centered), where=spread > 1e-6)
-    _, components = np.linalg.eigh(scaled.T @ scaled)
+def _project_to_xyz(features):
+    """Standardize the owned descriptor matrix in place and project to XYZ."""
+    features -= features.mean(axis=0)
+    spread = features.std(axis=0)
+    varying = spread > 1e-6
+    np.divide(features, spread, out=features, where=varying)
+    features[:, ~varying] = 0
+    _, components = np.linalg.eigh(features.T @ features)
     axes = components[:, -3:][:, ::-1]
     # Resolve eigenvector sign ambiguity so repeat builds use the same orientation.
     axes *= np.sign(axes[np.argmax(np.abs(axes), axis=0), np.arange(3)])
-    points = scaled @ axes
+    points = features @ axes
     points -= (points.min(axis=0) + points.max(axis=0)) / 2
     # Use the same scale on all three axes to preserve nearest-neighbor distances.
-    return points / max(float(np.max(np.abs(points))), 1e-5)
+    points /= max(float(np.max(np.abs(points))), 1e-5)
+    return points
 
 
 def build_corpus(sources, destination, settings=CorpusAnalysis(), *, progress=None, cancelled=None):
@@ -169,7 +176,7 @@ def build_corpus(sources, destination, settings=CorpusAnalysis(), *, progress=No
         raise ValueError('Choose a different path for the corpus JSON.')
 
     infos, banks = {}, {}
-    descriptors = []
+    descriptors = array('d')
     parent = path.parent.resolve()
     file_fraction = 0.96 / len(files)
     for corpus_id, filename in enumerate(files, 1):
@@ -192,7 +199,7 @@ def build_corpus(sources, destination, settings=CorpusAnalysis(), *, progress=No
                 for index, (start, end) in enumerate(slices, 1):
                     part = onset_fraction + (1 - onset_fraction) * start / info.frames
                     checkpoint((corpus_id - 1 + part) * file_fraction, message)
-                    descriptors.append(_describe(source, start, end, window, filters, basis))
+                    descriptors.extend(_describe(source, start, end, window, filters, basis))
                     infos[f'{corpus_id} {index}'] = [info.channels, info.sample_rate,
                                                     1000 * (end - start) / info.sample_rate,
                                                     start, end - 1, corpus_id]
@@ -200,14 +207,16 @@ def build_corpus(sources, destination, settings=CorpusAnalysis(), *, progress=No
             raise ValueError(f'Cannot analyze {filename}: {error}') from error
 
     checkpoint(0.97, 'Arranging the corpus in 3D…')
-    coordinates = _project_to_xyz(descriptors).tolist()
+    coordinates = _project_to_xyz(np.frombuffer(descriptors, dtype=np.float64).reshape(-1, DESCRIPTOR_COUNT))
+    del descriptors
     document = {
-        'Corpus3D': {'cols': 3, 'data': dict(zip(infos, coordinates))},
+        'Corpus3D': {'cols': 3, 'data': {key: row.tolist() for key, row in zip(infos, coordinates)}},
         'CorpusInfos': {'cols': 6, 'data': infos},
         'CeciliaAudioBanks': banks,
         'CeciliaCorpus': {'version': 1, 'mode': settings.mode, 'seconds': settings.seconds,
                           'sensitivity': settings.sensitivity},
     }
+    del coordinates
     checkpoint(0.99, 'Saving the corpus…')
     temporary = None
     try:

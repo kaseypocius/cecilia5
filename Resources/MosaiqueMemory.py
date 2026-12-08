@@ -71,7 +71,7 @@ def _fixed_slice(corpus, settings):
 
 def _wavetable_memory(name, inputs, settings, corpus, width):
     from .Wavetable import (BUILTIN_PARTIALS, FRAME_SIZES, HARMONIC_BANDS, MAX_FRAMES,
-                            TABLE_SIZE, WAVETABLE_BANK_CHOICES, corpus_cycles)
+                            TABLE_SIZE, WAVETABLE_BANK_CHOICES, corpus_bank_bytes, corpus_cycles)
 
     def rows(slot, popup):
         _, frames = _input_info(inputs, slot)
@@ -89,11 +89,12 @@ def _wavetable_memory(name, inputs, settings, corpus, width):
         slots = {'Auto': ('a', 'b'), 'Built-in': (), 'A Only': ('a',), 'B Only': ('b',)}[bank]
         carrier_rows = sum(rows('table' + suffix, 'framesize' + suffix) for suffix in slots)
 
-    # Native bands, harmonic vectors, and Python rows passed into one native
-    # matrix at a time. Corpus FFT scratch is block sized.
+    # Ordinary file banks pass an entire matrix's rows to pyo. Corpus banks
+    # keep that temporary copy to the size of one page.
     bands = len(HARMONIC_BANDS)
     row_bytes = (TABLE_SIZE + 2) * (bands * width + 40) + (HARMONIC_BANDS[-1] + 1) * 16 + 128
-    peak = max(2, carrier_rows or len(BUILTIN_PARTIALS)) * (row_bytes + (0 if corpus else TABLE_SIZE * 32))
+    peak = (corpus_bank_bytes(carrier_rows, width) if corpus is not None else
+            max(2, carrier_rows or len(BUILTIN_PARTIALS)) * (row_bytes + TABLE_SIZE * 32))
     if name == 'UltimateWavetable':
         popups = settings.get('userTogglePopups', {})
         if popups.get('pitchmode', 0) in (1, 2, 3) and popups.get('pitchwave') == 10:
@@ -241,7 +242,9 @@ def format_memory_breakdown(snapshot, output_channels, sample_rate, *, width=4, 
         routed = module.get('id') in routed_ids
         slots = set(replaced_inputs(module, is_source=not routed))
         corpus = indexes.get(man_path) if man_path else None
-        if corpus is None and man_path and os.path.isfile(man_path):
+        # The budget error path supplies the indexes it already vetted. Avoid
+        # loading an unchecked manifest while describing that rejection.
+        if corpus_indexes is None and man_path and os.path.isfile(man_path):
             try:
                 corpus = load_corpus(man_path)
             except Exception:

@@ -1,6 +1,8 @@
 """Load Mosaïque v0.2 corpus metadata without decoding its audio files."""
 
+from bisect import bisect_left
 from dataclasses import dataclass
+from heapq import nsmallest
 import json
 from math import isfinite, sqrt
 from operator import index as integer_index
@@ -9,6 +11,9 @@ from pathlib import Path
 import numpy as np
 
 from .AudioFileIO import AudioReader
+
+
+MATCH_BLOCK_SIZE = 16384
 
 
 @dataclass(frozen=True, slots=True)
@@ -49,19 +54,34 @@ class Corpus:
         self.slices = tuple(sorted(slices, key=lambda item: (item.corpus_id, item.slice_id)))
         if not self.slices:
             raise ValueError('The Mosaïque corpus has no playable 3D points.')
-        self._slices_by_id = {(item.corpus_id, item.slice_id): item for item in self.slices}
-        if len(self._slices_by_id) != len(self.slices):
-            raise ValueError('The Mosaïque corpus contains duplicate slice IDs.')
+        for i in range(1, len(self.slices)):
+            prev, curr = self.slices[i - 1], self.slices[i]
+            if prev.corpus_id == curr.corpus_id and prev.slice_id == curr.slice_id:
+                raise ValueError('The Mosaïque corpus contains duplicate slice IDs.')
         self.audio_files = {str(path): info for path, info in headers.items()}
         self.native = native
-        self._xyz = np.asarray([item.xyz for item in self.slices], dtype=np.float64)
-        self._warped_xyz = np.column_stack([_uniform_ranks(axis) for axis in self._xyz.T])
-        self._groups = np.asarray([item.corpus_id for item in self.slices])
-        self.corpus_ids = tuple(sorted(set(self._groups.tolist())))
+        n = len(self.slices)
+        self._xyz = np.fromiter(
+            (coord for item in self.slices for coord in item.xyz),
+            dtype=np.float64, count=n * 3,
+        ).reshape(n, 3)
+        self._warped_xyz = None
+        self._groups = np.fromiter((item.corpus_id for item in self.slices), dtype=np.int32, count=n)
+        self.corpus_ids = tuple(sorted({item.corpus_id for item in self.slices}))
         self.bounds = tuple(tuple(axis.tolist()) for axis in (self._xyz.min(axis=0), self._xyz.max(axis=0)))
 
+    def _get_warped_xyz(self):
+        if self._warped_xyz is None:
+            self._warped_xyz = np.column_stack([_uniform_ranks(axis) for axis in self._xyz.T])
+        return self._warped_xyz
+
     def get(self, corpus_id, slice_id):
-        return self._slices_by_id.get((corpus_id, slice_id))
+        idx = bisect_left(self.slices, (corpus_id, slice_id), key=lambda item: (item.corpus_id, item.slice_id))
+        if idx < len(self.slices):
+            item = self.slices[idx]
+            if item.corpus_id == corpus_id and item.slice_id == slice_id:
+                return item
+        return None
 
     def nearest(self, xyz, k=1, corpora=None, *, warp_axes=(False, False, False)):
         """Return nearest matches with optional rank spacing on each XYZ axis."""
@@ -74,20 +94,43 @@ class Corpus:
         if not count:
             return ()
 
-        candidates = self._xyz
-        if any(warp_axes):
-            candidates = np.where(warp_axes, self._warped_xyz, candidates)
-        indices = None
-        if corpora is not None:
-            indices = np.flatnonzero(np.isin(self._groups, tuple(corpora)))
-            candidates = candidates[indices]
-        if not len(candidates):
+        groups = tuple(corpora) if corpora is not None else None
+        if groups is not None and not groups:
             return ()
+        if groups is not None and set(groups) >= set(self.corpus_ids):
+            groups = None
+        warped = any(warp_axes)
+        warped_xyz = self._get_warped_xyz() if warped else None
 
-        offsets = candidates - point
-        squared = np.einsum('ij,ij->i', offsets, offsets)
-        closest = (int(squared.argmin()),) if count == 1 else np.argsort(squared, kind='stable')[:count]
-        return tuple((self.slices[i if indices is None else indices[i]], sqrt(squared[i])) for i in closest)
+        def candidates():
+            for start in range(0, len(self.slices), MATCH_BLOCK_SIZE):
+                stop = min(start + MATCH_BLOCK_SIZE, len(self.slices))
+                offsets = self._xyz[start:stop] - point
+                if warped:
+                    np.subtract(warped_xyz[start:stop], point, out=offsets, where=warp_axes)
+                squared = np.einsum('ij,ij->i', offsets, offsets)
+                indices = None
+                if groups is not None:
+                    block_groups = self._groups[start:stop]
+                    mask = (block_groups == groups[0]) if len(groups) == 1 else np.isin(block_groups, groups)
+                    indices = np.flatnonzero(mask)
+                    if not len(indices):
+                        continue
+                    squared = squared[indices]
+                if count == 1:
+                    closest = (int(squared.argmin()),)
+                elif count < len(squared):
+                    part = np.argpartition(squared, count - 1)[:count]
+                    kth = squared[part].max()
+                    tied = np.flatnonzero(squared <= kth)
+                    closest = tied[np.argsort(squared[tied], kind='stable')[:count]]
+                else:
+                    closest = np.argsort(squared, kind='stable')[:count]
+                for index in closest:
+                    yield float(squared[index]), start + int(index if indices is None else indices[index])
+
+        # The index breaks distance ties in the same order as the corpus.
+        return tuple((self.slices[index], sqrt(distance)) for distance, index in nsmallest(count, candidates()))
 
 
 def _dataset(document, name):
@@ -161,6 +204,7 @@ def load_corpus(path, *, memory_limit=None):
         raise ValueError('CeciliaAudioBanks must map corpus IDs to packed audio file paths.')
     paths = _dataset(document, 'CorpusPath') if 'CorpusPath' in document or not banks else {}
     headers = {}
+    resolved = {}
     slices = []
     for key, coordinates in points.items():
         try:
@@ -185,14 +229,22 @@ def load_corpus(path, *, memory_limit=None):
 
         bank = str(corpus_id) in banks
         if bank:
-            filename = _audio_path(manifest.parent, banks[str(corpus_id)], None)
+            label = banks[str(corpus_id)]
+            layout = None
         else:
             settings = document.get(f'{corpus_id}Corpus', {})
             label = paths.get(key)
             if label is None:
                 raise ValueError(f'Missing audio path for Mosaïque slice {key!r}.')
             layout = settings.get('audioSourcePath') if isinstance(settings, dict) else None
-            filename = _audio_path(manifest.parent, label, layout)
+        if isinstance(label, str) and (layout is None or isinstance(layout, str)):
+            key_path = layout, label
+            filename = resolved.get(key_path)
+            if filename is None:
+                filename = str(_audio_path(manifest.parent, label, layout))
+                resolved[key_path] = filename
+        else:
+            filename = str(_audio_path(manifest.parent, label, layout))
         if filename not in headers:
             try:
                 with AudioReader(filename) as reader:
@@ -215,8 +267,8 @@ def load_corpus(path, *, memory_limit=None):
                 raise ValueError(f'Audio length or channel count does not match Mosaïque slice {key!r}: {filename}')
             start, count = 0, header.frames
 
-        slices.append(Slice(corpus_id, slice_id, str(filename), start, count,
+        slices.append(Slice(corpus_id, slice_id, filename, start, count,
                             sample_rate, header.channels, tuple(map(float, coordinates))))
     native = isinstance(document.get('CeciliaCorpus'), dict)
-    del document, points, info, banks, paths
+    del document, points, info, banks, paths, resolved
     return Corpus(slices, headers, native=native)

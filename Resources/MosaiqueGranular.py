@@ -6,7 +6,7 @@ from tempfile import TemporaryDirectory
 
 import numpy as np
 
-from .AudioFileIO import AudioReader, AudioWriter
+from .AudioFileIO import AudioReader, AudioWriter, BLOCK_SAMPLES
 
 
 class CorpusBank:
@@ -37,21 +37,31 @@ class CorpusBank:
         # frame spacing; the module applies each slice's sample-rate ratio.
         if progress is not None:
             progress('Packing corpus audio', 0.0)
+        block_frames = max(1, BLOCK_SAMPLES // self.channels)
+        max_guard = max((guard for segments in self._files.values() for _, _, guard in segments), default=0)
+        silence = np.zeros((min(max_guard, block_frames), self.channels))
         with AudioWriter(path, sample_rate, self.channels, self.frames, fileformat=6, sampletype=4) as target:
+            def pad(frames):
+                for start in range(0, frames, block_frames):
+                    target.write(silence[:frames - start])
+
             for source_path, segments in self._files.items():
                 with AudioReader(source_path) as source:
+                    input_channels = source.info.channels
+                    channel_map = np.arange(self.channels) % input_channels
                     for start, count, guard in segments:
-                        silence = np.zeros((guard, self.channels))
-                        target.write(silence)
-                        for block in source.blocks(start, count):
-                            if self.channels == 1 and source.info.channels > 1:
+                        pad(guard)
+                        # Bound the converted block too, including mono sources
+                        # that expand to a multichannel bank.
+                        for block in source.blocks(start, count, max_block_frames=block_frames):
+                            if self.channels == 1 and input_channels > 1:
                                 block = block.mean(axis=1, keepdims=True)
-                            elif self.channels != source.info.channels:
-                                block = block[:, np.arange(self.channels) % source.info.channels]
+                            elif self.channels != input_channels:
+                                block = np.take(block, channel_map, axis=1)
                             target.write(block)
                             if progress is not None:
                                 progress('Packing corpus audio', target.written / self.frames)
-                        target.write(silence)
+                        pad(guard)
         if progress is not None:
             progress('Packing corpus audio', 1.0)
 
