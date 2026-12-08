@@ -129,12 +129,32 @@ class WavetableBank:
         if progress is not None:
             progress(0.0)
         if peak is None:
-            peak = _bank_peak(harmonics)
-        for count in bands:
-            waves = np.fft.irfft(harmonics[:, :count + 1], n=TABLE_SIZE, axis=1)
-            self.matrices.append((count, NewMatrix(self.width, self.rows, _periodic_rows(waves, peak))))
+            # Compute the highest band once to find the peak without an extra
+            # full-bank irfft pass, then populate the remaining lower bands.
+            top_waves = np.fft.irfft(harmonics[:, :bands[-1] + 1], n=TABLE_SIZE, axis=1)
+            raw_peak = float(np.max(np.abs(top_waves)))
+            self.peak = raw_peak
+            scale = max(raw_peak, np.finfo(float).tiny)
+            top_matrix = (bands[-1], NewMatrix(self.width, self.rows, _periodic_rows(top_waves, scale)))
+            del top_waves
+            done = 1
             if progress is not None:
-                progress(len(self.matrices) / len(bands))
+                progress(done / len(bands))
+            for count in bands[:-1]:
+                waves = np.fft.irfft(harmonics[:, :count + 1], n=TABLE_SIZE, axis=1)
+                self.matrices.append((count, NewMatrix(self.width, self.rows, _periodic_rows(waves, scale))))
+                done += 1
+                if progress is not None:
+                    progress(done / len(bands))
+            self.matrices.append(top_matrix)
+        else:
+            self.peak = float(peak)
+            scale = max(self.peak, np.finfo(float).tiny)
+            for count in bands:
+                waves = np.fft.irfft(harmonics[:, :count + 1], n=TABLE_SIZE, axis=1)
+                self.matrices.append((count, NewMatrix(self.width, self.rows, _periodic_rows(waves, scale))))
+                if progress is not None:
+                    progress(len(self.matrices) / len(bands))
 
     def read(self, phase, position, frequency):
         from .audio import Sig
@@ -200,10 +220,11 @@ def corpus_bank_bytes(rows, sample_width):
     pages, tail = divmod(rows, CORPUS_PAGE_ROWS)
     native_rows = pages * _padded_rows(CORPUS_PAGE_ROWS) + (_padded_rows(tail) if tail else 0)
     page_rows = _padded_rows(min(rows, CORPUS_PAGE_ROWS))
-    # Retain the native matrices (including per-row C pointer/allocator overhead)
-    # and harmonic vectors. Python rows and temporary arrays are per-page.
-    native = native_rows * len(HARMONIC_BANDS) * ((TABLE_SIZE + 2) * sample_width + 512)
-    harmonics = rows * (HARMONIC_BANDS[-1] + 1) * (2 * sample_width)
+    # Retain only the native matrices (including per-row allocator rounding on
+    # ~4 KiB/8 KiB row buffers). Harmonics, Python rows, and temporary
+    # time-domain arrays are streamed one page at a time.
+    native = native_rows * len(HARMONIC_BANDS) * ((TABLE_SIZE + 2) * sample_width + 1536)
+    harmonics = page_rows * (HARMONIC_BANDS[-1] + 1) * (2 * sample_width)
     scratch = page_rows * ((TABLE_SIZE + 1) * 56 + 128)
     return native + harmonics + scratch
 
@@ -219,32 +240,44 @@ class CorpusWavetableBank:
         # Keep each source open while its ranges are read; all IDs referring
         # to the same waveform share one native row.
         ordered = sorted(groups, key=lambda key: key[0])
+        total_rows = len(ordered)
         self.rows = {}
+        self.pages = []
+        self.page_peaks = []
         harmonic_dtype = np.complex128 if sample_width() == 8 else np.complex64
-        harmonics = np.zeros((len(groups), HARMONIC_BANDS[-1] + 1), dtype=harmonic_dtype)
-        module.reportPreparation("Reading corpus wavetable cycles", 0.0)
+        page_buf = np.zeros((CORPUS_PAGE_ROWS, HARMONIC_BANDS[-1] + 1), dtype=harmonic_dtype)
+        page_fill = 0
+
+        def flush_page():
+            nonlocal page_fill
+            if not page_fill:
+                return
+            page = page_buf[:page_fill]
+            padded = _padded_rows(page_fill)
+            if page_fill < padded:
+                page = np.pad(page, ((0, padded - page_fill), (0, 0)), mode='edge')
+            bank = WavetableBank(page, module.sr)
+            self.pages.append(bank)
+            self.page_peaks.append(bank.peak)
+            page_fill = 0
+
+        module.reportPreparation("Building corpus wavetables", 0.0)
         for path, rows in groupby(enumerate(ordered), key=lambda item: item[1][0]):
             with AudioReader(path) as source:
                 for row, key in rows:
                     _, start, length = key
                     spectrum = _cycle_harmonics(_read_cycle(source, start, length), path)
-                    harmonics[row, :len(spectrum)] = spectrum
+                    page_buf[page_fill].fill(0)
+                    page_buf[page_fill, :len(spectrum)] = spectrum
                     self.rows.update((entry, row) for entry in groups[key])
-                    module.reportPreparation("Reading corpus wavetable cycles", (row + 1) / len(groups))
-        module.reportPreparation("Building corpus wavetables", 0.0)
-        peak = _bank_peak(harmonics)
-        self.pages = []
-        total_rows = len(harmonics)
-        for start in range(0, total_rows, CORPUS_PAGE_ROWS):
-            page = harmonics[start:start + CORPUS_PAGE_ROWS]
-            count = len(page)
-            # A power-of-two height makes every selected row index exactly
-            # representable in native single-precision DSP.
-            if count < _padded_rows(count):
-                page = np.pad(page, ((0, _padded_rows(count) - count), (0, 0)), mode='edge')
-            self.pages.append(WavetableBank(page, module.sr, peak=peak))
-            module.reportPreparation("Building corpus wavetables", (start + count) / total_rows)
-        del harmonics
+                    page_fill += 1
+                    if page_fill == CORPUS_PAGE_ROWS:
+                        flush_page()
+                    module.reportPreparation("Building corpus wavetables", (row + 1) / total_rows)
+        flush_page()
+        del page_buf
+        global_peak = max(self.page_peaks, default=0.0)
+        self.page_gains = [p / global_peak if global_peak > 0.0 else 0.0 for p in self.page_peaks]
         self.selection = module.live_slices(corpus)
 
     def _row_reader(self, phase, row, frequency):
@@ -253,20 +286,23 @@ class CorpusWavetableBank:
         def locate(row_index):
             page, offset = divmod(row_index, CORPUS_PAGE_ROWS)
             bank = self.pages[page]
-            return bank, offset / bank.rows
+            return bank, offset / bank.rows, self.page_gains[page]
 
-        bank, position = locate(row)
+        bank, position, scale = locate(row)
         y = Sig(position)
-        signal, readers = bank._read_at(phase, y, frequency)
+        gain = Sig(scale)
+        raw_signal, readers = bank._read_at(phase, y, frequency)
+        signal = Sig(raw_signal, mul=gain)
 
         def select(row_index):
             nonlocal bank
-            target, position = locate(row_index)
+            target, position, scale = locate(row_index)
             if target is not bank:
                 for reader, (_, matrix) in zip(readers, target.matrices):
                     reader.setMatrix(matrix)
                 bank = target
             y.value = position
+            gain.value = scale
 
         return signal, select
 

@@ -535,7 +535,7 @@ class _AudioChecks(unittest.TestCase):
                 256 * 1024**2
                 + _index_bytes(corpus)
                 + (24 * CHANNELS + 16) * 512 * 4
-                + 2 * bank.frames * 4
+                + bank.frames * 4
                 + PACK_SCRATCH
             )
             self.assertEqual(estimate_snapshot_memory(granular_snapshot(path), CHANNELS), expected_bytes)

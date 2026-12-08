@@ -27,7 +27,9 @@ def make_waveform(name, size):
     partials = np.fft.rfft(shapes[name]())
     partials[0] = 0
     partials[17:] = 0
-    return DataTable(size=size, init=np.fft.irfft(partials, n=size).tolist()).normalize()
+    table = DataTable(size=size)
+    np.asarray(table._base_objs[0].getTableStream())[:] = np.fft.irfft(partials, n=size)
+    return table.normalize()
 
 
 class Module(BaseModule):

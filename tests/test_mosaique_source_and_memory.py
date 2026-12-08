@@ -415,7 +415,7 @@ class MosaiquePackingAndBudgetTests(unittest.TestCase):
     def test_corpus_bank_multichannel_wrap_entries_subset_and_scratch_cleanup(self):
         with tempfile.TemporaryDirectory(prefix="cec_cbank_ch_") as tmp:
             folder = Path(tmp)
-            manifest, _, _ = _make_corpus_fixture(folder, frames_per_slice=128)
+            manifest, wav_a, _ = _make_corpus_fixture(folder, frames_per_slice=128)
             corpus = MosaiqueCorpus.load_corpus(manifest)
             only_first = [corpus.get(1, 1)]
             bank = MosaiqueGranular.CorpusBank(corpus, channels=4, entries=only_first)
@@ -450,6 +450,39 @@ class MosaiquePackingAndBudgetTests(unittest.TestCase):
             self.assertEqual(len(loaded_paths), 1)
             self.assertFalse(Path(loaded_paths[0]).exists())
             self.assertEqual(list(scratch.iterdir()), [])
+
+            # load_data_table matches bank.write() sample-for-sample without temp disk I/O
+            class FakeTableBase:
+                def __init__(self, size):
+                    self._buf = np.zeros(size, dtype=np.float32)
+                def getTableStream(self):
+                    return self._buf
+
+            class FakeDataTable:
+                def __init__(self, size, chnls=1):
+                    self._base_objs = [FakeTableBase(size) for _ in range(chnls)]
+
+            progress_events = []
+            dt4 = bank.load_data_table(FakeDataTable, progress=lambda *a: progress_events.append(a))
+            dt4_arr = np.column_stack([b._buf for b in dt4._base_objs])
+            np.testing.assert_allclose(dt4_arr, data, atol=1e-7)
+            self.assertTrue(any(e[0] == "Packing corpus audio" for e in progress_events))
+            self.assertEqual(progress_events[-1], ("Loading grain table",))
+
+            mono_bank = MosaiqueGranular.CorpusBank(corpus, channels=1, entries=only_first)
+            mono_out = folder / "packed_1ch.caf"
+            mono_bank.write(mono_out, 44100)
+            with AudioReader(mono_out) as reader:
+                mono_ref = reader.read(mono_bank.frames)[:, 0]
+            dt1 = mono_bank.load_data_table(FakeDataTable)
+            np.testing.assert_allclose(dt1._base_objs[0]._buf, mono_ref, atol=1e-7)
+
+            # load_audio_table matches AudioReader for exact sub-slices
+            dt_slice = MosaiqueGranular.load_audio_table(FakeDataTable, str(wav_a), start=16, frames=64)
+            with AudioReader(wav_a) as reader:
+                slice_ref = np.concatenate(list(reader.blocks(16, 64)))
+            dt_slice_arr = np.column_stack([b._buf for b in dt_slice._base_objs])
+            np.testing.assert_allclose(dt_slice_arr, slice_ref, atol=1e-7)
 
     def test_corpus_cycles_deduplicates_and_bounded_fft_matches_full(self):
         with tempfile.TemporaryDirectory(prefix="cec_ccyc_") as tmp:
@@ -1022,6 +1055,84 @@ class MosaiqueComprehensiveDSPTests(unittest.TestCase):
                     # 2. Moving XYZ from Slice A to Slice B must materially alter the rendered output
                     rel_diff = float(np.linalg.norm(a_out - b_out)) / float(np.linalg.norm(a_out))
                     self.assertGreater(rel_diff, 0.25, f"{mod.stem} did not respond to XYZ corpus coordinates")
+
+    def test_streaming_corpus_wavetable_page_gains_and_batch_index_reuse(self):
+        from check_all_modules import snapshot
+
+        with tempfile.TemporaryDirectory(prefix="cec_wt_pages_") as tmp:
+            folder = Path(tmp)
+            page_rows = Wavetable.CORPUS_PAGE_ROWS
+            cycle_len = 2048
+            phase = 2 * np.pi * np.arange(cycle_len) / cycle_len
+            quiet = 0.15 * np.sin(phase)
+            loud = 0.60 * np.sin(phase)
+            filler = np.zeros(64)
+            parts = [quiet] + [filler] * (page_rows - 1) + [loud]
+            bank_audio = np.concatenate(parts).astype(np.float32)
+            bank_path = folder / "pages.wav"
+            with AudioWriter(bank_path, self.SR, 1, len(bank_audio)) as writer:
+                writer.write(bank_audio[:, None])
+
+            points = {}
+            infos = {}
+            offset = 0
+            for idx, seg in enumerate(parts, 1):
+                key = f"1 {idx}"
+                if idx == 1:
+                    points[key] = [-1.0, 0.0, 0.0]
+                elif idx == len(parts):
+                    points[key] = [1.0, 0.0, 0.0]
+                else:
+                    points[key] = [0.0, 1.0, 0.0]
+                infos[key] = [1, self.SR, len(seg) * 1000.0 / self.SR, offset, offset + len(seg) - 1, 1]
+                offset += len(seg)
+
+            manifest = folder / "pages.json"
+            manifest.write_text(json.dumps({
+                "Corpus3D": {"data": points},
+                "CorpusInfos": {"data": infos},
+                "CeciliaAudioBanks": {"1": "pages.wav"},
+            }), encoding="utf-8")
+
+            def wt_snap(x_val):
+                snap = snapshot(MOSAIQUE_MODULES / "MosaiqueWavetableMorph.c5", None)
+                snap["output"].update(totalTime=self.FRAMES / self.SR, nchnls=self.CHANNELS)
+                cfg = snap["modules"][0]["settings"]
+                cfg["userInputs"]["manifest"]["path"] = str(manifest)
+                cfg["userSliders"].update(x=[x_val, 0], y=[0.0, 0], z=[0.0, 0],
+                                          frequency=[220.0, 0], position=[0.0, 0], scandepth=[0.0, 0])
+                return snap
+
+            out_quiet = str(folder / "wt_quiet.wav")
+            out_loud = str(folder / "wt_loud.wav")
+            jobs = [
+                RenderJob("quiet", "quiet", out_quiet, wt_snap(-1.0)),
+                RenderJob("loud", "loud", out_loud, wt_snap(1.0)),
+            ]
+            settings = RenderSettings(
+                sr=self.SR, nchnls=self.CHANNELS, buffersize=256, num_threads=2,
+                accel_mode="single", global_fade=0.005, samp_size=3, crossfade=0.05,
+            )
+            orig_load = MosaiqueCorpus.load_corpus
+            load_calls = []
+
+            def spy_load(path, *args, **kwargs):
+                load_calls.append(str(path))
+                return orig_load(path, *args, **kwargs)
+
+            with patch.object(MosaiqueCorpus, "load_corpus", side_effect=spy_load):
+                summary = OfflineRenderManager(settings).run_blocking(jobs)
+            self.assertEqual(summary.failed, 0, [j.error for j in jobs])
+            # Coordinator should parse the shared corpus manifest only once across the batch.
+            self.assertEqual(len(load_calls), 1, f"Expected 1 coordinator load_corpus call, got {load_calls}")
+
+            q_audio = _read_wav_float64(out_quiet)
+            l_audio = _read_wav_float64(out_loud)
+            q_rms = float(np.sqrt(np.mean(q_audio[:, int(0.1 * self.SR):-int(0.1 * self.SR)] ** 2)))
+            l_rms = float(np.sqrt(np.mean(l_audio[:, int(0.1 * self.SR):-int(0.1 * self.SR)] ** 2)))
+            self.assertGreater(q_rms, 1e-3)
+            # Page 1 (0.60) must remain 4x louder than Page 0 (0.15) across independent per-page banks.
+            self.assertAlmostEqual(l_rms / q_rms, 4.0, delta=0.15)
 
 
 if __name__ == "__main__":

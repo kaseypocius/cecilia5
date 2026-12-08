@@ -3009,25 +3009,36 @@ class OfflineRenderManager:
                 hb_thread = threading.Thread(target=_heartbeat, daemon=True, name="CeciliaOfflineHeartbeat")
                 hb_thread.start()
             rss_monitoring_available = process_rss(os.getpid()) is not None
-            for index, job in enumerate(jobs):
-                if self.cancel_event.is_set():
-                    raise InterruptedError("Render cancelled.")
-                channels = int(self.settings.nchnls or job.snapshot["output"]["nchnls"])
-                snapshot = job.snapshot
-                try:
-                    if has_corpus_modules(snapshot):
-                        output = dict(snapshot["output"], bufferSize=self.settings.buffersize)
-                        if job.duration_override:
-                            output['totalTime'] = job.duration_override
-                        snapshot = dict(snapshot, output=output)
-                        estimate = estimate_snapshot_memory(snapshot, channels, self.settings.sr,
-                                                            corpus_budget=memory_budget)
-                    else:
-                        estimate = estimate_snapshot_memory(snapshot, channels, self.settings.sr)
-                except MemoryError as error:
-                    memory_errors[index] = str(error)
-                    estimate = WORKER_BASE_BYTES
-                memory_estimates.append(estimate)
+            cached_corpora = {}
+            try:
+                for index, job in enumerate(jobs):
+                    if self.cancel_event.is_set():
+                        raise InterruptedError("Render cancelled.")
+                    channels = int(self.settings.nchnls or job.snapshot["output"]["nchnls"])
+                    snapshot = job.snapshot
+                    try:
+                        if has_corpus_modules(snapshot):
+                            output = dict(snapshot["output"], bufferSize=self.settings.buffersize)
+                            if job.duration_override:
+                                output['totalTime'] = job.duration_override
+                            snapshot = dict(snapshot, output=output)
+                            job_paths = {
+                                mod.get("settings", {}).get("userInputs", {}).get("manifest", {}).get("path")
+                                for mod in snapshot.get("modules", ())
+                            }
+                            job_indexes = {p: c for p, c in cached_corpora.items() if p in job_paths}
+                            estimate = estimate_snapshot_memory(snapshot, channels, self.settings.sr,
+                                                                corpus_budget=memory_budget,
+                                                                corpus_indexes=job_indexes)
+                            cached_corpora.update(job_indexes)
+                        else:
+                            estimate = estimate_snapshot_memory(snapshot, channels, self.settings.sr)
+                    except MemoryError as error:
+                        memory_errors[index] = str(error)
+                        estimate = WORKER_BASE_BYTES
+                    memory_estimates.append(estimate)
+            finally:
+                cached_corpora.clear()
             independent = all(self._choose_single_strategy(job, total_jobs) == "single" for job in jobs)
             limit_function = batch_worker_limit if independent and total_jobs > 1 else worker_limit
             requested_threads = max(1, int(self.settings.num_threads))

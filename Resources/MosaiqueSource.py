@@ -264,13 +264,12 @@ class SliceSources:
 
 class PackedSlices:
     def __init__(self, module, corpus):
-        from .audio import CeciliaLib, SndTable
+        from .audio import DataTable
 
         channels = min(module.nchnls, max(entry.channels for entry in corpus.slices))
         self.bank = MosaiqueGranular.CorpusBank(corpus, channels=channels)
-        scratch_dir = getattr(CeciliaLib.getVar('audioServer'), '_corpus_scratch_dir', None)
-        self.table = self.bank.load_table(SndTable, module.sr, progress=module.reportPreparation,
-                                          detail="Loading corpus slice table", scratch_dir=scratch_dir)
+        self.table = self.bank.load_data_table(DataTable, progress=module.reportPreparation,
+                                               detail="Loading corpus slice table")
 
     def region(self, entry):
         return [self.bank.offset(entry) / self.bank.frames, max(0, entry.frame_count - 1) / self.bank.frames,
@@ -341,7 +340,7 @@ class SpectralInputs(SliceSources):
     uses_corpus_spectrum = True
 
     def addSampler(self, name, pitch=1, amp=1):
-        from .audio import CeciliaLib, Sig, SndTable
+        from .audio import CeciliaLib, DataTable, Sig
 
         instance = CeciliaLib.moduleOwner()
         if instance.upstream is not None and name == instance.primary_input:
@@ -354,11 +353,10 @@ class SpectralInputs(SliceSources):
             return super().addSampler(name, pitch, amp)
         if getattr(self, "spectral_buffer_input", None):
             entry = instance.state["_corpus_spectral_slice"]
-            self.reportPreparation("Loading selected spectral slice")
-            # Half-open frame bounds, with a fractional-sample margin for the
-            # sound-table loader's conversion from seconds to integer frames.
-            self._corpus_spectral_table = SndTable(entry.path, start=(entry.start_frame + .25) / entry.sample_rate,
-                stop=(entry.start_frame + entry.frame_count + .25) / entry.sample_rate)
+            self._corpus_spectral_table = MosaiqueGranular.load_audio_table(
+                DataTable, entry.path, start=entry.start_frame, frames=entry.frame_count,
+                progress=self.reportPreparation, detail="Loading selected spectral slice",
+            )
             size = self._corpus_spectral_table.getSize()
             region = Sig([0, (size - 1) / size, entry.duration])
             signal, self._corpus_spectral_phase = loop_region(self._corpus_spectral_table, region)

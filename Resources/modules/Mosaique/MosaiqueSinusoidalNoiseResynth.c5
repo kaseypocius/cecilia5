@@ -117,7 +117,11 @@ class Module(MosaiqueSource.SliceSources, BaseModule):
     def _read_tracks(self, data, index, interp=2):
         # One extra frame interpolates back to the start across the loop seam.
         tracks, frames = data.shape
-        table = DataTable(frames + 1, chnls=tracks, init=np.hstack((data, data[:, :1])).tolist())
+        table = DataTable(frames + 1, chnls=tracks)
+        for ch, base in enumerate(table._base_objs):
+            buf = np.asarray(base.getTableStream())
+            buf[:-1] = data[ch]
+            buf[-1] = data[ch, 0]
         self.tables.append(table)
         return Pointer2(table, Sig(index, mul=frames / (frames + 1)), interp=interp, autosmooth=False)
 

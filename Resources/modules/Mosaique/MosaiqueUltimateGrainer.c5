@@ -81,8 +81,7 @@ class Module(BaseModule):
         self.reportPreparation("Reading corpus index")
         self.corpus = MosaiqueSource.prepared_corpus(CeciliaLib.moduleOwner().state, path)
         self.bank = MosaiqueGranular.CorpusBank(self.corpus)
-        scratch_dir = getattr(CeciliaLib.getVar("audioServer"), "_corpus_scratch_dir", None)
-        self.table = self.bank.load_table(SndTable, self.sr, progress=self.reportPreparation, scratch_dir=scratch_dir)
+        self.table = self.bank.load_data_table(DataTable, progress=self.reportPreparation)
         self.reportPreparation("Setting up granulator")
 
         self.warp_axes = [bool(self.warpx_value), bool(self.warpy_value), bool(self.warpz_value)]

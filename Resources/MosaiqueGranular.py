@@ -73,6 +73,61 @@ class CorpusBank:
                 progress(detail)
             return table_type(path)
 
+    def load_data_table(self, table_type, *, progress=None, detail='Loading grain table'):
+        """Stream packed slice ranges directly into a native DataTable (1x RAM, zero temp disk I/O)."""
+        if progress is not None:
+            progress('Packing corpus audio', 0.0)
+        table = table_type(size=self.frames, chnls=self.channels)
+        views = [np.asarray(base.getTableStream()) for base in table._base_objs]
+        block_frames = max(1, BLOCK_SAMPLES // self.channels)
+        pos = 0
+        for source_path, segments in self._files.items():
+            with AudioReader(source_path) as source:
+                input_channels = source.info.channels
+                channel_map = np.arange(self.channels) % input_channels
+                for start, count, guard in segments:
+                    pos += guard
+                    for block in source.blocks(start, count, max_block_frames=block_frames):
+                        n = len(block)
+                        if self.channels == 1 and input_channels > 1:
+                            views[0][pos:pos + n] = block.mean(axis=1)
+                        else:
+                            for ch in range(self.channels):
+                                views[ch][pos:pos + n] = block[:, channel_map[ch]]
+                        pos += n
+                        if progress is not None:
+                            progress('Packing corpus audio', pos / self.frames)
+                    pos += guard
+        del views
+        if progress is not None:
+            progress('Packing corpus audio', 1.0)
+            progress(detail)
+        return table
+
+
+def load_audio_table(table_type, path, *, start=0, frames=None, progress=None, detail='Loading audio table'):
+    """Stream an audio file or slice range directly into a native DataTable (1x RAM)."""
+    if progress is not None:
+        progress(detail, 0.0)
+    with AudioReader(path) as source:
+        count = source.info.frames - start if frames is None else frames
+        channels = source.info.channels
+        table = table_type(size=count, chnls=channels)
+        views = [np.asarray(base.getTableStream()) for base in table._base_objs]
+        block_frames = max(1, BLOCK_SAMPLES // max(1, channels))
+        pos = 0
+        for block in source.blocks(start, count, max_block_frames=block_frames):
+            n = len(block)
+            for ch in range(channels):
+                views[ch][pos:pos + n] = block[:, ch]
+            pos += n
+            if progress is not None and count:
+                progress(detail, pos / count)
+        del views
+    if progress is not None:
+        progress(detail, 1.0)
+    return table
+
 
 def concat_banks(corpus):
     """Use the source table directly when packing would make it larger."""

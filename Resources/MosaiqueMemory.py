@@ -154,16 +154,16 @@ def estimate_module_memory(module, name, channels, sample_rate, width, total_tim
         packed = concat_banks(corpus)
         tables = [(packed[path].frames if path in packed else info.frames) * info.channels * width
                   for path, info in corpus.audio_files.items()]
-        used += sum(tables) + max(tables) + (PACK_SCRATCH if packed else 0)
+        used += sum(tables) + PACK_SCRATCH
     elif name == 'UltimateGrainer' and corpus is not None:
-        used += 2 * CorpusBank(corpus).frames * width + PACK_SCRATCH
+        used += CorpusBank(corpus).frames * width + PACK_SCRATCH
     elif name in WAVETABLES:
         tables, counted = _wavetable_memory(name, inputs, settings, corpus, width)
         used += tables
         slots.update(counted)
     elif name == 'SpectralPad':
         size = int(choice(settings, 'tablesize', FFT_SIZES[FFT_SIZES.index('4096'):], '65536'))
-        used += size * (12 * width + 176) + PACK_SCRATCH
+        used += size * (12 * width + 64) + PACK_SCRATCH
         slots.update(('tablea', 'tableb'))
     elif name == 'SinusoidalNoiseResynth':
         from .SinusoidalAnalysis import MAX_ANALYSIS_FRAMES
@@ -186,12 +186,12 @@ def estimate_module_memory(module, name, channels, sample_rate, width, total_tim
         if corpus is not None:
             if name in HISTORY:
                 entry = _fixed_slice(corpus, settings)
-                used += 2 * entry.frame_count * entry.channels * width
+                used += entry.frame_count * entry.channels * width + PACK_SCRATCH
                 effective_channels, history = entry.channels, entry.duration
             else:
                 packed_channels = min(channels, max(entry.channels for entry in corpus.slices))
                 bank = CorpusBank(corpus, channels=packed_channels)
-                used += 2 * bank.frames * packed_channels * width + PACK_SCRATCH
+                used += bank.frames * packed_channels * width + PACK_SCRATCH
                 if name not in SPECTRAL_PAIR or {'snd1', 'snd2'} <= slots:
                     effective_channels = packed_channels
         elif name in HISTORY:
@@ -255,13 +255,13 @@ def format_memory_breakdown(snapshot, output_channels, sample_rate, *, width=4, 
             packed = concat_banks(corpus)
             tables = [(packed[p].frames if p in packed else info.frames) * info.channels * width
                       for p, info in corpus.audio_files.items()]
-            audio_bytes = sum(tables) + (max(tables) if tables else 0)
+            audio_bytes = sum(tables)
             parts.append(f"corpus audio tables ~{_fmt_bytes(audio_bytes)} ({len(corpus.audio_files)} file(s))")
             tips.append("Use a smaller corpus or fewer slices")
         elif name == 'UltimateGrainer' and corpus is not None:
             bank = CorpusBank(corpus)
-            audio_bytes = 2 * bank.frames * width
-            parts.append(f"packed mono corpus bank ~{_fmt_bytes(audio_bytes)} ({len(corpus.slices):,} slices, 2x SndTable peak)")
+            audio_bytes = bank.frames * width
+            parts.append(f"packed mono corpus bank ~{_fmt_bytes(audio_bytes)} ({len(corpus.slices):,} slices)")
             tips.append("Use a smaller corpus or fewer slices")
         elif name in WAVETABLES:
             table_bytes, _ = _wavetable_memory(name, inputs, settings, corpus, width)
@@ -274,7 +274,7 @@ def format_memory_breakdown(snapshot, output_channels, sample_rate, *, width=4, 
                 parts.append(f"wavetable bank ~{_fmt_bytes(table_bytes)}")
         elif name == 'SpectralPad':
             size = int(choice(settings, 'tablesize', FFT_SIZES[FFT_SIZES.index('4096'):], '65536'))
-            pad_bytes = size * (12 * width + 176)
+            pad_bytes = size * (12 * width + 64)
             parts.append(f"PADsynth tables ~{_fmt_bytes(pad_bytes)} (table size {size:,})")
             tips.append("Lower Table Size or Polyphony Voices")
         elif name in SPECTRAL or name == 'WaveScanSynth':
@@ -282,14 +282,14 @@ def format_memory_breakdown(snapshot, output_channels, sample_rate, *, width=4, 
             if corpus is not None:
                 if name in HISTORY:
                     entry = _fixed_slice(corpus, settings)
-                    slice_bytes = 2 * entry.frame_count * entry.channels * width
+                    slice_bytes = entry.frame_count * entry.channels * width
                     effective_channels, history = entry.channels, entry.duration
                     parts.append(f"selected corpus slice ~{_fmt_bytes(slice_bytes)} ({entry.duration:.2f}s, {entry.channels} ch)")
                 else:
                     packed_channels = min(output_channels, max(entry.channels for entry in corpus.slices))
                     bank = CorpusBank(corpus, channels=packed_channels)
-                    audio_bytes = 2 * bank.frames * packed_channels * width
-                    parts.append(f"packed corpus audio bank ~{_fmt_bytes(audio_bytes)} ({packed_channels} ch, {len(corpus.slices):,} slices, 2x SndTable peak)")
+                    audio_bytes = bank.frames * packed_channels * width
+                    parts.append(f"packed corpus audio bank ~{_fmt_bytes(audio_bytes)} ({packed_channels} ch, {len(corpus.slices):,} slices)")
                     tips.append("Use a smaller corpus or fewer output channels")
                     if name not in SPECTRAL_PAIR or {'snd1', 'snd2'} <= slots:
                         effective_channels = packed_channels
