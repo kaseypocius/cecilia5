@@ -174,8 +174,16 @@ class RenderJob:
     elapsed: float = 0.0
     rendered_duration: float = 0.0
     error: Optional[str] = None
+    error_details: Optional[str] = None
     stem_paths: List[str] = field(default_factory=list)
     module_results: Dict[str, Dict[str, Any]] = field(default_factory=dict)
+
+
+class _WorkerRenderError(RuntimeError):
+    """Worker render failure keeping user-facing message separate from optional traceback."""
+    def __init__(self, message: str, details: Optional[str] = None):
+        super().__init__(message)
+        self.details = details or None
 
 
 @dataclass
@@ -1991,6 +1999,7 @@ def worker_main(argv: Optional[List[str]] = None) -> int:
                 "type": "error",
                 "job_id": job_id,
                 "error": str(exc),
+                "user_facing": isinstance(exc, (MemoryError, ValueError, OSError)),
                 "traceback": traceback.format_exc(),
             })
 
@@ -2147,8 +2156,8 @@ class _SubprocessWorkerHandle:
                     return ev
                 elif etype == "error":
                     detail = ev.get("error", "Unknown render error")
-                    tb = ev.get("traceback", "")
-                    raise RuntimeError(f"{detail}\n{tb}".strip())
+                    tb = "" if ev.get("user_facing") else ev.get("traceback", "")
+                    raise _WorkerRenderError(detail, details=tb)
                 elif etype == "eof":
                     if cancel_event.is_set():
                         raise InterruptedError("Render cancelled.")
@@ -2980,6 +2989,7 @@ class OfflineRenderManager:
                 else:
                     job.status = "Error"
                     job.error = str(exc)
+                    job.error_details = getattr(exc, "details", None)
                 job.elapsed = time.perf_counter() - j_t0
                 notify_job(job_idx)
             finally:

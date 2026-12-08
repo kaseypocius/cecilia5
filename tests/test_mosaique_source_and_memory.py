@@ -622,6 +622,33 @@ class MosaiqueMemoryTests(unittest.TestCase):
             )
             self.assertTrue({"snd1", "snd2", "manifest"} <= cs_slots)
 
+    def test_format_memory_breakdown_describes_allocations_and_suggestions(self):
+        with tempfile.TemporaryDirectory(prefix="cec_mbreak_") as tmp:
+            manifest, _, _ = _make_corpus_fixture(Path(tmp))
+            snap = {
+                "modules": [
+                    {
+                        "id": "a",
+                        "builtin": True,
+                        "module_path": "Resources/modules/Mosaique/MosaiqueSpectralDelay.c5",
+                        "settings": {
+                            "userInputs": {"manifest": {"path": str(manifest)}},
+                            "userSliders": {"maxd": [20.0, 0]},
+                            "userTogglePopups": {"fftsize": 8, "overlaps": 4},
+                        },
+                    },
+                ],
+                "connections": [],
+                "output": {"totalTime": 4.0, "bufferSize": 256},
+            }
+            text = MosaiqueMemory.format_memory_breakdown(snap, 2, 44100)
+            self.assertIn("Estimated usage:", text)
+            self.assertIn("MosaiqueSpectralDelay", text)
+            self.assertIn("packed corpus audio bank", text)
+            self.assertIn("FFT buffers", text)
+            self.assertIn("Suggestions:", text)
+            self.assertIn("RAM Budget", text)
+
 
 @unittest.skipUnless(DSP_AVAILABLE, "Requires CECILIA_DSP_TESTS=1 and pyo")
 class MosaiqueComprehensiveDSPTests(unittest.TestCase):
@@ -844,6 +871,11 @@ class MosaiqueComprehensiveDSPTests(unittest.TestCase):
                 "memory" in (job.error or "").lower() or "budget" in (job.error or "").lower(),
                 f"Expected memory/budget error, got: {job.error!r}",
             )
+            self.assertNotIn("Traceback (most recent call last)", job.error or "")
+            self.assertIsNone(job.error_details)
+            self.assertIn("Estimated usage:", job.error or "")
+            self.assertIn("MosaiqueSpectralDelay", job.error or "")
+            self.assertIn("Suggestions:", job.error or "")
 
             # 2. Live render populates _live_corpus_memory and real @guard_fft_resize blocks over-budget resize
             # Run live_render in a subprocess so headless CeciliaLib/CeciliaVar globals are not mutated in-process.

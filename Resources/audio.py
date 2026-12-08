@@ -1629,7 +1629,19 @@ class AudioServer():
         indexes = {}
         estimate = estimate_snapshot_memory(snapshot, CeciliaLib.getVar('nchnls'), CeciliaLib.getVar('sr'),
                                             corpus_budget=available, corpus_indexes=indexes) - WORKER_BASE_BYTES
-        require_memory(estimate, available, 'Mosaïque audio graph')
+        try:
+            require_memory(estimate, available, 'Mosaïque audio graph')
+        except MemoryError as error:
+            from .MosaiqueMemory import format_memory_breakdown
+            from .RenderMemory import sample_width
+
+            breakdown = format_memory_breakdown(
+                snapshot, CeciliaLib.getVar('nchnls'), CeciliaLib.getVar('sr'),
+                width=sample_width(), corpus_indexes=indexes,
+            )
+            if breakdown:
+                raise MemoryError(f"{error}\n\n{breakdown}") from None
+            raise
         for instance in instances:
             path = instance.state['userInputs'].get('manifest', {}).get('path')
             if path in indexes:

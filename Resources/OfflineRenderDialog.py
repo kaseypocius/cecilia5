@@ -64,6 +64,19 @@ ACCEL_LABELS = [
     ("Time-Chunked (Full History)", "chunks"),
 ]
 
+RAM_BUDGET_CHOICES = [
+    ("Auto", 0),
+    ("4 GiB", 4096),
+    ("8 GiB", 8192),
+    ("16 GiB", 16384),
+    ("24 GiB", 24576),
+    ("32 GiB", 32768),
+    ("48 GiB", 49152),
+    ("64 GiB", 65536),
+    ("96 GiB", 98304),
+    ("128 GiB", 131072),
+]
+
 XFADE_LABELS = [
     ("Cosine (Unity Sum)", "cosine"),
     ("Equal-Power (Normalized)", "equal_power"),
@@ -609,7 +622,23 @@ class OfflineRenderDialog(wx.Frame):
         accel_idx = next((i for i, (_, k) in enumerate(ACCEL_LABELS) if k == cur_accel), 0)
         self.choice_accel.SetSelection(accel_idx)
         self.choice_accel.Bind(wx.EVT_CHOICE, self._on_accel_changed)
-        r1.Add(self.choice_accel, 0, wx.ALIGN_CENTER_VERTICAL)
+        r1.Add(self.choice_accel, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 14)
+
+        r1.Add(self._lbl(p, "RAM Budget:", bold=True), 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 6)
+        cur_ram_mb = int(CeciliaLib.getVar("offlineRamBudgetMB") or 0)
+        self._ram_budget_options = list(RAM_BUDGET_CHOICES)
+        if cur_ram_mb > 0 and all(mb != cur_ram_mb for _, mb in self._ram_budget_options):
+            label = f"{cur_ram_mb / 1024:.1f} GiB" if cur_ram_mb >= 1024 else f"{cur_ram_mb} MiB"
+            self._ram_budget_options.append((label, cur_ram_mb))
+        self.choice_ram_budget = wx.Choice(p, choices=[lbl for lbl, _ in self._ram_budget_options])
+        ram_idx = next((i for i, (_, mb) in enumerate(self._ram_budget_options) if mb == cur_ram_mb), 0)
+        self.choice_ram_budget.SetSelection(ram_idx)
+        self.choice_ram_budget.SetToolTip(
+            "Shared RAM ceiling for offline workers and Mosaïque corpus tables. "
+            "Auto uses up to 75% of physical RAM (capped at 85% of currently free RAM)."
+        )
+        self.choice_ram_budget.Bind(wx.EVT_CHOICE, self._on_ram_budget_changed)
+        r1.Add(self.choice_ram_budget, 0, wx.ALIGN_CENTER_VERTICAL)
         sz.Add(r1, 0, wx.EXPAND | wx.ALL, 7)
 
         # Row 2: Time-chunk preroll & crossfade
@@ -1144,6 +1173,12 @@ class OfflineRenderDialog(wx.Frame):
         CeciliaLib.setVar("offlineNormalize", int(en))
         self._save_offline_prefs()
 
+    def _on_ram_budget_changed(self, _evt):
+        idx = max(0, self.choice_ram_budget.GetSelection())
+        mb = self._ram_budget_options[idx][1] if 0 <= idx < len(self._ram_budget_options) else 0
+        CeciliaLib.setVar("offlineRamBudgetMB", int(mb))
+        self._save_offline_prefs()
+
     def _on_normalize_changed(self, _evt):
         val_str = self.txt_normalize_db.GetValue().strip()
         try:
@@ -1164,6 +1199,13 @@ class OfflineRenderDialog(wx.Frame):
             try:
                 idx = max(0, self.choice_accel.GetSelection())
                 CeciliaLib.setVar("offlineAccelMode", ACCEL_LABELS[idx][1])
+            except Exception:
+                pass
+        if hasattr(self, "choice_ram_budget"):
+            try:
+                idx = max(0, self.choice_ram_budget.GetSelection())
+                if 0 <= idx < len(self._ram_budget_options):
+                    CeciliaLib.setVar("offlineRamBudgetMB", int(self._ram_budget_options[idx][1]))
             except Exception:
                 pass
         if hasattr(self, "spin_preroll"):
@@ -1608,6 +1650,8 @@ class OfflineRenderDialog(wx.Frame):
         self.notebook.Enable(not rendering)
         self.choice_threads.Enable(not rendering)
         self.choice_accel.Enable(not rendering)
+        if hasattr(self, "choice_ram_budget"):
+            self.choice_ram_budget.Enable(not rendering)
         self.choice_format.Enable(not rendering)
         self.choice_bitdepth.Enable(not rendering)
         self.choice_sr.Enable(not rendering)
@@ -1751,7 +1795,8 @@ class OfflineRenderDialog(wx.Frame):
                        module_results: Optional[Dict[str, Dict[str, Any]]] = None):
         if not self:
             return
-        disp_status = f"Error: {error[:40]}" if (status == "Error" and error) else status
+        first_line = error.splitlines()[0] if error else ""
+        disp_status = f"Error: {first_line[:48]}" if (status == "Error" and first_line) else status
 
         entries = self._list_item_map.get(idx)
         if entries:
@@ -1872,13 +1917,15 @@ class OfflineRenderDialog(wx.Frame):
                 accent="#9E6A03",
             )
         elif summary.failed > 0:
-            first_err = next((j.error for j in summary.jobs if j.error), "Render error")
+            failed_job = next((j for j in summary.jobs if j.error), None)
+            first_err = failed_job.error if failed_job is not None else "Render error"
+            first_details = getattr(failed_job, "error_details", None) if failed_job is not None else None
             self.progress_bar.set_state(
                 summary.completed / max(1, len(summary.jobs)),
                 f"Finished with {summary.failed} error(s) • {summary.completed}/{len(summary.jobs)} succeeded",
                 accent="#A4262C",
             )
-            CeciliaLib.showErrorDialog("Offline Render Error", first_err)
+            self._show_render_error_dialog(first_err, first_details)
         else:
             self.progress_bar.set_state(
                 1.0,
@@ -1886,6 +1933,61 @@ class OfflineRenderDialog(wx.Frame):
                 f"{summary.elapsed:.2f}s ({summary.speedup:.1f}x realtime)",
                 accent="#2EA043",
             )
+
+    def _show_render_error_dialog(self, message: str, details: Optional[str] = None):
+        """Show a readable, left-aligned offline render error with optional collapsible traceback."""
+        dlg = wx.Dialog(self, title="Offline Render Error", style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER)
+        outer = wx.BoxSizer(wx.VERTICAL)
+        parts = [p.strip() for p in (message or "Render error").strip().split("\n\n", 1)]
+        headline = wx.StaticText(dlg, label=parts[0])
+        headline.SetFont(headline.GetFont().Bold())
+        headline.Wrap(520)
+        outer.Add(headline, 0, wx.EXPAND | wx.ALL, 14)
+
+        if len(parts) > 1 and parts[1]:
+            body = wx.StaticText(dlg, label=parts[1])
+            body.Wrap(520)
+            outer.Add(body, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 14)
+
+        if details and details.strip():
+            pane = wx.CollapsiblePane(dlg, label="Technical Details")
+            pane_win = pane.GetPane()
+            pane_sz = wx.BoxSizer(wx.VERTICAL)
+            txt = wx.TextCtrl(
+                pane_win,
+                value=details.strip(),
+                style=wx.TE_MULTILINE | wx.TE_READONLY | wx.HSCROLL,
+                size=(520, 180),
+            )
+            txt.SetFont(wx.Font(10, wx.FONTFAMILY_TELETYPE, wx.FONTSTYLE_NORMAL, wx.FONTWEIGHT_NORMAL))
+            pane_sz.Add(txt, 1, wx.EXPAND | wx.ALL, 4)
+
+            def on_copy(_evt):
+                if wx.TheClipboard.Open():
+                    try:
+                        wx.TheClipboard.SetData(wx.TextDataObject(f"{message}\n\n{details.strip()}"))
+                    finally:
+                        wx.TheClipboard.Close()
+
+            btn_copy = wx.Button(pane_win, label="Copy Details")
+            btn_copy.Bind(wx.EVT_BUTTON, on_copy)
+            pane_sz.Add(btn_copy, 0, wx.ALIGN_RIGHT | wx.RIGHT | wx.BOTTOM, 4)
+            pane_win.SetSizer(pane_sz)
+            pane.Bind(wx.EVT_COLLAPSIBLEPANE_CHANGED, lambda _e: (dlg.Layout(), dlg.Fit()))
+            outer.Add(pane, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 10)
+
+        btn_row = wx.BoxSizer(wx.HORIZONTAL)
+        btn_row.AddStretchSpacer()
+        btn_ok = wx.Button(dlg, wx.ID_OK, label="OK")
+        btn_ok.SetDefault()
+        btn_row.Add(btn_ok, 0)
+        outer.Add(btn_row, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 14)
+
+        dlg.SetSizerAndFit(outer)
+        dlg.SetMinSize((460, -1))
+        dlg.CenterOnParent()
+        dlg.ShowModal()
+        dlg.Destroy()
 
     def _on_play_last(self, _evt):
         if self._last_output_path and os.path.isfile(self._last_output_path):
