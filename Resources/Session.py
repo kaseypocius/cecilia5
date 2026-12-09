@@ -423,15 +423,40 @@ def encode_paths(data, base, encode, modules_path=None):
     return result
 
 
+def _snapshot_key(key):
+    if isinstance(key, str):
+        return str.__str__(key)
+    if key is None:
+        return 'null'
+    if isinstance(key, bool):
+        return 'true' if key else 'false'
+    if isinstance(key, int):
+        return int.__repr__(key)
+    if isinstance(key, float):
+        if not math.isfinite(key):
+            raise ValueError('Out of range float values are not JSON compliant')
+        return float.__repr__(key)
+    raise TypeError(f'Session keys must be JSON scalars, got {type(key).__name__}')
+
+
 def normalize_snapshot(value):
-    """Canonicalize widget roundoff and tuples for stable saves/dirty checks."""
+    """Copy widget state into the canonical JSON data types in one traversal."""
+    kind = type(value)
+    if value is None or kind in (str, int, bool):
+        return value
     if isinstance(value, float):
-        return float(format(value, '.12g'))
+        if not math.isfinite(value):
+            raise ValueError('Out of range float values are not JSON compliant')
+        return float(format(float.__float__(value), '.12g'))
     if isinstance(value, (list, tuple)):
         return [normalize_snapshot(item) for item in value]
     if isinstance(value, dict):
-        return {key: normalize_snapshot(item) for key, item in value.items()}
-    return value
+        return {_snapshot_key(key): normalize_snapshot(item) for key, item in value.items()}
+    if isinstance(value, int):
+        return int.__int__(value)
+    if isinstance(value, str):
+        return str.__str__(value)
+    raise TypeError(f'Object of type {kind.__name__} is not JSON serializable')
 
 
 def write_session(path, snapshot):

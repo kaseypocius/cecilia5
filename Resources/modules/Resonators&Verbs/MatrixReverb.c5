@@ -118,7 +118,7 @@ class ERotate:
     def __init__(self, in1, in2, delay=0):
         self.in1, self.in2 = in1, in2
         self.re = (self.in1 + self.in2) * 0.7071
-        self.im = SDelay(self.in1-self.in2, delay=delay, mul=0.7071)
+        self.im = SDelay(self.in1-self.in2, delay=delay, maxdelay=max(float(delay), 0.001), mul=0.7071)
     
     def setDelay(self, x):
         self.im.delay = x
@@ -246,7 +246,8 @@ class MatrixVerb(PyoObject):
         self._matrixin.extend([Sig(0) for i in range(num_delays-2)])
 
         # Reverberation tail delay lines.
-        self._dlines = [SDelay(self._matrixin[i], delay=self._delays[i]) for i in range(num_delays)]
+        self._dlines = [SDelay(self._matrixin[i], delay=self._delays[i],
+                               maxdelay=max(float(self._delays[i]), 0.001)) for i in range(num_delays)]
         # Lowpass filtering.
         self._lopass = [LoP(self._dlines[i], self._crossover, self._highdamp, i, filtorder) for i in range(num_delays)]
         # Delay lines feedback + input. 
@@ -429,6 +430,16 @@ class Module(BaseModule):
                                echoesrange=echoesRange, echoesmode=self.echoesmode_value, 
                                matrixrange=matrixRange, matrixmode=self.matrixmode_value, mul=1)
         self.out = Mix(self.verb, voices=self.nchnls, mul=self.env)
+
+    def _cleanup(self):
+        # Break the SDelay.setInput feedback cycle twice to flush both InputFader slots.
+        verb = getattr(self, "verb", None)
+        if verb is not None and hasattr(verb, "_dlines"):
+            zero = Sig(0)
+            for line in verb._dlines:
+                line.setInput(zero, 0)
+                line.setInput(zero, 0)
+        super()._cleanup()
 
 
 Interface = [

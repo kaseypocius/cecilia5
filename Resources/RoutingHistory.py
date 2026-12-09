@@ -13,8 +13,7 @@ class RoutingHistory:
         state = dict(modules=list(self.session.modules), routing=self.session.routing_snapshot(),
                      selected=self.session.selected_id)
         if lib.getVar('interface') is not None:
-            output = lib.captureSession()['output']
-            state['effects'] = {key: output[key] for key in ('plugins', 'userGraph')}
+            state['effects'] = lib.captureOutputEffects()
         return state
 
     def collect(self):

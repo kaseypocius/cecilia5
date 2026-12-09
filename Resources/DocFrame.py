@@ -574,6 +574,7 @@ class ManualPanel_modules(ManualPanel):
                 count += 1
                 win = self.makePanel(os.path.join(self.root, key, key2))
                 self.AddSubPage(win, key2)
+        self.needToParse = False
         self.setStyle()
         self.getPage("Modules")
         wx.CallLater(100, self.AdjustSize)
@@ -616,64 +617,44 @@ class ManualPanel_modules(ManualPanel):
             if obj == "Modules":
                 if BUILD_RST:
                     create_modules_index()
-                panel.win = stc.StyledTextCtrl(panel, -1, size=(600, 480), style=wx.BORDER_SUNKEN)
-                panel.win.SetUseHorizontalScrollBar(False)
-                panel.win.SetUseVerticalScrollBar(False)
                 text = ""
                 for cat in _MODULE_CATEGORIES:
                     l = _CATEGORY_OVERVIEW[cat].splitlines()[1].replace('"', '').strip()
                     text += "# %s\n    %s\n" % (cat, l)
-                panel.win.SetText(_MODULES_TEXT + text)
+                content = _MODULES_TEXT + text
             elif obj in _MODULE_CATEGORIES:
                 if BUILD_RST:
                     create_category_index(obj, _CATEGORY_OVERVIEW[obj], self.files[obj])
-                panel.win = stc.StyledTextCtrl(panel, -1, size=(600, 480), style=wx.BORDER_SUNKEN)
-                panel.win.SetUseHorizontalScrollBar(False)
-                panel.win.SetUseVerticalScrollBar(False)
-                text = _CATEGORY_OVERVIEW[obj]
+                content = _CATEGORY_OVERVIEW[obj]
                 for file in self.files[obj]:
-                    text += "# %s\n" % file
+                    content += "# %s\n" % file
                     with open(os.path.join(self.root, obj, file), "r") as f:
                         t = f.read()
                         first = t.find('"""')
                         if first != -1:
                             newline = t.find("\n", first)
                             second = t.find('\n', newline + 2)
-                            text += t[newline + 1:second].replace('"', '')
-                            text += "\n"
-                panel.win.SetText(text)
+                            content += t[newline + 1:second].replace('"', '')
+                            content += "\n"
             elif os.path.isfile(obj):
                 with open(obj, "r") as f:
-                    text = f.read()
-                    first = text.find('"""')
+                    content = f.read()
+                    first = content.find('"""')
                     if first != -1:
-                        newline = text.find("\n", first)
-                        second = text.find('"""', newline)
-                        text = text[newline + 1:second]
+                        newline = content.find("\n", first)
+                        second = content.find('"""', newline)
+                        content = content[newline + 1:second]
                     else:
-                        text = '"Module not documented..."'
+                        content = '"Module not documented..."'
                     if BUILD_RST:
-                        create_module_doc_page(obj, text)
+                        create_module_doc_page(obj, content)
                 obj = os.path.split(obj)[1]
-                panel.win = stc.StyledTextCtrl(panel, -1, size=(600, 480), style=wx.BORDER_SUNKEN)
-                panel.win.SetUseHorizontalScrollBar(False)
-                panel.win.SetUseVerticalScrollBar(False)
-                panel.win.SetText(text)
             else:
                 var = eval(obj)
-                if isinstance(var, str):
-                    panel.win = stc.StyledTextCtrl(panel, -1, size=(600, 480), style=wx.BORDER_SUNKEN)
-                    panel.win.SetUseHorizontalScrollBar(False)
-                    panel.win.SetUseVerticalScrollBar(False)
-                    panel.win.SetText(var)
-                else:
-                    text = var.__doc__
-                    panel.win = stc.StyledTextCtrl(panel, -1, size=(600, 480), style=wx.BORDER_SUNKEN)
-                    panel.win.SetUseHorizontalScrollBar(False)
-                    panel.win.SetUseVerticalScrollBar(False)
-                    panel.win.SetText(text)
+                content = var if isinstance(var, str) else var.__doc__
 
-            panel.win.SaveFile(CeciliaLib.ensureNFD(os.path.join(DOC_PATH, obj)))
+            with open(CeciliaLib.ensureNFD(os.path.join(DOC_PATH, obj)), "w", encoding="utf-8") as out_f:
+                out_f.write(content)
         return panel
 
     def getPage(self, word):
@@ -901,6 +882,7 @@ class ManualPanel_api(ManualPanel):
         self.AddPage(win, "Example 1")
         win = self.makePanel("Example 2")
         self.AddPage(win, "Example 2")
+        self.needToParse = False
         self.getPage("Intro")
         wx.CallLater(100, self.AdjustSize)
 
@@ -935,24 +917,12 @@ class ManualPanel_api(ManualPanel):
             if obj == "Intro":
                 if BUILD_RST:
                     create_api_doc_index()
-                panel.win = stc.StyledTextCtrl(panel, -1, size=(600, 480), style=wx.BORDER_SUNKEN)
-                panel.win.SetUseHorizontalScrollBar(False)
-                panel.win.SetUseVerticalScrollBar(False)
-                panel.win.SetText(_INTRO_TEXT)
+                content = _INTRO_TEXT
             elif "Example" in obj:
-                panel.win = stc.StyledTextCtrl(panel, -1, size=(600, 480), style=wx.BORDER_SUNKEN)
-                panel.win.SetUseHorizontalScrollBar(False)
-                panel.win.SetUseVerticalScrollBar(False)
-                if "1" in obj:
-                    panel.win.SetText(_EXAMPLE_1)
-                elif "2" in obj:
-                    panel.win.SetText(_EXAMPLE_2)
+                content = _EXAMPLE_1 if "1" in obj else _EXAMPLE_2
             else:
                 var = eval(obj)
                 if isinstance(var, str):
-                    panel.win = stc.StyledTextCtrl(panel, -1, size=(600, 480), style=wx.BORDER_SUNKEN)
-                    panel.win.SetUseHorizontalScrollBar(False)
-                    panel.win.SetUseVerticalScrollBar(False)
                     if "Interface_API" in var:
                         if BUILD_RST:
                             create_interface_api_index()
@@ -965,17 +935,15 @@ class ManualPanel_api(ManualPanel):
                     else:
                         if BUILD_RST:
                             create_base_module_index()
-                    panel.win.SetText(var)
+                    content = var
                 else:
                     text = var.__doc__
                     if BUILD_RST:
                         create_api_doc_page(obj, text)
-                    panel.win = stc.StyledTextCtrl(panel, -1, size=(600, 480), style=wx.BORDER_SUNKEN)
-                    panel.win.SetUseHorizontalScrollBar(False)
-                    panel.win.SetUseVerticalScrollBar(False)
-                    panel.win.SetText(text.replace(">>> ", ""))
+                    content = text.replace(">>> ", "")
 
-            panel.win.SaveFile(CeciliaLib.ensureNFD(os.path.join(DOC_PATH, obj)))
+            with open(CeciliaLib.ensureNFD(os.path.join(DOC_PATH, obj)), "w", encoding="utf-8") as out_f:
+                out_f.write(content)
         return panel
 
     def getPage(self, word):

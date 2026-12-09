@@ -410,9 +410,7 @@ class Grapher(plot.PlotCanvas):
         self.draw()
 
     def checkForHistory(self, fromUndo=False):
-        if self._oldData != self._currentData:
-            self.addHistory(fromUndo)
-            self._oldData = self._currentData
+        self.addHistory(fromUndo)
 
     def addHistory(self, fromUndo=False):
         # Gesture snapshots live in the session history. Keep only the current
@@ -614,7 +612,6 @@ class Grapher(plot.PlotCanvas):
             x_label = ''
         gc = plot.PlotGraphics(lines, 'Title', x_label, '')
         self.Draw(gc, xAxis=(0, self.totaltime), yAxis=currentYrange)
-        self._currentData = self.getRawData()
 
     def OnLeave(self, event):
         self.curve = None

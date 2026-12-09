@@ -65,13 +65,15 @@ class Module(BaseModule):
         self.mul3 = DBToA(self.gain3, mul=self.onoffv3_value)
         self.mul4 = DBToA(self.gain4, mul=self.onoffv4_value)
         self.mul5 = DBToA(self.gain5, mul=self.onoffv5_value)
-        self.harm1 = Harmonizer(input=self.snd, transpo=self.transp1, feedback=self.fb, winsize=self._harmonizerWindow(self.winsize_value), mul=self.mul1*0.3)
-        self.harm2 = Harmonizer(input=self.snd, transpo=self.transp2, feedback=self.fb, winsize=self._harmonizerWindow(self.winsize_value), mul=self.mul2*0.3)
-        self.harm3 = Harmonizer(input=self.snd, transpo=self.transp3, feedback=self.fb, winsize=self._harmonizerWindow(self.winsize_value), mul=self.mul3*0.3)
-        self.harm4 = Harmonizer(input=self.snd, transpo=self.transp4, feedback=self.fb, winsize=self._harmonizerWindow(self.winsize_value), mul=self.mul4*0.3)
-        self.harm5 = Harmonizer(input=self.snd, transpo=self.transp5, feedback=self.fb, winsize=self._harmonizerWindow(self.winsize_value), mul=self.mul5*0.3)
+        offline = os.environ.get('CECILIA_OFFLINE_WORKER') == '1'
+        ws = self._harmonizerWindow(self.winsize_value)
+        self.harm1 = Harmonizer(input=self.snd, transpo=self.transp1, feedback=self.fb, winsize=ws, mul=self.mul1*0.3) if (not offline or self.onoffv1_value) else Sig(0)
+        self.harm2 = Harmonizer(input=self.snd, transpo=self.transp2, feedback=self.fb, winsize=ws, mul=self.mul2*0.3) if (not offline or self.onoffv2_value) else Sig(0)
+        self.harm3 = Harmonizer(input=self.snd, transpo=self.transp3, feedback=self.fb, winsize=ws, mul=self.mul3*0.3) if (not offline or self.onoffv3_value) else Sig(0)
+        self.harm4 = Harmonizer(input=self.snd, transpo=self.transp4, feedback=self.fb, winsize=ws, mul=self.mul4*0.3) if (not offline or self.onoffv4_value) else Sig(0)
+        self.harm5 = Harmonizer(input=self.snd, transpo=self.transp5, feedback=self.fb, winsize=ws, mul=self.mul5*0.3) if (not offline or self.onoffv5_value) else Sig(0)
         self.harms = self.harm1+self.harm2+self.harm3+self.harm4+self.harm5
-        self.drydel = Delay(self.snd, delay=self._harmonizerWindow(self.winsize_value)*0.5)
+        self.drydel = Delay(self.snd, delay=ws*0.5, maxdelay=ws*0.5 + 4.0 / self.sr if offline else 0.5)
         self.deg = Interp(self.drydel, self.harms, self.drywet, mul=self.env)
 
         self.osc = Sine(10000,mul=.1)

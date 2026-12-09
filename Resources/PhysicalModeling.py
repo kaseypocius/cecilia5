@@ -35,7 +35,7 @@ def string_modes(excitation, pitch, damping, pick, stiffness, sympathetic, chann
     main = Interp(string, stiff, stiffness)
     bridge = ButHP(main, freq=pitch, mul=0.25)
     octave = Waveguide(bridge, freq=2.003 * pitch, dur=0.65 * damping,
-                       minfreq=STRING_MINIMUM, mul=sympathetic)
+                       minfreq=2.003 * STRING_MINIMUM, mul=sympathetic)
     return Mix([main, octave], voices=channels, mul=mul)
 
 

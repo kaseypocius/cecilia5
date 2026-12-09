@@ -69,10 +69,14 @@ class Module(BaseModule):
         self.toDelays = Interp(self.prefilt, self.snd, interp=self.filtChoice)
         self.jit = Randi(min=1-self.jitamp, max=1+self.jitamp, freq=self.jitspeed, mul=[1]*4)
         self.reportPreparation("Allocating delay buffers")
+        fixed1 = self._offline_fixed_values("del1l", "del1r", "jitamp")
+        cap1 = min(10.0, max(fixed1[0], fixed1[1]) * (1.0 + fixed1[2]) + 4.0 / self.sr) if fixed1 is not None else 10.0
+        fixed2 = self._offline_fixed_values("del2l", "del2r", "jitamp")
+        cap2 = min(10.0, max(fixed2[0], fixed2[1]) * (1.0 + fixed2[2]) + 4.0 / self.sr) if fixed2 is not None else 10.0
         self.delay1 = Delay(self.toDelays, delay=[self.del1l*self.jit[0],self.del1r*self.jit[1]], 
-                            feedback=self.del1f, maxdelay=10, mul=DBToA(self.del1m))
+                            feedback=self.del1f, maxdelay=cap1, mul=DBToA(self.del1m))
         self.delay2 = Delay(self.toDelays, delay=[self.del2l*self.jit[2],self.del2r*self.jit[3]], 
-                            feedback=self.del2f, maxdelay=10, mul=DBToA(self.del2m))
+                            feedback=self.del2f, maxdelay=cap2, mul=DBToA(self.del2m))
         self.dels = self.delay1+self.delay2
         self.postfilt = Biquadx(self.dels, freq=self.filter, q=self.filterq, type=self.filttype_index, stages=2, mul=0.25)
         self.toOuts = Interp(self.dels, self.postfilt, interp=self.filtChoice)

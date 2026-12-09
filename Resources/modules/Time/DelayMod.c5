@@ -58,7 +58,13 @@ class Module(BaseModule):
         self.ampl = DBToA(self.gainl)
         self.ampr = DBToA(self.gainr)
         self.reportPreparation("Allocating delay buffers")
-        self.delay = Delay(self.snd, delay=[self.dell*self.lfol,self.delr*self.lfor], feedback=self.fb, maxdelay=20, mul=[self.ampl, self.ampr])
+        fixed = self._offline_fixed_values("dell", "delr", "depthl", "depthr")
+        if fixed is not None:
+            dell, delr, depthl, depthr = fixed
+            cap = min(15.1, max(dell * (1.0 + depthl), delr * (1.0 + depthr)) + 4.0 / self.sr)
+        else:
+            cap = 15.1
+        self.delay = Delay(self.snd, delay=[self.dell*self.lfol,self.delr*self.lfor], feedback=self.fb, maxdelay=cap, mul=[self.ampl, self.ampr])
         self.out = Interp(self.snd, self.delay, self.drywet, mul=self.env*0.5)
 
     def wavel(self, index, value):

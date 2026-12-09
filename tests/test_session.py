@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from Resources.Session import (ChainSession, ModuleInstance, active_instance,
-                               bind_instance, instance_context, read_session,
+                               bind_instance, instance_context, normalize_snapshot, read_session,
                                write_session, mix_signals, serial_routing)
 
 
@@ -18,6 +18,19 @@ def module(inputs=None, metadata=None):
 
 
 class SessionTests(unittest.TestCase):
+    def test_snapshot_normalizes_legacy_json_types_and_detaches_curves(self):
+        state = {'userGraph': {7: {'data': [(0, 1 / 3), (1, 1.0)], 'curved': True}}, None: 'legacy'}
+        snapshot = normalize_snapshot(state)
+        self.assertEqual(snapshot, {'userGraph': {'7': {'data': [[0, 0.333333333333], [1, 1.0]],
+                                                         'curved': True}}, 'null': 'legacy'})
+        snapshot['userGraph']['7']['data'][0][1] = 0
+        self.assertEqual(state['userGraph'][7]['data'][0], (0, 1 / 3))
+        for invalid in (float('inf'), {float('nan'): 0}):
+            with self.assertRaises(ValueError):
+                normalize_snapshot(invalid)
+        with self.assertRaises(TypeError):
+            normalize_snapshot({'signal': object()})
+
     def test_duplicate_modules_have_independent_ids_and_state(self):
         first, second = module(), module()
         first.state['userInputs']['snd'] = {'path': 'first.wav'}

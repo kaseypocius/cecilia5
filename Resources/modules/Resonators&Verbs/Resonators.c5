@@ -73,7 +73,19 @@ class Module(BaseModule):
         self.freqs = MToF(self.frs, mul=self.off_transpo)
         self.all_freqs = self.freqs*self.rf
         self.reportPreparation("Allocating waveguide resonators")
-        self.wgs = Waveguide(input=self.snd*0.05, freq=self.all_freqs, dur=60*self.fb, minfreq=20, mul=self.ra*self.defamp)
+        fixed = self._offline_fixed_values("offset", "rnddelamp",
+                                           "voice1", "voice2", "voice3", "voice4",
+                                           "voice5", "voice6", "voice7", "voice8")
+        if fixed is not None:
+            offset_cents, rnddelamp, *notes = fixed
+            scale = (2.0 ** (offset_cents / 1200.0)) * max(0.0, 1.0 - rnddelamp) * 0.98
+            ceiling = self.sr * 0.45
+            voice_mins = [max(20.0, min(ceiling, 440.0 * (2.0 ** ((note - 69.0) / 12.0)) * scale))
+                          for note in notes]
+            minfreq = self.duplicate(voice_mins, chnls)
+        else:
+            minfreq = 20
+        self.wgs = Waveguide(input=self.snd*0.05, freq=self.all_freqs, dur=60*self.fb, minfreq=minfreq, mul=self.ra*self.defamp)
         self.deg = Interp(self.snd, self.wgs.mix(chnls), self.drywet, mul=self.env)
 
         self.osc = Sine(10000,mul=.1)

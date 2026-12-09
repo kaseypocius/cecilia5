@@ -21,6 +21,19 @@ class RenderMemoryTests(unittest.TestCase):
             slot['mode']=1
             self.assertEqual(estimate_snapshot_memory(snap,64),256*MIB)
 
+    def test_shipped_read_only_mono_table_is_counted_once(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = str(Path(folder) / 'mono.wav')
+            with AudioWriter(path, 1000, 1, 1000) as writer:
+                writer.write(np.zeros((1000, 1)))
+            slot = {'path': path, 'type': 'cfilein', 'offtable': .25}
+            module = {'module_path': 'Synthesis/WaveScanSynth.c5', 'builtin': True,
+                      'settings': {'userInputs': {'table': slot}}}
+            snap = {'modules': [module]}
+            self.assertEqual(estimate_snapshot_memory(snap, 64), 256*MIB + 2*750*4)
+            module['builtin'] = False
+            self.assertEqual(estimate_snapshot_memory(snap, 64), 256*MIB + 2*750*64*4)
+
     def test_worker_count_respects_largest_job_and_budget(self):
         self.assertEqual(worker_limit([3*1024**3],8,10*1024**3),3)
         self.assertEqual(worker_limit([256*MIB],4,10*1024**3),4)
@@ -489,6 +502,143 @@ class SerializedAutoRenderTests(unittest.TestCase):
                 result=OfflineRenderManager(RenderSettings(num_threads=6,accel_mode='auto')).run_blocking([job])
         self.assertEqual((result.completed,result.failed),(1,0),job.error)
         self.assertEqual(calls,['render'])
+
+
+class WholeCodebaseMemoryOptimizationTests(unittest.TestCase):
+    def test_headless_worker_skips_wx_and_embedded_images(self):
+        import subprocess, sys
+        root = Path(__file__).resolve().parents[1]
+        env = {**os.environ, 'HOME': '/tmp', 'CECILIA_OFFLINE_WORKER': '1', 'PYO_GUI_WX': '0'}
+        code = (
+            'import sys\n'
+            'from Resources import CeciliaLib, audio, OfflineRender\n'
+            "assert 'wx' not in sys.modules, 'wx imported in headless worker'\n"
+            "assert 'Resources.images' not in sys.modules, 'images imported in headless worker'\n"
+        )
+        proc = subprocess.run([sys.executable, '-B', '-c', code], cwd=root, env=env, capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+
+    @unittest.skipUnless(os.environ.get('CECILIA_DSP_TESTS') == '1', 'Enable native DSP tests')
+    def test_convolution_reverb_mono_ir_scales_linearly_not_quadratically(self):
+        import subprocess, sys
+        root = Path(__file__).resolve().parents[1]
+        code = f"""
+import os, sys, tempfile, numpy as np
+from pathlib import Path
+os.environ['HOME'] = '/tmp'
+os.environ['CECILIA_OFFLINE_WORKER'] = '1'
+os.environ['PYO_GUI_WX'] = '0'
+sys.path.insert(0, {str(root)!r})
+sys.path.insert(0, {str(root / 'tests')!r})
+from check_all_modules import snapshot
+from Resources.AudioFileIO import AudioReader, AudioWriter
+from Resources.OfflineRender import _HeadlessRenderWorker
+from Resources.Session import ChainSession, instance_context
+from pyo import Server
+
+with tempfile.TemporaryDirectory() as tmp:
+    folder = Path(tmp)
+    sr = 44100
+    ir = folder / 'ir_mono.wav'
+    imp = np.zeros((2048, 1), dtype=np.float32); imp[0, 0] = 1.0
+    with AudioWriter(ir, sr, 1, len(imp)) as w:
+        w.write(imp)
+    peaks = []
+    for ch in (2, 4):
+        src = folder / f'src_{{ch}}.wav'
+        t = np.arange(4410, dtype=np.float32) / sr
+        with AudioWriter(src, sr, ch, len(t)) as w:
+            w.write(np.column_stack([0.25 * np.sin(2*np.pi*330*t) for _ in range(ch)]))
+        snap = snapshot(Path({str(root / 'Resources/modules/Resonators&Verbs/ConvolutionReverb.c5')!r}), src)
+        snap['output'].update(totalTime=0.1, nchnls=ch, sr=sr)
+        snap['modules'][0]['settings']['userInputs']['impulse']['path'] = str(ir)
+        snap['modules'][0]['settings']['userSliders']['drywet'] = [1.0, 0]
+        w = _HeadlessRenderWorker(lambda e: None)
+        srv = Server(sr=sr, nchnls=ch, buffersize=256, duplex=0, audio='offline').boot()
+        w.srv_shell.server = srv
+        w.CeciliaLib.setVar('sr', sr)
+        w.CeciliaLib.setVar('nchnls', ch)
+        w.CeciliaLib.setVar('totalTime', 0.1)
+        inst = w.srv_shell.compileModule(snap['modules'][0]['module_path'], True, 'a')
+        w._populate_module_state(inst, snap['modules'][0], 0.1, is_first=True, output_cfg=snap['output'])
+        chain = ChainSession()
+        chain.modules = [inst]
+        chain.source_id = 'a'
+        chain.source_ids = ['a']
+        chain.output_connections = ['a']
+        chain.selected_id = 'a'
+        w.CeciliaLib.session = chain
+        with instance_context(inst):
+            w.srv_shell.loadModule(inst.module_class)
+        assert len(w.srv_shell.runtimeModules) == 1
+        mod = w.srv_shell.runtimeModules[0]
+        assert len(mod.verb._base_objs) == ch, f'Expected {{ch}} convolvers, got {{len(mod.verb._base_objs)}}'
+        w.srv_shell.cleanup_module()
+        srv.shutdown()
+        out = folder / f'out_{{ch}}.wav'
+        w.render_snapshot({{'job_id': 'c', 'snapshot': snap, 'output_path': str(out), 'sr': sr, 'nchnls': ch,
+                            'buffersize': 256, 'audio_file_type': 'wav', 'samp_size': 3, 'global_fade': 0.0}})
+        with AudioReader(out) as r:
+            peaks.append(float(np.max(np.abs(r.read(r.info.frames)))))
+    assert abs(peaks[0] - peaks[1]) < 1e-4, f'Mono IR gain drifted across channel counts: {{peaks}}'
+"""
+        proc = subprocess.run([sys.executable, '-B', '-c', code], capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+
+    @unittest.skipUnless(os.environ.get('CECILIA_DSP_TESTS') == '1', 'Enable native DSP tests')
+    def test_feedback_cycle_modules_release_all_pyo_streams_on_cleanup(self):
+        import subprocess, sys
+        root = Path(__file__).resolve().parents[1]
+        for mod in ('Synthesis/BucketBrigadeDevice.c5', 'Pitch/FreqShift.c5', 'Resonators&Verbs/MatrixReverb.c5'):
+            with self.subTest(module=mod):
+                code = f"""
+import gc, os, sys, tempfile, numpy as np
+from pathlib import Path
+os.environ['HOME'] = '/tmp'
+os.environ['CECILIA_OFFLINE_WORKER'] = '0'
+os.environ['PYO_GUI_WX'] = '0'
+sys.path.insert(0, {str(root)!r})
+sys.path.insert(0, {str(root / 'tests')!r})
+from check_all_modules import snapshot
+from Resources.AudioFileIO import AudioWriter
+from Resources.OfflineRender import _HeadlessRenderWorker
+from Resources.Session import ChainSession, instance_context
+from pyo import Server
+
+with tempfile.TemporaryDirectory() as tmp:
+    src = Path(tmp) / 'in.wav'
+    t = np.arange(4410, dtype=np.float32) / 44100
+    with AudioWriter(src, 44100, 2, len(t)) as w:
+        w.write(np.column_stack((0.2 * np.sin(2*np.pi*220*t), 0.2 * np.sin(2*np.pi*330*t))))
+    snap = snapshot(Path({str(root / 'Resources/modules' / mod)!r}), src)
+    snap['output'].update(totalTime=0.1, nchnls=2, sr=44100)
+    w = _HeadlessRenderWorker(lambda e: None)
+    w.CeciliaLib.setVar('sr', 44100)
+    w.CeciliaLib.setVar('nchnls', 2)
+    w.CeciliaLib.setVar('totalTime', 0.1)
+    srv = Server(sr=44100, nchnls=2, buffersize=256, duplex=0, audio='offline').boot()
+    w.srv_shell.server = srv
+    for _ in range(2):
+        inst = w.srv_shell.compileModule(snap['modules'][0]['module_path'], True, 'a')
+        w._populate_module_state(inst, snap['modules'][0], 0.1, is_first=True, output_cfg=snap['output'])
+        chain = ChainSession()
+        chain.modules = [inst]
+        chain.source_id = 'a'
+        chain.source_ids = ['a']
+        chain.output_connections = ['a']
+        chain.selected_id = 'a'
+        w.CeciliaLib.session = chain
+        with instance_context(inst):
+            w.srv_shell.loadModule(inst.module_class)
+        assert len(w.srv_shell.runtimeModules) == 1
+        assert srv.getNumberOfStreams() > 0, 'Module did not instantiate any pyo streams'
+        w.srv_shell.cleanup_module()
+        gc.collect()
+        assert srv.getNumberOfStreams() == 0, f'Leaked {{srv.getNumberOfStreams()}} streams'
+    srv.shutdown()
+"""
+                proc = subprocess.run([sys.executable, '-B', '-c', code], capture_output=True, text=True)
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
 
 
 if __name__=='__main__':

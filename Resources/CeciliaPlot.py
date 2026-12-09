@@ -290,8 +290,17 @@ class PolyMarker(PolyPoints):
         """
 
         PolyPoints.__init__(self, points, attr)
-        self.circleBitmap = GetCircleBitmap(6, 6, "#000000", "#000000")
-        self.circleBitmapSel = GetCircleBitmap(8, 8, "#EEEEEE", "#000000")
+        marker = self.attributes.get('marker')
+        if marker in ('bmp', 'bmpsel'):
+            if getattr(PolyMarker, '_circle_bitmap_cache', None) is None:
+                PolyMarker._circle_bitmap_cache = (
+                    GetCircleBitmap(6, 6, "#000000", "#000000"),
+                    GetCircleBitmap(8, 8, "#EEEEEE", "#000000"),
+                )
+            self.circleBitmap, self.circleBitmapSel = PolyMarker._circle_bitmap_cache
+        else:
+            self.circleBitmap = None
+            self.circleBitmapSel = None
 
     def draw(self, gc, coord=None):
         colour = self.attributes['colour']
@@ -1048,7 +1057,13 @@ class PlotCanvas(wx.Panel):
         dc.SetBrush(wx.Brush(self._backColour))
         dc.DrawRectangle(0, 0, size[0], size[1])
         ptx, pty, rectWidth, rectHeight = self._point2ClientCoord(p1, p2)
-        if self._background_bitmap is not None and CeciliaLib.getVar("graphTexture"):
+        if CeciliaLib.getVar("graphTexture"):
+            if self._background_bitmap is None:
+                bg = CeciliaLib.getVar("ICON_GRAPHER_BACKGROUND")
+                if bg is None:
+                    bg = ICON_GRAPHER_BACKGROUND.GetBitmap()
+                    CeciliaLib.setVar("ICON_GRAPHER_BACKGROUND", bg)
+                self._background_bitmap = bg
             # Axis labels can change the plot rectangle without resizing the
             # canvas. Cache the texture by the rectangle actually being drawn.
             texture_size = (int(rectWidth), int(rectHeight))

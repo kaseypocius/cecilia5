@@ -1,5 +1,13 @@
 # Changes #
 
+## Wide audio inputs and batch render memory — December 8, 2026
+
+Shipped read-only file-table modules share mono samples across output channels.
+Convolve loads its two source excerpts, and ConvolutionReverb loads impulse
+responses directly through its convolution engine. Folder renders share
+automation across jobs, and session capture normalizes widget state in one
+traversal. [Memory measurements and verification](tests/README.md#wide-audio-and-session-memory)
+
 ## Mosaïque and offline render memory — December 8, 2026
 
 Mosaïque limits conversion buffers when packing wide audio banks and builds

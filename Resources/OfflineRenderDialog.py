@@ -1065,7 +1065,9 @@ class OfflineRenderDialog(wx.Frame):
             self.chk_export_stems.Enable(False)
             return
         try:
-            snap = CeciliaLib.captureSession()
+            graph = CeciliaLib.session
+            snap = dict(graph.routing_snapshot(), modules=[{'id': module.id, 'module_path': module.path}
+                                                           for module in graph.modules])
             branches = disjoint_output_branches(snap)
         except Exception:
             branches = None
@@ -1585,7 +1587,8 @@ class OfflineRenderDialog(wx.Frame):
                 stem_name = os.path.splitext(os.path.basename(fpath))[0]
                 try:
                     fsnap = apply_sound_to_snapshot(
-                        base_snap, fpath, input_name=input_name, use_sound_dur=use_snd_dur
+                        base_snap, fpath, input_name=input_name, use_sound_dur=use_snd_dur,
+                        share_unchanged=True,
                     )
                 except Exception as exc:
                     CeciliaLib.showErrorDialog("Batch Input Error", str(exc))
@@ -1866,6 +1869,7 @@ class OfflineRenderDialog(wx.Frame):
     def _apply_complete_ui(self, summary: RenderSummary):
         if not self:
             return
+        self._manager = None
         self._set_controls_rendering(False)
         n_threads = int(self.choice_threads.GetStringSelection() or 4)
         self.worker_lanes.set_thread_count(n_threads)

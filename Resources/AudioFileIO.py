@@ -12,6 +12,24 @@ import numpy as np
 
 BLOCK_SAMPLES = 262144  # 2 MiB per float64 audio block, regardless of channel count.
 
+# These shipped modules only read their file tables. Their mono channel
+# replicas can point to the same native samples.
+SHARED_MONO_TABLE_INPUTS = {
+    'BeatMaker': 'snd',
+    'FeedbackLooper': 'snd',
+    'Granulator': 'sndtable',
+    'LooperBank': 'snd',
+    'LooperMod': 'snd',
+    'MultiBandBeatMaker': 'snd',
+    'Particle': 'sndtable',
+    'Pelletizer': 'sndtable',
+    'PitchLooper': 'snd',
+    'StochGrains2': 'snd',
+    'Stutterer': 'table',
+    'UltimateGrainer': 'sndtable',
+    'WaveScanSynth': 'table',
+}
+
 
 class _Info(ctypes.Structure):
     _fields_ = [('frames', ctypes.c_int64), ('samplerate', ctypes.c_int),

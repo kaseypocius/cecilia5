@@ -269,6 +269,31 @@ class OfflineEngineTests(unittest.TestCase):
     def test_offline_engine_scenarios(self):
         run_tests()
 
+    def test_folder_jobs_share_automation_with_independent_sound_inputs(self):
+        from Resources.AudioFileIO import AudioWriter
+
+        with tempfile.TemporaryDirectory() as folder:
+            sounds = [str(Path(folder) / f'{i}.wav') for i in (1, 2)]
+            for path, frames in zip(sounds, (1000, 2000)):
+                with AudioWriter(path, 1000, 1, frames) as writer:
+                    writer.write(np.zeros((frames, 1)))
+            snap = base_single_snapshot(BRICKWALL)
+            settings = snap['modules'][0]['settings']
+            settings['userInputs'] = {'snd': {'path': 'original.wav', 'type': 'csampler'}}
+            graph = {'env': {'data': [[0, .3], [1, .9]]}}
+            settings['userGraph'] = graph
+            first, second = [apply_sound_to_snapshot(snap, sound, use_sound_dur=True, share_unchanged=True)
+                             for sound in sounds]
+            for item, path, duration in zip((first, second), sounds, (1, 2)):
+                prepared = item['modules'][0]['settings']
+                self.assertIs(prepared['userGraph'], graph)
+                self.assertEqual(prepared['userInputs']['snd']['path'], path)
+                self.assertEqual(item['output']['totalTime'], duration)
+            self.assertEqual(settings['userInputs']['snd']['path'], 'original.wav')
+            isolated = apply_sound_to_snapshot(snap, sounds[0], use_sound_dur=True)
+            self.assertEqual(isolated, first)
+            self.assertIsNot(isolated['modules'][0]['settings']['userGraph'], graph)
+
 
 if __name__ == "__main__":
     unittest.main()

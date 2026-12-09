@@ -15,13 +15,17 @@ You should have received a copy of the GNU General Public License
 along with Cecilia 5.  If not, see <http://www.gnu.org/licenses/>.
 """
 
-import wx
 import gc, os, math, copy, time, traceback
+if os.environ.get("CECILIA_OFFLINE_WORKER") != "1":
+    import wx
+else:
+    wx = None
 import Resources.CeciliaLib as CeciliaLib
 from .constants import *
 from .API_interface import *
 from .Polyphony import HASEGAWA_POPUPS, hasegawa_spread
 from .Session import ModuleInstance, bind_instance, builtin_module_path, instance_context
+from .AudioFileIO import SHARED_MONO_TABLE_INPUTS
 from . import MosaiqueBridge, MosaiqueCorpus, MosaiqueGranular, MosaiqueSource
 from . import PhysicalModeling, SinusoidalAnalysis, Spatial, Wavetable
 
@@ -42,11 +46,7 @@ class CeciliaFilein:
         offset = filein.getOffset()
         mode = filein.getMode()
         if mode == 0:
-            snd_chnls = info['nchnls' + self.name]
-            if snd_chnls == 1:
-                path = [info['path'] for i in range(chnls)]
-            else:
-                path = info['path']
+            path = parent._fileinPaths(name)
             self.table = parent._loadInputTable(name, path, info["off" + self.name])
         else:
             self.table = NewTable(length=offset, chnls=chnls, feedback=0.0)
@@ -856,6 +856,19 @@ class BaseModule:
         self._metro = Metro(.06).play(dur=self.totalTime, delay=analysis)
         self._updater = TrigFunc(self._metro, self._updateWidgets).play(dur=self.totalTime, delay=analysis)
 
+    def _offline_fixed_values(self, *names):
+        """Return fixed slider values in a headless offline render, or None if live/automated."""
+        if os.environ.get('CECILIA_OFFLINE_WORKER') != '1':
+            return None
+        sliders = {slider.getName(): slider for slider in CeciliaLib.getVar('userSliders')}
+        values = []
+        for name in names:
+            slider = sliders.get(name)
+            if slider is None or slider.getPlay() or slider.getWithMidi() or slider.getWithOSC():
+                return None
+            values.append(slider.getValue())
+        return tuple(values)
+
     def _offline_delay_max_seconds(self, maximum, *names):
         """Use compact buffers only for fixed controls in a headless render."""
         if os.environ.get('CECILIA_OFFLINE_WORKER') != '1':
@@ -870,6 +883,12 @@ class BaseModule:
         from .RenderMemory import delay_buffer_seconds
         return delay_buffer_seconds(maximum, values, self.sr)
 
+    def _offline_fft_delay_cap(self, size):
+        """Cap dry-alignment Delay to the active FFT window in headless offline renders."""
+        if os.environ.get('CECILIA_OFFLINE_WORKER') == '1':
+            return (int(size) + 4) / self.sr
+        return MAX_FFT_SIZE / self.sr
+
     ###### Public methods ######
     def getFileinSource(self, name):
         """Return a file input's path and starting offset in seconds without loading its audio."""
@@ -879,11 +898,27 @@ class BaseModule:
     def reportPreparation(self, detail, fraction=None):
         """Report an offline setup step. Real-time playback needs no progress display."""
 
+    def _fileinPaths(self, name):
+        info = CeciliaLib.getVar('userInputs')[name]
+        path = info['path']
+        return [path] * self.nchnls if info['nchnls' + name] == 1 else path
+
     def _loadInputTable(self, name, path, offset):
         label = next((widget['label'] for widget in CeciliaLib.getVar('interfaceWidgets')
                       if widget['name'] == name), name)
         self.reportPreparation(f"Loading {label}")
-        table = SndTable(path, start=offset)
+        module = CeciliaLib.getVar('currentModuleName')
+        if (isinstance(path, list) and len(path) > 1 and CeciliaLib.getVar('builtinModule')
+                and SHARED_MONO_TABLE_INPUTS.get(module) == name):
+            table = SndTable(path[0], start=offset)
+            # pyo readers expand over _base_objs. Preserve the logical stream
+            # count and file metadata while sharing the read-only native table.
+            table._base_objs *= len(path)
+            table._path = path
+            table._size = [table._size] * len(path)
+            table._dur = [table._dur] * len(path)
+        else:
+            table = SndTable(path, start=offset)
         self.reportPreparation(f"Preparing {CeciliaLib.getVar('currentModuleName')}")
         return table
 
@@ -1493,7 +1528,6 @@ class CeciliaDelayPlugin(CeciliaPlugin):
             inter = 0
         else:
             inter = 1
-        self.gain = DBToA(self.sig3())
         self.delaytime = SigTo(self.sig1(), time=.1, init=.1)
         self.delay = Delay(self.input, delay=self.delaytime, feedback=self.sig2())
         self.delaymix = Interp(self.input, self.delay, self.sig3())
@@ -1507,7 +1541,7 @@ class CeciliaFlangePlugin(CeciliaPlugin):
         else:
             inter = 1
         self.lfo = Sine(freq=self.sig2(), mul=self.sig1() * 0.005, add=0.005)
-        self.delay = Delay(self.input, delay=self.lfo, feedback=self.sig3())
+        self.delay = Delay(self.input, delay=self.lfo, feedback=self.sig3(), maxdelay=0.02)
         self.delaymix = self.delay + self.input
         self.out = Interp(self.input, self.delaymix, inter)
 

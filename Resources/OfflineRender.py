@@ -445,8 +445,10 @@ def apply_sound_to_snapshot(
     input_name: Optional[str] = None,
     module_id: Optional[str] = None,
     use_sound_dur: bool = False,
+    *,
+    share_unchanged: bool = False,
 ) -> Dict[str, Any]:
-    """Return a new session snapshot with `sound_path` loaded into the target input."""
+    """Apply a sound input. Folder jobs may share immutable session settings."""
     from pyo import sndinfo
 
     info = sndinfo(sound_path)
@@ -454,23 +456,31 @@ def apply_sound_to_snapshot(
         raise ValueError(f"Unsupported or unreadable audio file: {sound_path}")
     nsamps, dur, sr, chnls, _fmt, _bits = info
 
-    snap = copy.deepcopy(snapshot)
-    if not snap.get("modules"):
+    snap = dict(snapshot) if share_unchanged else copy.deepcopy(snapshot)
+    modules = snap.get("modules")
+    if not modules:
         return snap
 
-    source_ids = snap.get("source_ids") or [snap["modules"][0]["id"]]
+    source_ids = snap.get("source_ids") or [modules[0]["id"]]
     target_mod_id = module_id or snap.get("source_id") or source_ids[0]
-    mod_entry = next((m for m in snap["modules"] if m["id"] == target_mod_id), snap["modules"][0])
-    user_inputs = mod_entry.setdefault("settings", {}).setdefault("userInputs", {})
+    target_index = next((i for i, entry in enumerate(modules) if entry["id"] == target_mod_id), 0)
+    mod_entry = modules[target_index]
+    user_inputs = mod_entry.get("settings", {}).get("userInputs", {})
     if not user_inputs:
         raise ValueError(f"Module '{os.path.basename(mod_entry['module_path'])}' has no sound inputs.")
 
     audio_inputs = [name for name, slot in user_inputs.items() if slot.get('file_type') != 'json']
     if not audio_inputs or (input_name in user_inputs and input_name not in audio_inputs):
         raise ValueError(f"Module '{os.path.basename(mod_entry['module_path'])}' needs an audio input for this batch.")
+    if share_unchanged:
+        user_inputs = dict(user_inputs)
+        modules = list(modules)
+        modules[target_index] = dict(mod_entry, settings=dict(mod_entry["settings"], userInputs=user_inputs))
+        snap["modules"] = modules
     target_inputs = [input_name] if input_name in audio_inputs else audio_inputs[:1]
     for name in target_inputs:
-        slot = user_inputs[name]
+        slot = user_inputs[name].copy() if share_unchanged else user_inputs[name]
+        user_inputs[name] = slot
         prev_off = float(slot.get("off" + name, 0.0) or 0.0)
         slot["path"] = os.path.abspath(sound_path)
         slot["mode"] = 0
@@ -491,7 +501,7 @@ def apply_sound_to_snapshot(
             slot["loopOut"] = loop_out
 
     if use_sound_dur and dur > 0:
-        snap["output"]["totalTime"] = float(dur)
+        snap["output"] = dict(snap["output"], totalTime=float(dur))
 
     return snap
 
@@ -1708,29 +1718,6 @@ class _HeadlessRenderWorker:
         if destination != path and not keep_source:
             os.remove(path)
 
-    def _read_audio_channels(self, path: str, sr: int, nchnls: int) -> np.ndarray:
-        """Read an audio file into `(avail_chnls, frames)` float64 without dangling C memoryviews."""
-        fast = _read_wav_float64(path)
-        if fast is not None:
-            return fast
-        from pyo import SndTable
-
-        srv = self.srv_shell.server
-        if srv.getIsBooted():
-            srv.shutdown()
-        srv.reinit(sr=sr, nchnls=nchnls, buffersize=512, duplex=0, audio="offline")
-        srv.boot()
-        try:
-            tbl = SndTable(path)
-            avail_ch = len(tbl)
-            ch_arrays = [np.array(tbl[ch].getTable(), dtype=np.float64) for ch in range(avail_ch)]
-            del tbl
-            gc.collect()
-            return np.vstack(ch_arrays)
-        finally:
-            if srv.getIsBooted():
-                srv.shutdown()
-
     def stitch_time_chunks(self, spec: Dict[str, Any]) -> Dict[str, Any]:
         """Stitch overlap-crossfaded time chunks into final output file with exact sample alignment."""
         from .constants import AUDIO_FILE_FORMATS
@@ -1845,6 +1832,9 @@ class _HeadlessRenderWorker:
         srv = self.srv_shell.server
 
         temp_mixed_wav = None
+        rendered_path = None
+        stem_reader = None
+        master_ok = False
         try:
             from contextlib import ExitStack
             from .AudioFileIO import AudioReader, AudioWriter, BLOCK_SAMPLES
@@ -1915,21 +1905,33 @@ class _HeadlessRenderWorker:
             reporter.begin_audio()
             srv.start()
             reporter.stage("finalizing", "Finishing master mix")
+            peak_amp = reporter.max_peak_amp
+            master_ok = True
+        finally:
             if srv.getIsStarted():
-                srv.stop()
+                try:
+                    srv.stop()
+                except Exception:
+                    pass
             stem_reader = None
-            self.srv_shell.cleanup_module()
+            try:
+                self.srv_shell.cleanup_module()
+            except Exception:
+                pass
+            self.srv_shell.out = None
+            self.srv_shell.output = None
+            self.srv_shell.globalamp = None
             gc.collect()
             if srv.getIsBooted():
-                srv.shutdown()
-            peak_amp = reporter.max_peak_amp
-        finally:
-            if srv.getIsBooted():
-                gc.collect()
                 srv.shutdown()
             if temp_mixed_wav and os.path.exists(temp_mixed_wav):
                 try:
                     os.remove(temp_mixed_wav)
+                except OSError:
+                    pass
+            if not master_ok and rendered_path and os.path.exists(rendered_path):
+                try:
+                    os.remove(rendered_path)
                 except OSError:
                     pass
 
@@ -1966,19 +1968,21 @@ def worker_main(argv: Optional[List[str]] = None) -> int:
     emit({"type": "ready"})
 
     for raw_line in sys.stdin:
-        line = raw_line.strip()
-        if not line:
+        if raw_line.isspace():
             continue
         try:
-            msg = json.loads(line)
+            msg = json.loads(raw_line)
         except Exception as exc:
             emit({"type": "error", "job_id": "", "error": f"Invalid JSON command: {exc}"})
             continue
+        finally:
+            del raw_line
 
         cmd = msg.get("cmd")
         if cmd == "quit":
             break
         job_id = msg.get("spec", {}).get("job_id", "")
+        res = None
         try:
             if cmd == "render":
                 res = worker.render_snapshot(msg["spec"])
@@ -1999,6 +2003,12 @@ def worker_main(argv: Optional[List[str]] = None) -> int:
                 "user_facing": isinstance(exc, (MemoryError, ValueError, OSError)),
                 "traceback": traceback.format_exc(),
             })
+        finally:
+            res = None
+            del msg
+            if getattr(worker.CeciliaLib, "session", None) is not None:
+                worker.CeciliaLib.session.clear(reset_history=True)
+            gc.collect()
 
     return 0
 
@@ -2025,6 +2035,7 @@ class _SubprocessWorkerHandle:
         env = os.environ.copy()
         env["PYTHONUNBUFFERED"] = "1"
         env["CECILIA_OFFLINE_WORKER"] = "1"
+        env["PYO_GUI_WX"] = "0"
         existing_pp = env.get("PYTHONPATH", "")
         env["PYTHONPATH"] = project_root + (os.pathsep + existing_pp if existing_pp else "")
         if getattr(sys, "frozen", False):
@@ -2106,8 +2117,8 @@ class _SubprocessWorkerHandle:
                 self._start()
 
             assert self._proc is not None and self._proc.stdin is not None
-            payload = json.dumps({"cmd": cmd, "spec": spec}, allow_nan=False) + "\n"
-            self._proc.stdin.write(payload)
+            self._proc.stdin.write(json.dumps({"cmd": cmd, "spec": spec}, allow_nan=False))
+            self._proc.stdin.write("\n")
             self._proc.stdin.flush()
 
             last_memory_check = 0.0
@@ -2730,7 +2741,7 @@ class OfflineRenderManager:
                     # Every worker replays the same graph and exports its own
                     # output node. Serialize one shared snapshot into each worker.
                     output = dict(job.snapshot["output"], plugins={}, userGraph={}, gainSlider=0.0)
-                    context_snapshot = copy.deepcopy(dict(job.snapshot, output=output))
+                    context_snapshot = dict(job.snapshot, output=output)
                     for b_i, (b_lbl, output_id, _, b_muted) in enumerate(branches):
                         if b_muted:
                             sub_fracs[b_i] = 1.0
@@ -2802,7 +2813,7 @@ class OfflineRenderManager:
                     sub_fracs = [0.0] * max_k
 
                     chunk_futures = []
-                    c_snap = copy.deepcopy(job.snapshot)
+                    c_snap = job.snapshot
                     for k in range(max_k):
                         s_k = int(round(k * total_frames / max_k))
                         e_k = total_frames if k == max_k - 1 else int(round((k + 1) * total_frames / max_k))
@@ -3026,14 +3037,16 @@ class OfflineRenderManager:
                                 mod.get("settings", {}).get("userInputs", {}).get("manifest", {}).get("path")
                                 for mod in snapshot.get("modules", ())
                             }
-                            job_indexes = {p: c for p, c in cached_corpora.items() if p in job_paths}
+                            for path in cached_corpora.keys() - job_paths:
+                                del cached_corpora[path]
                             estimate = estimate_snapshot_memory(snapshot, channels, self.settings.sr,
                                                                 corpus_budget=memory_budget,
-                                                                corpus_indexes=job_indexes)
-                            cached_corpora.update(job_indexes)
+                                                                corpus_indexes=cached_corpora)
                         else:
+                            cached_corpora.clear()
                             estimate = estimate_snapshot_memory(snapshot, channels, self.settings.sr)
                     except MemoryError as error:
+                        cached_corpora.clear()
                         memory_errors[index] = str(error)
                         estimate = WORKER_BASE_BYTES
                     memory_estimates.append(estimate)

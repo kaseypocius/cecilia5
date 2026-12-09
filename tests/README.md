@@ -499,6 +499,33 @@ Reports are saved to [`tests/reports/large_file_1gb_performance.md`](reports/lar
 
 ## Native worker memory and large files
 
+### Wide audio and session memory
+
+The December 8 macOS probes used the same inputs before and after the changes.
+The two DSP probes used a 1,048,576-frame mono file at 48 kHz and captured
+32-channel output from the native live graph. RSS measures the whole test
+process. Traced peak measures allocations tracked by `tracemalloc` during the
+given operation.
+
+| Workload | Metric | Before | After |
+| --- | --- | ---: | ---: |
+| WaveScanSynth with a mono input | Peak RSS | 232.23 MiB | 99.84 MiB |
+| Convolve with a mono impulse file | Peak RSS | 234.53 MiB | 107.14 MiB |
+| Prepare 50 folder render snapshots with a 36,001-point automation curve | Traced peak | 168.74 MiB | 0.08 MiB |
+| Normalize a session with 150,001 automation points | Traced peak | 41.36 MiB | 20.67 MiB |
+
+Bit-for-bit PCM comparisons covered WaveScanSynth with a saved file offset and
+both convolution modules with mono and stereo IRs in live DSP and offline
+renders. All 13 read-only table modules produced identical audible
+eight-channel offline output with shared and independent mono tables. Tests
+also cover independent per-file settings in a shared batch and corpus-index
+reuse and eviction across consecutive jobs. [Audio regression](test_synthesis_audio.py) · [Batch tests](test_offline_engine.py) · [Corpus tests](test_mosaique_source_and_memory.py)
+
+Native DSP discovery completed with **284 passed and 70 skipped** across 354
+tests. The skips covered opt-in GUI and UDP tests and a Windows-only test.
+
+### Large-file worker measurements
+
 Current worker-memory scheduling and high-rate checks are documented in
 [the optimization findings](reports/worker_memory_optimization.md). That run
 recorded **167 tests / 68 skipped** (235 total); current discovery results are

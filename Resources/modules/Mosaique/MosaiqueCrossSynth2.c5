@@ -79,7 +79,7 @@ class Module(MosaiqueSource.SpectralInputs, BaseModule):
         self.oneOverSr = 1.0 / self.sr
         
         self.delsrc = Delay(self.snd1, delay=size*self.oneOverSr,
-                            maxdelay=MAX_FFT_SIZE*self.oneOverSr)
+                            maxdelay=self._offline_fft_delay_cap(size))
 
         self.reportPreparation(f"Setting up {size:,}-sample FFT")
         self.fin1 = PVAnal(self.snd1, size=size, overlaps=olaps, wintype=wintype)

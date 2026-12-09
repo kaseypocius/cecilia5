@@ -44,7 +44,8 @@ class Module(BaseModule):
         self.ws1 = self._harmonizerWindow(self.winsize_value)
         self.ws2 = self._harmonizerWindow(self.winsize2_value)
         self.avg_winsize = (self.ws1 + self.ws2) * 0.5
-        self.snd_del = Delay(self.snd, self.avg_winsize)
+        del_cap = self.avg_winsize + 4.0 / self.sr if os.environ.get('CECILIA_OFFLINE_WORKER') == '1' else 1.0
+        self.snd_del = Delay(self.snd, self.avg_winsize, maxdelay=del_cap)
         self.harm1 = Harmonizer(input=self.snd, transpo=self.transp1, feedback=self.fb, winsize=self._harmonizerWindow(self.winsize_value), mul=.5)
         self.harm2 = Harmonizer(input=self.snd, transpo=self.transp2, feedback=self.fb, winsize=self._harmonizerWindow(self.winsize2_value), mul=.5)
         self.harms = self.harm1 + (self.harm2 - self.harm1) * self.mix

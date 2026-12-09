@@ -4727,9 +4727,18 @@ class SpectrumView(PyoGuiSpectrum):
 
     def update(self, points):
         if self.obj.size > 8192:
-            wx.CallAfter(self.draw_peaks, points, self.obj.size)
+            pending = getattr(self, "_pending_peaks", None)
+            self._pending_peaks = (points, self.obj.size)
+            if pending is None:
+                wx.CallAfter(self._flush_peaks)
         else:
             super().update(points)
+
+    def _flush_peaks(self):
+        pending = getattr(self, "_pending_peaks", None)
+        self._pending_peaks = None
+        if pending is not None:
+            self.draw_peaks(*pending)
 
     def draw_peaks(self, points, size):
         if not self or self.IsBeingDeleted() or self.obj.size != size:
@@ -4740,16 +4749,22 @@ class SpectrumView(PyoGuiSpectrum):
         bins = len(points[0]) - 2
         low, high = self.lowfreq, self.highfreq
         rate = self.obj.getServer().getSamplingRate()
-        frequencies = np.arange(bins) * (rate / size)
-        if self.fscaling:
-            low = max(low, 20)
-        visible = (frequencies >= low) & (frequencies < high)
-        frequencies = frequencies[visible]
-        if self.fscaling and frequencies.size:
-            frequencies = np.log(frequencies)
-            low, high = math.log(low), math.log(high)
-        pixels = np.floor((frequencies - low) * width / max(high - low, 1e-9)).astype(int)
-        pixels = np.clip(pixels, 0, width - 1)
+        cache_key = (bins, size, width, low, high, rate, self.fscaling)
+        cached = getattr(self, "_peak_map_cache", None)
+        if cached is not None and cached[0] == cache_key:
+            visible, pixels = cached[1]
+        else:
+            frequencies = np.arange(bins) * (rate / size)
+            eff_low = max(low, 20) if self.fscaling else low
+            eff_high = high
+            visible = (frequencies >= eff_low) & (frequencies < eff_high)
+            frequencies = frequencies[visible]
+            if self.fscaling and frequencies.size:
+                frequencies = np.log(frequencies)
+                eff_low, eff_high = math.log(eff_low), math.log(eff_high)
+            pixels = np.floor((frequencies - eff_low) * width / max(eff_high - eff_low, 1e-9)).astype(int)
+            pixels = np.clip(pixels, 0, width - 1)
+            self._peak_map_cache = (cache_key, (visible, pixels))
         image = []
         for channel in points:
             heights = np.fromiter((point[1] for point in channel[1:-1]), dtype=int, count=bins)

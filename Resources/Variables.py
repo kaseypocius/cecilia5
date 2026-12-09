@@ -15,7 +15,11 @@ You should have received a copy of the GNU General Public License
 along with Cecilia 5.  If not, see <http://www.gnu.org/licenses/>.
 """
 
-import sys, os, wx
+import sys, os
+if os.environ.get("CECILIA_OFFLINE_WORKER") != "1":
+    import wx
+else:
+    wx = None
 import unicodedata
 from .constants import *
 from pyo import pa_get_default_devices_from_host
@@ -242,7 +246,8 @@ def loadBitmaps():
     CeciliaVar['ICON_MARIO4'] = ICON_MARIO4.GetBitmap()
     CeciliaVar['ICON_MARIO5'] = ICON_MARIO5.GetBitmap()
     CeciliaVar['ICON_MARIO6'] = ICON_MARIO6.GetBitmap()
-    CeciliaVar['ICON_GRAPHER_BACKGROUND'] = ICON_GRAPHER_BACKGROUND.GetBitmap()
+    # Decode the 2500x1400 grapher texture lazily only when graphTexture is enabled.
+    CeciliaVar['ICON_GRAPHER_BACKGROUND'] = None
     CeciliaVar['ICON_CECILIA_ABOUT_SMALL'] = ICON_CECILIA_ABOUT_SMALL.GetBitmap()
     CeciliaVar['ICON_DOC_PREVIOUS'] = ICON_DOC_PREVIOUS.GetBitmap()
     CeciliaVar['ICON_DOC_NEXT'] = ICON_DOC_NEXT.GetBitmap()

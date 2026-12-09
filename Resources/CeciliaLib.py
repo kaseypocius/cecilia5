@@ -16,7 +16,7 @@ You should have received a copy of the GNU General Public License
 along with Cecilia 5.  If not, see <http://www.gnu.org/licenses/>.
 """
 
-import os, sys, wx, time, math, copy, codecs, shutil, json
+import os, sys, time, math, copy, codecs, shutil
 import unicodedata
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -24,7 +24,12 @@ from subprocess import Popen
 from .constants import *
 from .API_interface import *
 import Resources.Variables as vars
-import wx.lib.agw.supertooltip as STT
+if os.environ.get("CECILIA_OFFLINE_WORKER") != "1":
+    import wx
+    import wx.lib.agw.supertooltip as STT
+else:
+    wx = None
+    STT = None
 import xmlrpc.client as xmlrpclib
 from .Session import ChainSession, INSTANCE_KEYS, active_instance, instance_context, normalize_snapshot
 from .MosaiqueSource import replaced_inputs
@@ -70,7 +75,7 @@ def callAfter(callback, *args, **kwargs):
         delivered = True
         if owner is not None and owner.retired:
             return
-        if isinstance(target, wx.Window) and (not target or target.IsBeingDeleted()):
+        if wx is not None and isinstance(target, wx.Window) and (not target or target.IsBeingDeleted()):
             return
         with instance_context(owner), history.suspend():
             callback(*args, **kwargs)
@@ -93,7 +98,7 @@ def sessionControlValue(widget):
 
 
 def setRuntimeValue(widget, value):
-    if isinstance(widget, wx.Window) and (not widget or widget.IsBeingDeleted()):
+    if wx is not None and isinstance(widget, wx.Window) and (not widget or widget.IsBeingDeleted()):
         return
     edited = copy.deepcopy(sessionControlValue(widget))
     widget.setValue(value)
@@ -250,7 +255,9 @@ def chooseColourFromName(name):
     return [lineColour, midColour, knobColour, sliderColour]
 
 ### Tooltips ###
-class CECTooltip(STT.SuperToolTip):
+_TooltipBase = STT.SuperToolTip if STT is not None else object
+
+class CECTooltip(_TooltipBase):
     def __init__(self, tip, near_mouse=False):
         STT.SuperToolTip.__init__(self, tip)
         self.near_mouse = near_mouse
@@ -781,11 +788,25 @@ def againForPluginKnobs(presetData):
         getVar("grapher").getPlotter().draw()
         getVar("grapher").setTotalTime(getVar("totalTime"))
 
-def capturePresetData():
+def _capturePluginStates():
+    states_by_slot = {}
+    for i, plugin in enumerate(getVar('plugins')):
+        if plugin is None:
+            states_by_slot[str(i)] = ['None', [0, 0, 0, 0], [[0, 0, None], [0, 0, None], [0, 0, None]]]
+        else:
+            params, states = plugin.getParams(), plugin.getStates()
+            for index, knob in enumerate(plugin.getKnobs()):
+                params[index] = states[index][0] = sessionControlValue(knob)
+            states_by_slot[str(i)] = [plugin.getName(), params, states]
+    return copy.deepcopy(states_by_slot)
+
+
+def capturePresetData(*, include_output=True):
     presetDict = dict()
-    presetDict['nchnls'] = getVar("nchnls")
-    presetDict['totalTime'] = getVar("totalTime")
-    presetDict['gainSlider'] = getVar("gainSlider").GetValue()
+    if include_output:
+        presetDict['nchnls'] = getVar("nchnls")
+        presetDict['totalTime'] = getVar("totalTime")
+        presetDict['gainSlider'] = getVar("gainSlider").GetValue()
     if getVar("interface"):
         presetDict['userInputs'] = completeUserInputsDict()
 
@@ -797,18 +818,8 @@ def capturePresetData():
         presetDict['userSliders'] = copy.deepcopy(sliderDict)
         del sliderDict
 
-        widgetDict = dict()
-        plugins = getVar("plugins")
-        for i, plugin in enumerate(plugins):
-            if plugin is None:
-                widgetDict[str(i)] = ['None', [0, 0, 0, 0], [[0, 0, None], [0, 0, None], [0, 0, None]]]
-            else:
-                params, states = plugin.getParams(), plugin.getStates()
-                for index, knob in enumerate(plugin.getKnobs()):
-                    params[index] = states[index][0] = sessionControlValue(knob)
-                widgetDict[str(i)] = [plugin.getName(), params, states]
-        presetDict['plugins'] = copy.deepcopy(widgetDict)
-        del widgetDict
+        if include_output:
+            presetDict['plugins'] = _capturePluginStates()
 
         widgetDict = dict()
         for widget in getVar("userTogglePopups"):
@@ -818,6 +829,8 @@ def capturePresetData():
 
         graphDict = dict()
         for line in getVar("grapher").getPlotter().getData():
+            if not include_output and line.slider is not None and line.slider.widget_type == 'plugin_knob':
+                continue
             if line.slider is None:
                 graphDict[line.getName()] = line.getLineState()
             else:
@@ -835,8 +848,7 @@ def capturePresetData():
                         if line.getLabel().endswith("%d" % i):
                             graphDict[line.getName() + "_%d" % i] = line.getLineState()
                             break
-        presetDict['userGraph'] = copy.deepcopy(graphDict)
-        del graphDict
+        presetDict['userGraph'] = graphDict
 
     return presetDict
 
@@ -1132,34 +1144,35 @@ def removeChainModules(modules):
     session.history.record(label, history_before)
 
 
-def captureSession():
-    modules = []
-    plugins = {}
-    effect_graphs = {}
+def captureOutputEffects():
+    """Capture the shared effect settings for routing history and session saves."""
+    curves = {}
     for module in session.modules:
         with instance_context(module):
-            settings = capturePresetData()
-            if module is session.modules[0]:
-                plugins = settings['plugins']
-            for key in ('plugins', 'totalTime', 'nchnls', 'gainSlider'):
-                settings.pop(key, None)
-            # Shared effects automation lives on the first editor's graph.
             for line in module.state['grapher'].plotter.getData():
                 if line.slider is not None and line.slider.widget_type == 'plugin_knob':
-                    effect_graphs[line.getName()] = settings['userGraph'].pop(line.getName(), None)
+                    curves[line.getName()] = line.getLineState()
+    plugins = _capturePluginStates() if session.modules else {}
+    return normalize_snapshot({'plugins': plugins, 'userGraph': curves})
+
+
+def captureSession():
+    modules = []
+    for module in session.modules:
+        with instance_context(module):
             modules.append({'id': module.id, 'module_path': module.path,
                             'builtin': module.state['builtinModule'],
                             'preset': module.state['presetPanel'].currentPreset,
-                            'settings': settings})
+                            'settings': capturePresetData(include_output=False)})
     snapshot = {**session.routing_snapshot(), 'modules': modules, 'selected_id': session.selected_id, 'view': session.view,
             'output': {'totalTime': getVar('totalTime'), 'nchnls': getVar('nchnls'),
                        'gainSlider': getVar('gainSlider').GetValue() if getVar('gainSlider') else 0,
                        'audioFileType': getVar('audioFileType'), 'sampSize': getVar('sampSize'),
                        'output_path': getControlPanel().outputFilename if getVar('interface') else '',
-                       'startOffset': getVar('startOffset'),
-                       'plugins': plugins, 'userGraph': effect_graphs}}
-    # Normalize tuples from legacy widget states to the JSON representation.
-    return normalize_snapshot(json.loads(json.dumps(snapshot, allow_nan=False)))
+                       'startOffset': getVar('startOffset')}}
+    snapshot = normalize_snapshot(snapshot)
+    snapshot['output'].update(captureOutputEffects())
+    return snapshot
 
 
 def rememberChainSession(path):

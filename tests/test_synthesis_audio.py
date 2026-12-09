@@ -375,6 +375,43 @@ def check_hasegawa(name, folder):
     measure_ranks(render_live_pair(snap, folder, 'hasegawa_sampler'))
 
 
+def check_shared_mono_table(name, folder):
+    import copy
+    import numpy as np
+    from Resources.AudioFileIO import AudioWriter
+    from check_all_modules import snapshot
+    from check_spectral_audio import live_render, load_samples, render
+
+    rate, channels = 48000, 12
+    path = folder / 'mono.wav'
+    wave = 0.25 * np.sin(2 * np.pi * 197 * np.arange(rate) / rate)
+    with AudioWriter(path, rate, 1, len(wave)) as writer:
+        writer.write(wave[:, None])
+    shared = snapshot(SYNTHESIS / (name + '.c5'), str(path))
+    shared['output'].update(totalTime=.3, nchnls=channels)
+    shared['modules'][0]['settings']['userInputs']['table']['offtable'] = .125
+    isolated = copy.deepcopy(shared)
+    # Custom modules retain independently writable tables.
+    isolated['modules'][0]['builtin'] = False
+
+    def capture(case, label, native_tables):
+        def check_table(shell, _chain, index):
+            if not index:
+                table = shell.runtimeModules[0].table
+                assert len(table) == channels
+                assert len({id(base) for base in table._base_objs}) == native_tables
+                assert table.getSize(all=True) == [42000] * channels
+
+        _, files = live_render(case, folder, label, rate=rate, channels=channels, before_buffer=check_table)
+        return load_samples(files['master'])
+
+    np.testing.assert_array_equal(capture(shared, 'shared_live', 1), capture(isolated, 'independent_live', channels))
+    measured, files = render(shared, folder, 'shared_offline', rate=rate, channels=channels)
+    assert measured['master']['audible']
+    _, reference = render(isolated, folder, 'independent_offline', rate=rate, channels=channels)
+    np.testing.assert_array_equal(load_samples(files['master']), load_samples(reference['master']))
+
+
 def probe(mode, name):
     sys.path.insert(0, str(ROOT))
     with tempfile.TemporaryDirectory(prefix='cecilia-synthesis-test-') as directory:
@@ -385,7 +422,7 @@ def probe(mode, name):
         assert name + '.c5' in CeciliaLib.buildFileTree()[2]['Synthesis']
         {'replay': check_replay, 'controls': check_controls, 'waveforms': check_sync_waveforms,
          'tables': check_custom_tables, 'modal': check_modal_morph,
-         'hasegawa': check_hasegawa}[mode](name, folder)
+         'hasegawa': check_hasegawa, 'shared_mono': check_shared_mono_table}[mode](name, folder)
 
 
 @unittest.skipUnless(AVAILABLE, 'Requires CECILIA_DSP_TESTS=1, numpy, pyo and wx')
@@ -416,6 +453,9 @@ class SynthesisAudioTests(unittest.TestCase):
 
     def test_hasegawa_ratios_in_synthesis_and_sample_playback(self):
         self.run_probe('hasegawa', 'WavetableMorph')
+
+    def test_shared_mono_table_keeps_wide_output_and_file_offset(self):
+        self.run_probe('shared_mono', 'WaveScanSynth')
 
 
 if __name__ == '__main__':

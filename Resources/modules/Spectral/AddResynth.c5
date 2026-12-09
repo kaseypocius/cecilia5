@@ -52,7 +52,7 @@ class Module(BaseModule):
         self.oneOverSr = 1.0 / self.sr
 
         self.delsrc = Delay(self.snd, delay=size*self.oneOverSr,
-                            maxdelay=MAX_FFT_SIZE*self.oneOverSr)
+                            maxdelay=self._offline_fft_delay_cap(size))
 
         self.reportPreparation(f"Setting up {size:,}-sample FFT")
         self.fin = PVAnal(self.snd, size=size, overlaps=olaps, wintype=wintype)

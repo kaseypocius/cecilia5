@@ -1094,20 +1094,24 @@ class MosaiqueComprehensiveDSPTests(unittest.TestCase):
                 "CeciliaAudioBanks": {"1": "pages.wav"},
             }), encoding="utf-8")
 
-            def wt_snap(x_val):
+            def wt_snap(x_val, corpus_path=manifest):
                 snap = snapshot(MOSAIQUE_MODULES / "MosaiqueWavetableMorph.c5", None)
                 snap["output"].update(totalTime=self.FRAMES / self.SR, nchnls=self.CHANNELS)
                 cfg = snap["modules"][0]["settings"]
-                cfg["userInputs"]["manifest"]["path"] = str(manifest)
+                cfg["userInputs"]["manifest"]["path"] = str(corpus_path)
                 cfg["userSliders"].update(x=[x_val, 0], y=[0.0, 0], z=[0.0, 0],
                                           frequency=[220.0, 0], position=[0.0, 0], scandepth=[0.0, 0])
                 return snap
 
             out_quiet = str(folder / "wt_quiet.wav")
             out_loud = str(folder / "wt_loud.wav")
+            second = folder / "second.json"
+            second.write_bytes(manifest.read_bytes())
             jobs = [
                 RenderJob("quiet", "quiet", out_quiet, wt_snap(-1.0)),
                 RenderJob("loud", "loud", out_loud, wt_snap(1.0)),
+                RenderJob("other", "other", str(folder / "other.wav"), wt_snap(1.0, second)),
+                RenderJob("back", "back", str(folder / "back.wav"), wt_snap(1.0)),
             ]
             settings = RenderSettings(
                 sr=self.SR, nchnls=self.CHANNELS, buffersize=256, num_threads=2,
@@ -1123,8 +1127,8 @@ class MosaiqueComprehensiveDSPTests(unittest.TestCase):
             with patch.object(MosaiqueCorpus, "load_corpus", side_effect=spy_load):
                 summary = OfflineRenderManager(settings).run_blocking(jobs)
             self.assertEqual(summary.failed, 0, [j.error for j in jobs])
-            # Coordinator should parse the shared corpus manifest only once across the batch.
-            self.assertEqual(len(load_calls), 1, f"Expected 1 coordinator load_corpus call, got {load_calls}")
+            # Reuse the same index on consecutive jobs and evict it for an unrelated corpus.
+            self.assertEqual(load_calls, [str(manifest), str(second), str(manifest)])
 
             q_audio = _read_wav_float64(out_quiet)
             l_audio = _read_wav_float64(out_loud)

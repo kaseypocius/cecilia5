@@ -76,14 +76,20 @@ class Module(MosaiqueSource.SpectralInputs, BaseModule):
         self.dtab = DataTable(size=8192)
         self.tabscl = TableScale(self.delays, self.dtab, mul=frames)
         
+        offline = os.environ.get('CECILIA_OFFLINE_WORKER') == '1'
         self.delsrc = Delay(self.snd, delay=self.size*self.oneOverSr,
-                            maxdelay=MAX_FFT_SIZE*self.oneOverSr)
+                            maxdelay=(self.size + 4)*self.oneOverSr if offline else MAX_FFT_SIZE*self.oneOverSr)
 
         self.reportPreparation(f"Setting up {self.size:,}-sample FFT")
         self.fin = PVAnal(self.snd, size=self.size, overlaps=self.olaps, wintype=wintype)
-        # Keep at least one delay frame available, even after a live resize
-        # to the largest window with a single overlap.
-        capacity = max(self.maxd.get(), MAX_FFT_SIZE*self.oneOverSr)
+        if offline:
+            hop = (self.size / self.olaps) * self.oneOverSr
+            max_bin_delay = max(0.0, max(self.delays.getTable()))
+            capacity = max(self.maxd.get() * max_bin_delay + 2 * hop, hop)
+        else:
+            # Keep at least one delay frame available, even after a live resize
+            # to the largest window with a single overlap.
+            capacity = max(self.maxd.get(), MAX_FFT_SIZE*self.oneOverSr)
         self.reportPreparation("Allocating spectral delay buffers")
         self.dls = PVDelay(self.fin, self.dtab, self.feeds, maxdelay=capacity, mode=1)
         self.fout = PVSynth(self.dls, wintype=wintype, mul=self.env)

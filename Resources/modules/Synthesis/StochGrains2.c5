@@ -27,7 +27,7 @@ class GrainFilter:
         return 0
 
 class GrainSnd:
-    def __init__(self, order, count, table, freq, start, dur, pan, ftype, ffr, fq, mul, env, nchnls, table_dur):
+    def __init__(self, order, count, table, freq, start, dur, pan, ftype, ffr, fq, mul, env, nchnls, table_dur, ramp):
         self.trig = Select(count, order)
         self.freq = SampHold(freq, self.trig, 1.0)
         self.start_rng = SampHold(start, self.trig, 1.0)
@@ -39,7 +39,7 @@ class GrainSnd:
         self.fq = TrigRand(self.trig, fq[0], fq[1])
         self.mul = TrigXnoise(self.trig, mul=mul[1]-mul[0], add=mul[0])
         self.amp = TrigEnv(self.trig, env, self.dur, mul=self.mul*0.25)
-        self.pointer = TrigEnv(self.trig, LinTable(), self.dur, mul=self.dur*self.freq/table_dur, add=self.start)
+        self.pointer = TrigEnv(self.trig, ramp, self.dur, mul=self.dur*self.freq/table_dur, add=self.start)
         self.s1 = Pointer(table, self.pointer, mul=self.amp)
         self.filter = GrainFilter(self.s1, freq=self.ffr, q=self.fq, type=ftype)
         self.out = SPan(self.filter.output, outs=nchnls, pan=self.pan)
@@ -135,8 +135,9 @@ class Module(BaseModule):
 
         self.mul_rng = DBToA(self.dbamp_rng)
 
+        self.ramp = LinTable()
         self.stack = [GrainSnd(i, self.count, self.table, self.frtostack, self.start_rng, self.dur_rng, self.pan_rng, 
-                               self.ftype_index, self.ffreq_rng, self.fq_rng, self.mul_rng, self.grainenv, self.nchnls, self.table_dur) for i in range(self.num)]
+                               self.ftype_index, self.ffreq_rng, self.fq_rng, self.mul_rng, self.grainenv, self.nchnls, self.table_dur, self.ramp) for i in range(self.num)]
         self.stack_mix = Mix([gr.out for gr in self.stack], voices=self.nchnls)
         self.out = Sig(self.stack_mix, mul=self.env)
 

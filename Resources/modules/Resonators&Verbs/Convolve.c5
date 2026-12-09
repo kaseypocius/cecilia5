@@ -43,20 +43,17 @@ class Module(BaseModule):
     def __init__(self):
         BaseModule.__init__(self)
         self.snd = self.addSampler("snd")
-        self.dump = self.addFilein("sndtable")
+        self.impulse_path, _ = self.getFileinSource("sndtable")
         self.sizeInSec = sampsToSec(int(self.size_value))
-        if type(self.dump.path) == type([]):
-            p = self.dump.path[0]
-        else:
-            p = self.dump.path
-        self.snddur = sndinfo(p)[1]
+        self.snddur = sndinfo(self.impulse_path, raise_on_failure=True)[1]
         start = self.snddur*(self.index.get()*0.01)
         start2 = self.snddur*(self.index2.get()*0.01)
 
         self.reportPreparation("Loading convolution excerpts")
-        self.sndtable = SndTable(self.dump.path, start=start, stop=start+self.sizeInSec)
-        self.sndtable2 = SndTable(self.dump.path, start=start2, stop=start2+self.sizeInSec)
-        self.mtable = NewTable(self.sizeInSec, self.nchnls)
+        # TableMorph reads the first stream of each source table.
+        self.sndtable = SndTable(self.impulse_path, chnl=0, start=start, stop=start+self.sizeInSec)
+        self.sndtable2 = SndTable(self.impulse_path, chnl=0, start=start2, stop=start2+self.sizeInSec)
+        self.mtable = NewTable(self.sizeInSec, 1)
 
         self.morphing= TableMorph(self.morph, self.mtable, [self.sndtable, self.sndtable2])
         self.reportPreparation("Building convolution filters")
@@ -72,11 +69,11 @@ class Module(BaseModule):
 
     def index_up(self, value):
         start = self.snddur*(value*0.01)
-        self.sndtable.setSound(self.dump.path, start=start, stop=start+self.sizeInSec)
+        self.sndtable.setSound(self.impulse_path, start=start, stop=start+self.sizeInSec)
 
     def index2_up(self, value):
         start2 = self.snddur*(value*0.01)
-        self.sndtable2.setSound(self.dump.path, start=start2, stop=start2+self.sizeInSec)
+        self.sndtable2.setSound(self.impulse_path, start=start2, stop=start2+self.sizeInSec)
         
     def balance(self,index,value):
        if index == 0:
@@ -89,7 +86,7 @@ class Module(BaseModule):
           self.balanced.input2 = self.snd
 
 Interface = [   csampler(name="snd", label="Source Audio"),
-                cfilein(name="sndtable", label="Impulse"),
+                cfilein(name="sndtable", label="Impulse", file_only=True),
                 cgraph(name="env", label="Overall Amplitude", func=[(0,1),(1,1)], col="blue"),
                 cslider(name="index", label="Impulse index 1", min=0, max=100, init=25, rel="lin", unit="%", up=True),
                 cslider(name="index2", label="Impulse index 2", min=0, max=100, init=50, rel="lin", unit="%", up=True),

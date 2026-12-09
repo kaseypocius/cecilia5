@@ -109,8 +109,12 @@ class Module(BaseModule):
         self.delay_time1 = Clip(self.delay_lfo1, min=1.0 / self.sr, max=2)
         self.delay_time2 = Clip(self.delay_lfo2, min=1.0 / self.sr, max=2)
         self.reportPreparation("Allocating delay buffers")
-        self.delay_line1 = Delay(self.in_src, delay=self.delay_time1, maxdelay=2)
-        self.delay_line2 = Delay(self.in_src, delay=self.delay_time2, maxdelay=2)
+        fixed1 = self._offline_fixed_values("delay1", "delay1jitteramp")
+        cap1 = min(2.0, fixed1[0] * (1.0 + fixed1[1]) + 0.05 + 4.0 / self.sr) if fixed1 is not None else 2.0
+        fixed2 = self._offline_fixed_values("delay2", "delay2jitteramp")
+        cap2 = min(2.0, fixed2[0] * (1.0 + fixed2[1]) + 0.08 + 4.0 / self.sr) if fixed2 is not None else 2.0
+        self.delay_line1 = Delay(self.in_src, delay=self.delay_time1, maxdelay=cap1)
+        self.delay_line2 = Delay(self.in_src, delay=self.delay_time2, maxdelay=cap2)
         self.ring_lfo1 = Sine(freq=0.007, mul=50, add=self.mod_ringfreq1)
         self.ring_lfo2 = Sine(freq=0.008, mul=40, add=self.mod_ringfreq2)
         self.ring_frequency1 = Clip(self.ring_lfo1, min=1, max=5000)
@@ -131,6 +135,15 @@ class Module(BaseModule):
             self.mix = Sig([self.filter2[channel] if channel % 2 else self.filter1[channel]
                             for channel in range(self.nchnls)])
         self.out = Compress(self.mix, thresh=-30, ratio=4, knee=0.5, mul=self.env)
+
+    def _cleanup(self):
+        # Break the Delay.setInput feedback cycle twice to flush both InputFader slots.
+        zero = Sig(0)
+        for line in (getattr(self, "delay_line1", None), getattr(self, "delay_line2", None)):
+            if line is not None:
+                line.setInput(zero, 0)
+                line.setInput(zero, 0)
+        super()._cleanup()
 
 
 Interface = [

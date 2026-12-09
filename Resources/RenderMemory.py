@@ -152,7 +152,7 @@ def sample_width():
 
 def estimate_snapshot_memory(snapshot, output_channels, sample_rate=None, *, corpus_budget=None, corpus_indexes=None):
     """Estimate decoded inputs, DSP buffers, and per-worker headroom."""
-    from .AudioFileIO import AudioReader
+    from .AudioFileIO import AudioReader, SHARED_MONO_TABLE_INPUTS
     from .MosaiqueMemory import estimate_module_memory, processor_name
 
     sample_bytes = sample_width()
@@ -165,6 +165,8 @@ def estimate_snapshot_memory(snapshot, output_channels, sample_rate=None, *, cor
     for module in snapshot.get('modules',[]):
         path = module.get('module_path', '')
         module_name = os.path.basename(path)
+        shared_mono_input = (SHARED_MONO_TABLE_INPUTS.get(os.path.splitext(module_name)[0])
+                             if module.get('builtin') else None)
         corpus_name = processor_name(path)
         counted = set()
         if corpus_name:
@@ -204,7 +206,9 @@ def estimate_snapshot_memory(snapshot, output_channels, sample_rate=None, *, cor
                 with AudioReader(path) as source:
                     info = source.info
                 frames = max(0, info.frames-int(float(slot.get('off'+name,0))*info.sample_rate))
-                channels = output_channels if info.channels == 1 and slot.get('type') == 'cfilein' else info.channels
+                channels = info.channels
+                if channels == 1 and slot.get('type') == 'cfilein' and name != shared_mono_input:
+                    channels = output_channels
                 copies = 2
                 native_bytes = sample_bytes
                 if module_name in ('BinWarper.c5', 'SpectralWarper.c5'):
@@ -214,9 +218,16 @@ def estimate_snapshot_memory(snapshot, output_channels, sample_rate=None, *, cor
                     native_bytes = 8
                 elif module_name == 'ConvolutionReverb.c5' and name == 'impulse':
                     # Partitioned IR filters are replicated for output streams.
+                    frames = info.frames
                     channels = max(channels, output_channels)
                     copies = 4
                     native_bytes = 8
+                elif module_name == 'Convolve.c5' and name == 'sndtable' and module.get('builtin'):
+                    # Two short source excerpts and the per-channel convolution
+                    # buffers. Allow the largest supported window, 8,192 samples.
+                    excerpt = min(info.frames, math.ceil(8192 * info.sample_rate / rate) + 1)
+                    working_set += (2 * excerpt * (info.channels + 1) + 4 * 8192 * output_channels) * sample_bytes
+                    continue
                 working_set += frames*channels*native_bytes*copies
             except (OSError,ValueError,RuntimeError):
                 continue # normal worker error reporting handles an unreadable file

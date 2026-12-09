@@ -83,7 +83,19 @@ class Module(BaseModule):
         self.safe_period = self.wg_period + Clip(guard - (self.wg_period - Floor(self.wg_period)), min=0, max=guard)
         self.safe_freqs = self.sr / (self.safe_period * self.wg_shift)
         self.reportPreparation("Allocating waveguide buffers")
-        self.wgs = AllpassWG(input=self.snd*0.05, freq=self.safe_freqs, feed=self.fb, detune=self.detune, minfreq=1, mul=self.ra*self.defamp)
+        fixed = self._offline_fixed_values("offset", "rnddelamp",
+                                           "voice1", "voice2", "voice3", "voice4",
+                                           "voice5", "voice6", "voice7", "voice8")
+        if fixed is not None:
+            offset_cents, rnddelamp, *notes = fixed
+            scale = (2.0 ** (offset_cents / 1200.0)) * max(0.0, 1.0 - rnddelamp) * 0.98
+            ceiling = self.sr * 0.45
+            voice_mins = [max(1.0, min(ceiling, 440.0 * (2.0 ** ((note - 69.0) / 12.0)) * scale))
+                          for note in notes]
+            minfreq = self.duplicate(voice_mins, chnls)
+        else:
+            minfreq = 1
+        self.wgs = AllpassWG(input=self.snd*0.05, freq=self.safe_freqs, feed=self.fb, detune=self.detune, minfreq=minfreq, mul=self.ra*self.defamp)
         self.out = Interp(self.snd, self.wgs.mix(chnls), self.drywet, mul=self.env)
         
         #INIT
