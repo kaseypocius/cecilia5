@@ -109,8 +109,15 @@ def _index_bytes(corpus):
     return len(corpus.slices) * 768 + len(corpus.audio_files) * 512
 
 
+def _fixed_dry_delay(module, name, settings, offline):
+    if not (offline and name == 'SpectralDelay' and module.get('builtin')):
+        return False
+    mix = settings.get('userSliders', {}).get('mix')
+    return bool(mix and mix[0] == 0 and (len(mix) == 1 or not mix[1]))
+
+
 def estimate_module_memory(module, name, channels, sample_rate, width, total_time, buffer_size,
-                           *, routed, budget, indexes):
+                           *, routed, budget, indexes, offline=False):
     """Return additional bytes and inputs whose allocations are counted here."""
     from .MosaiqueCorpus import load_corpus
     from .MosaiqueGranular import CorpusBank, concat_banks
@@ -200,6 +207,9 @@ def estimate_module_memory(module, name, channels, sample_rate, width, total_tim
         if name in SPECTRAL:
             fft_values = FFT_SIZES[2:] if name == 'SpectralDelay' else FFT_SIZES
             size = int(choice(settings, 'fftsize', fft_values, '1024'))
+            if _fixed_dry_delay(module, name, settings, offline):
+                used += (size + 4) * effective_channels * width
+                return used, slots
             overlaps = choice(settings, 'overlaps', (1, 2, 4, 8, 16), 4)
             delay = max(slider(settings, 'maxd', 5), MAX_FFT_SIZE / sample_rate) if name == 'SpectralDelay' else 0
             if name in HISTORY:
@@ -217,7 +227,7 @@ def _fmt_bytes(num_bytes):
     return f"{num_bytes / mib:.1f} MiB"
 
 
-def format_memory_breakdown(snapshot, output_channels, sample_rate, *, width=4, corpus_indexes=None):
+def format_memory_breakdown(snapshot, output_channels, sample_rate, *, width=4, corpus_indexes=None, offline=False):
     """Return a concise human-readable breakdown and suggestions for Mosaïque RAM usage."""
     from .MosaiqueCorpus import load_corpus
     from .MosaiqueGranular import CorpusBank, concat_banks
@@ -296,7 +306,7 @@ def format_memory_breakdown(snapshot, output_channels, sample_rate, *, width=4, 
             elif name in HISTORY:
                 info, frames = _input_info(inputs, 'snd')
                 history = duration if routed else frames / info.sample_rate if info else 0
-            if name in SPECTRAL:
+            if name in SPECTRAL and not _fixed_dry_delay(module, name, settings, offline):
                 fft_values = FFT_SIZES[2:] if name == 'SpectralDelay' else FFT_SIZES
                 size = int(choice(settings, 'fftsize', fft_values, '1024'))
                 overlaps = choice(settings, 'overlaps', (1, 2, 4, 8, 16), 4)

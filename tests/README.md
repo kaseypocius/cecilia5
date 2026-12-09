@@ -1,5 +1,28 @@
 # Cecilia 5 Test Suites
 
+## Bit-exact CPU regressions
+
+The fixed-dry SpectralDelay tests compare float32 sample bits against the full
+phase-vocoder graph. They cover master and tap output, a seeded downstream
+effect, chunk replay, and an automated mix. SpectralPad tests compare master
+and tap samples with zero-valued rotation automation at five channels and
+48 kHz and at 50 channels and 96 kHz. They also exercise moving rotation.
+[Spectral delay tests](test_spectral_audio.py) · [Pad tests](test_physical_and_spatial_audio.py)
+
+A 65,536-sample, 16-overlap Mosaïque dry bounce fit a 256 MiB budget. The wet
+version triggered the RAM guard. [Render memory tests](test_render_memory.py)
+
+On macOS, a 6.1-second dry SpectralDelay bounce at 16 channels and 96 kHz
+averaged 1.23 CPU seconds with the full graph and 0.23 CPU seconds with the
+dry path. Its PCM matched byte for byte. Routing comparisons against the
+previous worker matched serial, multi-output, selected-branch, and muted
+master and stem samples. Mosaïque Concat and UltimateGrainer comparisons
+matched live warp switches, plus saved warped and unwarped offline renders.
+[Mosaïque tests](test_mosaique.py) · [Offline routing tests](test_offline_correctness.py)
+
+Native DSP discovery finished with **291 passed and 70 skipped** across 361
+tests. The skips covered opt-in GUI and UDP tests and a Windows-only test.
+
 ## Core DSP and shipped-module tests
 
 ```sh

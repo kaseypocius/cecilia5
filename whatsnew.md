@@ -1,5 +1,14 @@
 # Changes #
 
+## Bit-exact CPU optimizations — December 9, 2026
+
+Fully dry SpectralDelay bounces use the original alignment delay and envelope.
+The two SpectralPad modules bypass rotation for fixed zero settings in offline
+renders. Mosaïque prepares axis ranks before live matching and reuses Concat
+matches at unchanged XYZ settings. Offline workers schedule only the routing
+signals used by their outputs and downstream modules.
+[Measurements and verification](tests/README.md#bit-exact-cpu-regressions)
+
 ## Wide audio inputs and batch render memory — December 8, 2026
 
 Shipped read-only file-table modules share mono samples across output channels.

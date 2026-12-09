@@ -145,6 +145,8 @@ def probe(mode):
             check_large_windows(folder, sources)
         elif mode == 'synthesis':
             check_synthesis_windows(folder, sources)
+        elif mode == 'dry_delays':
+            check_dry_spectral_delays(folder, sources)
         elif mode == 'warpers':
             for name in ['BinWarper', 'SpectralWarper']:
                 snap = module_snapshot(ROOT/'Resources/modules/Spectral'/(name+'.c5'), sources)
@@ -192,6 +194,86 @@ def probe(mode):
             for runner in [render, live_render]:
                 measured, _ = runner(snap, folder, 'series_'+runner.__name__)
                 assert measured['master']['audible'], measured
+
+
+def check_dry_spectral_delays(folder, sources):
+    import numpy as np
+    from check_all_modules import snapshot
+    from check_spectral_audio import load_samples, render
+    from Resources.AudioFileIO import AudioReader
+
+    modules = ROOT / 'Resources/modules'
+    corpus = folder / 'dry_corpus.json'
+    with AudioReader(sources[0]) as reader:
+        span = reader.info.frames // 2
+        rate = reader.info.sample_rate
+        channels = reader.info.channels
+    corpus.write_text(json.dumps({
+        'Corpus3D': {'data': {'1 1': [-1, 0, 0], '1 2': [1, 0, 0]}},
+        'CorpusInfos': {'data': {
+            f'1 {index + 1}': [channels, rate, 1000 * span / rate,
+                              index * span, (index + 1) * span - 1, 1]
+            for index in range(2)
+        }},
+        'CeciliaAudioBanks': {'1': str(sources[0])},
+    }), encoding='utf-8')
+
+    for name, category in [('SpectralDelay', 'Spectral'), ('MosaiqueSpectralDelay', 'Mosaique')]:
+        path = modules / category / (name + '.c5')
+        is_corpus = category == 'Mosaique'
+        snap = snapshot(path, None if is_corpus else sources[0])
+        snap['output'].update(totalTime=3.2, nchnls=4)
+        config = snap['modules'][0]['settings']
+        config['userSliders'].update(mix=[0.0, 0], maxd=[0.1, 0])
+        config['userTogglePopups'].update(fftsize=10 if is_corpus else 4, overlaps=2)
+        config['userGraph']['env'] = {'data': [[0, 0.5], [0.4, 1], [1, 0.7]], 'curved': True}
+        if is_corpus:
+            config['userInputs']['manifest']['path'] = str(corpus)
+            config['userSliders']['x'] = [-1.0, 1]
+            config['userGraph']['x'] = {'data': [[0, 0], [1, 1]], 'curved': False}
+
+        downstream = snapshot(modules / 'Synthesis/BucketBrigadeDevice.c5', sources[0])['modules'][0]
+        downstream['id'] = 'b'
+        snap['modules'].append(downstream)
+        snap['connections'] = [['a', 'b']]
+        snap['output_connections'] = ['b']
+        snap['positions']['b'] = [100, 0]
+
+        def bounce(label, *, force_full=False, automated=False, mode='single'):
+            test_path = folder / label / category / path.name
+            test_path.parent.mkdir(parents=True)
+            expected_dry = not force_full and not automated
+            test_path.write_text(path.read_text(encoding='utf-8') + f"""
+
+class Probe(Module):
+    def _offline_fixed_values(self, *names):
+        return None if {force_full!r} else super()._offline_fixed_values(*names)
+
+    def _setWidgetValues(self):
+        super()._setWidgetValues()
+        assert (self.fin is None) == {expected_dry!r}, 'Unexpected phase-vocoder graph'
+
+Module = Probe
+""", encoding='utf-8')
+            settings = copy.deepcopy(snap)
+            settings['modules'][0]['module_path'] = str(test_path)
+            if automated:
+                controls = settings['modules'][0]['settings']
+                controls['userSliders']['mix'] = [0.0, 1]
+                controls['userGraph']['mix'] = {'data': [[0, 0], [1, 1]], 'curved': False}
+            measured, paths = render(settings, folder, label, channels=4, mode=mode)
+            assert max(measured['a']['peak']) > 1e-4, label
+            return {role: load_samples(output).astype(np.float32).view(np.uint32)
+                    for role, output in paths.items()}
+
+        unpruned = bounce(name + '_unpruned', force_full=True)
+        dry = bounce(name + '_dry')
+        chunked = bounce(name + '_dry_chunks', mode='chunks')
+        for role, samples in unpruned.items():
+            np.testing.assert_array_equal(dry[role], samples, err_msg=f'{name} {role} dry path')
+            np.testing.assert_array_equal(chunked[role], samples, err_msg=f'{name} {role} chunked dry path')
+        automated = bounce(name + '_automated', automated=True)
+        assert np.any(automated['a'] != dry['a']), name
 
 
 def check_large_windows(folder, sources):
@@ -332,6 +414,9 @@ class SpectralNativeTests(unittest.TestCase):
 
     def test_maximum_windows_render_across_fft_modules(self):
         self.run_probe('windows')
+
+    def test_fixed_dry_spectral_delays_are_bit_exact(self):
+        self.run_probe('dry_delays')
 
     def test_new_spectrum_sizes_show_narrow_peaks(self):
         self.run_probe('spectrum')

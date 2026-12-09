@@ -70,7 +70,8 @@ class Corpus:
         self.corpus_ids = tuple(sorted({item.corpus_id for item in self.slices}))
         self.bounds = tuple(tuple(axis.tolist()) for axis in (self._xyz.min(axis=0), self._xyz.max(axis=0)))
 
-    def _get_warped_xyz(self):
+    def prepare_warp(self):
+        """Cache the exact rank coordinates for subsequent warped queries."""
         if self._warped_xyz is None:
             self._warped_xyz = np.column_stack([_uniform_ranks(axis) for axis in self._xyz.T])
         return self._warped_xyz
@@ -100,7 +101,7 @@ class Corpus:
         if groups is not None and set(groups) >= set(self.corpus_ids):
             groups = None
         warped = any(warp_axes)
-        warped_xyz = self._get_warped_xyz() if warped else None
+        warped_xyz = self.prepare_warp() if warped else None
 
         def candidates():
             for start in range(0, len(self.slices), MATCH_BLOCK_SIZE):

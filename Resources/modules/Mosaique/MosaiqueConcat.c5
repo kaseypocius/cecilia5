@@ -106,6 +106,9 @@ class Module(BaseModule):
         self.out = Mix([voice.signal for voice in self.voices], voices=self.nchnls,
                        mul=self.env * self.level / normalization)
         self.warp_axes = [bool(self.warpx_value), bool(self.warpy_value), bool(self.warpz_value)]
+        MosaiqueSource.prepare_warp_for_playback(self.corpus, self.warp_axes)
+        self.local_query = None
+        self.local_candidates = ()
         self.bridge = None
         self.pending = None
         self.event = 0
@@ -138,7 +141,11 @@ class Module(BaseModule):
         else:
             self.pending = None
         if not candidates:
-            candidates = [entry for entry, _ in self.corpus.nearest(point, count, warp_axes=warp_axes)]
+            query = (point, count, warp_axes)
+            if query != self.local_query:
+                self.local_candidates = tuple(entry for entry, _ in self.corpus.nearest(point, count, warp_axes=warp_axes))
+                self.local_query = query
+            candidates = self.local_candidates
         entry = candidates[self.event % len(candidates)]
         self.event += 1
         now = self.server.getCurrentTimeInSamples()

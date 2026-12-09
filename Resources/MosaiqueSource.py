@@ -86,6 +86,13 @@ def initial_matches(corpus, state, count):
     return tuple(entry for entry, _ in corpus.nearest(point, count, warp_axes=warp))
 
 
+def prepare_warp_for_playback(corpus, axes):
+    # Live toggles must take effect at the next match without a sort on the
+    # audio thread. Offline workers only need ranks for saved active warps.
+    if any(axes) or os.environ.get("CECILIA_OFFLINE_WORKER") != "1":
+        corpus.prepare_warp()
+
+
 def prepared_corpus(state, path):
     checked = state.pop('_prepared_corpus', None)
     if checked is not None and checked[0] == path:
@@ -114,6 +121,7 @@ class SliceSelection:
         self.corpus = corpus
         self.minimum_neighbors = minimum_neighbors
         self.warp = [bool(getattr(module, "warp" + axis + "_value")) for axis in AXES]
+        prepare_warp_for_playback(corpus, self.warp)
         self.held = bool(module.hold_value)
         self.mode = module.neighbormode_index
         self.random = random.Random(0x4D4F53)
@@ -300,7 +308,9 @@ def guard_fft_resize(method):
         engine = CeciliaLib.getVar('audioServer')
         analyzer = getattr(module, 'fin', None)
         if analyzer is None:
-            analyzer = module.fin1
+            analyzer = getattr(module, 'fin1', None)
+        if analyzer is None:
+            return method(module, index, value)
         size, overlaps = int(analyzer.size), int(analyzer.overlaps)
         requested = (int(value), overlaps) if control == 'fftsize' else (size, int(value))
         if requested == (size, overlaps):

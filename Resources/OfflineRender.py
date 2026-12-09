@@ -1452,6 +1452,10 @@ class _HeadlessRenderWorker:
             instances = chain.active_modules()
             if not instances:
                 raise RuntimeError("No active module connected to Output.")
+            output_ids = spec.get("output_ids", chain.output_connections)
+            selected_outputs = set(output_ids)
+            active_ids = {instance.id for instance in instances}
+            routed_sources = {source for source, destination in chain.connections if destination in active_ids}
             signals = {}
             self.srv_shell._corpus_scratch_dir = scratch_dir
             self.srv_shell._check_corpus_memory(instances, offline=True, budget=spec.get("memory_budget_bytes"),
@@ -1495,9 +1499,11 @@ class _HeadlessRenderWorker:
                     muted = int(instance.id in chain.muted_ids)
                     fade = SigTo(value=muted, time=0.02, init=muted)
                     self.srv_shell.moduleMuteSignals[instance.id] = fade
-                    signals[instance.id] = Interp(processed, bypass, fade)
-                    output_bypass = bypass if len(chain.output_connections) == 1 else processed * 0
-                    output_signals[instance.id] = Interp(processed, output_bypass, fade)
+                    if instance.id in routed_sources:
+                        signals[instance.id] = Interp(processed, bypass, fade)
+                    if instance.id in selected_outputs:
+                        output_bypass = bypass if len(chain.output_connections) == 1 else processed * 0
+                        output_signals[instance.id] = Interp(processed, output_bypass, fade)
 
                     if instance.id in module_outputs:
                         mod_out_path = module_outputs[instance.id]
@@ -1523,7 +1529,6 @@ class _HeadlessRenderWorker:
                         module_recorders.append((instance.id, mod_out_path, mod_rec))
 
             reporter.prepare("Setting up output")
-            output_ids = spec.get("output_ids", chain.output_connections)
             self.srv_shell.analysis_control_start = analysis
             self.srv_shell.out = Sig(
                 mix_signals([output_signals[i] for i in output_ids if i in output_signals])
@@ -3060,7 +3065,7 @@ class OfflineRenderManager:
                                 del cached_corpora[path]
                             estimate = estimate_snapshot_memory(snapshot, channels, self.settings.sr,
                                                                 corpus_budget=memory_budget,
-                                                                corpus_indexes=cached_corpora)
+                                                                corpus_indexes=cached_corpora, offline=True)
                         else:
                             cached_corpora.clear()
                             estimate = estimate_snapshot_memory(snapshot, channels, self.settings.sr)

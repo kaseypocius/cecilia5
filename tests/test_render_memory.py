@@ -385,6 +385,17 @@ class MemoryFailureCleanupTests(unittest.TestCase):
 
 
 class AnalysisMemoryEstimateTests(unittest.TestCase):
+    def test_dry_corpus_spectral_delay_omits_fft_memory_only_when_fixed_offline(self):
+        settings = {'userSliders': {'mix': [0, 0], 'maxd': [20, 0]},
+                    'userTogglePopups': {'fftsize': 8, 'overlaps': 4}}
+        snap = {'modules': [{'id': 'a', 'builtin': True, 'settings': settings,
+                             'module_path': 'Resources/modules/Mosaique/MosaiqueSpectralDelay.c5'}]}
+        live_bytes = estimate_snapshot_memory(snap, 50, 96000)
+        dry_bytes = estimate_snapshot_memory(snap, 50, 96000, offline=True)
+        self.assertGreater(live_bytes - dry_bytes, 512 * MIB)
+        settings['userSliders']['mix'][1] = 1
+        self.assertEqual(estimate_snapshot_memory(snap, 50, 96000, offline=True), live_bytes)
+
     def test_spectral_and_impulse_histories_include_output_stream_replication(self):
         with tempfile.TemporaryDirectory() as folder:
             path=str(Path(folder)/'source.wav')

@@ -104,8 +104,10 @@ and their settings travel with the session and its offline renders.
 [Quantile transformation](https://scikit-learn.org/stable/modules/generated/sklearn.preprocessing.QuantileTransformer.html)
 [Average ranks for ties](https://docs.scipy.org/doc/scipy/reference/generated/scipy.stats.rankdata.html)
 
-For live matching, changes apply at the next match. The modules that select on
-Play use the saved warp settings when choosing their slices. In
+Live-matching modules prepare the axis ranks during playback setup so toggling
+an axis takes effect at the next match. MosaiqueConcat reuses the local match
+list while the position, neighbor count, and warp axes stay fixed. Modules
+that select on Play use the saved warp settings when choosing their slices. In
 MosaiqueUltimateGrainer, **Hold Slice** keeps the current match until released.
 Warped matching runs in Cecilia and pauses Live Max queries. Turn off all three
 warps to resume queries in a session connected to Max.

@@ -126,6 +126,16 @@ Master gain, fades and plugins are applied once after branches are combined.
 Branch workers preserve full graph construction order to reproduce random
 streams, so parallel branch mode may perform more work than a single pass.
 
+### Fixed-control CPU savings
+
+When **Dry / Wet** stays at zero for a bounce, SpectralDelay and
+MosaiqueSpectralDelay process the dry signal with its FFT-length alignment
+delay. Mix automation uses the phase vocoder. SpectralPad and
+MosaiqueSpectralPad use direct channel routing when **Rotation** and **Orbit
+Rate** are both fixed at zero. Render workers build the routing signals needed
+by the selected outputs and downstream modules.
+[Bit-exact DSP checks](tests/README.md#bit-exact-cpu-regressions)
+
 ### Wavetable assets and polyphony
 
 WavetableMorph and UltimateWavetable use optional `tablea` and `tableb` carrier

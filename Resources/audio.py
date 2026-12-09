@@ -1697,7 +1697,8 @@ class AudioServer():
                     'output': {'totalTime': CeciliaLib.getVar('totalTime'), 'bufferSize': self.server.getBufferSize()}}
         indexes = {}
         estimate = estimate_snapshot_memory(snapshot, CeciliaLib.getVar('nchnls'), CeciliaLib.getVar('sr'),
-                                            corpus_budget=available, corpus_indexes=indexes) - WORKER_BASE_BYTES
+                                            corpus_budget=available, corpus_indexes=indexes,
+                                            offline=offline) - WORKER_BASE_BYTES
         try:
             require_memory(estimate, available, 'Mosaïque audio graph')
         except MemoryError as error:
@@ -1706,7 +1707,7 @@ class AudioServer():
 
             breakdown = format_memory_breakdown(
                 snapshot, CeciliaLib.getVar('nchnls'), CeciliaLib.getVar('sr'),
-                width=sample_width(), corpus_indexes=indexes,
+                width=sample_width(), corpus_indexes=indexes, offline=offline,
             )
             if breakdown:
                 raise MemoryError(f"{error}\n\n{breakdown}") from None

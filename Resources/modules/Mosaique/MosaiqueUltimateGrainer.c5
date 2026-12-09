@@ -85,6 +85,7 @@ class Module(BaseModule):
         self.reportPreparation("Setting up granulator")
 
         self.warp_axes = [bool(self.warpx_value), bool(self.warpy_value), bool(self.warpz_value)]
+        MosaiqueSource.prepare_warp_for_playback(self.corpus, self.warp_axes)
         self.query = None
         self.local_candidates = ()
         self.live_candidates = ()

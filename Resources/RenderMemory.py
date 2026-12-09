@@ -150,7 +150,8 @@ def sample_width():
     return 4
 
 
-def estimate_snapshot_memory(snapshot, output_channels, sample_rate=None, *, corpus_budget=None, corpus_indexes=None):
+def estimate_snapshot_memory(snapshot, output_channels, sample_rate=None, *, corpus_budget=None, corpus_indexes=None,
+                             offline=False):
     """Estimate decoded inputs, DSP buffers, and per-worker headroom."""
     from .AudioFileIO import AudioReader, SHARED_MONO_TABLE_INPUTS
     from .MosaiqueMemory import estimate_module_memory, processor_name
@@ -173,7 +174,7 @@ def estimate_snapshot_memory(snapshot, output_channels, sample_rate=None, *, cor
             try:
                 used, counted = estimate_module_memory(module, corpus_name, output_channels, rate, sample_bytes,
                     duration, buffer_size, routed=module.get('id') in routed_ids,
-                    budget=corpus_budget, indexes=corpus_indexes)
+                    budget=corpus_budget, indexes=corpus_indexes, offline=offline)
                 working_set += used
             except (OSError, ValueError, RuntimeError):
                 # Let the graph report invalid asset data with its module context.

@@ -168,6 +168,44 @@ def check_pad_files(folder):
     exercise_slider_changes(session, folder, [(1.05, 'morph', 1)], check_morph)
 
 
+def check_pad_rotation_bypass(folder):
+    from check_spectral_audio import load_samples, render
+    from test_mosaique import corpus_fixture
+    from test_synthesis_audio import automate
+
+    manifest, _, _ = corpus_fixture(folder)
+    for category, name in (('Synthesis', 'SpectralPad'), ('Mosaique', 'MosaiqueSpectralPad')):
+        # Exercise an odd layout and the wider 96 kHz configuration.
+        for rate, channels in ((RATE, 5), (96000, 50)):
+            session = snapshot_for(name, category=category, seconds=0.4, channels=channels,
+                                   popups={'tablesize': 0}, width=1, rotation=0, orbit=0)
+            if category == 'Mosaique':
+                session['modules'][0]['settings']['userInputs']['manifest']['path'] = str(manifest)
+            work = folder / f'{name}_{channels}'
+
+            def bounce(snapshot, label):
+                metrics, paths = render(snapshot, work, label, rate=rate, channels=channels)
+                assert metrics['master']['audible']
+                return {track: load_samples(path) for track, path in paths.items()}
+
+            optimized = bounce(session, 'fixed')
+            automated = copy.deepcopy(session)
+            # A playing automation curve requires the complete rotation graph.
+            automate(automated, 'rotation', [(0, 0), (1, 0)], curved=False)
+            reference = bounce(automated, 'zero_automation')
+            for track in optimized:
+                np.testing.assert_array_equal(optimized[track].view(np.uint64), reference[track].view(np.uint64))
+
+            if channels == 5:
+                automate(automated, 'rotation', [(0, 0), (0.3, 0), (0.5, 0.2), (1, 0.2)], curved=False)
+                moving = bounce(automated, 'moving')['master']
+                before = slice(RATE // 20, RATE // 10)
+                after = slice(RATE // 4, RATE // 3)
+                np.testing.assert_array_equal(moving[before], optimized['master'][before])
+                np.testing.assert_allclose(moving[after], np.roll(optimized['master'][after], 1, axis=1),
+                                           atol=2e-6, rtol=0)
+
+
 def check_chaos_channels(folder):
     session = snapshot_for('ChaosSynth', seconds=2.1, channels=8, speed=0.64, width=1, rotation=0)
     original = compare_engines(session, folder, 'chaos_eight', chunked=True)
@@ -202,7 +240,7 @@ def check_resynth_faders(folder):
                                              (1.78, 'noiselevel', 0)], check_layers)
 
 
-CHECKS = {'chain': check_chain, 'pad_files': check_pad_files,
+CHECKS = {'chain': check_chain, 'pad_files': check_pad_files, 'pad_rotation_bypass': check_pad_rotation_bypass,
           'chaos_channels': check_chaos_channels, 'resynth_faders': check_resynth_faders}
 
 
@@ -242,6 +280,9 @@ class PhysicalAndSpatialAudioTests(unittest.TestCase):
 
     def test_spectral_pad_import_morph_and_five_channel_rotation(self):
         self.run_probe('pad_files')
+
+    def test_pad_fixed_zero_rotation_bit_exact_in_both_variants(self):
+        self.run_probe('pad_rotation_bypass')
 
     def test_chaos_eight_channel_rotation(self):
         self.run_probe('chaos_channels')

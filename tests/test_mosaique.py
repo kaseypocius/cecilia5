@@ -126,6 +126,23 @@ class MosaiqueOscTests(unittest.TestCase):
 
 @unittest.skipUnless(find_spec('numpy'), 'Requires NumPy')
 class MosaiqueWarpTests(unittest.TestCase):
+    def test_playback_prepares_ranks_for_live_matching_and_saved_offline_warps(self):
+        from Resources.MosaiqueCorpus import Corpus, Slice
+        from Resources.MosaiqueSource import prepare_warp_for_playback
+
+        entry = Slice(1, 1, 'source.wav', 0, 1, RATE, 1, (0.8, 0.1, -0.9))
+        with patch.dict(os.environ, {'CECILIA_OFFLINE_WORKER': '1'}):
+            corpus = Corpus([entry], {})
+            prepare_warp_for_playback(corpus, (False, False, False))
+            self.assertIsNone(corpus._warped_xyz)
+            prepare_warp_for_playback(corpus, (True, False, False))
+        self.assertEqual(corpus.nearest((0, 0.1, -0.9), warp_axes=(True, False, False)), ((entry, 0),))
+
+        with patch.dict(os.environ, {'CECILIA_OFFLINE_WORKER': '0'}):
+            corpus = Corpus([entry], {})
+            prepare_warp_for_playback(corpus, (False, False, False))
+        self.assertIsNotNone(corpus._warped_xyz)
+
     def test_each_axis_uses_even_rank_spacing_independently(self):
         from Resources.MosaiqueCorpus import Corpus, Slice
 
@@ -697,6 +714,7 @@ class _AudioChecks(unittest.TestCase):
 
     def check_toggling_warp_changes_matches_and_pauses_max_queries(self):
         from check_spectral_audio import live_render, load_samples
+        from Resources import MosaiqueCorpus
 
         class ReplyingClient:
             result = None
@@ -719,10 +737,18 @@ class _AudioChecks(unittest.TestCase):
                 settings['userTogglePopups']['matchsource'] = 1
                 client = ReplyingClient()
                 before_warp = 0
+                warped_queries = []
+
+                def nearest(corpus, *args, **kwargs):
+                    if any(kwargs.get('warp_axes', ())):
+                        warped_queries.append(args)
+                    return original_nearest(corpus, *args, **kwargs)
 
                 def toggle_warp(shell, _chain, index):
                     nonlocal before_warp
                     module = shell.runtimeModules[0]
+                    if index == 0:
+                        self.assertEqual(rank_sort.call_count, 3)
                     if index == round(0.55 * RATE / 256):
                         before_warp = client.requests
                         self.assertGreater(before_warp, 0)
@@ -731,9 +757,14 @@ class _AudioChecks(unittest.TestCase):
                         self.assertEqual(client.requests, before_warp)
                         module.warpx(False)
 
-                with patch.object(osc, 'BridgeClient', return_value=client):
+                original_nearest = MosaiqueCorpus.Corpus.nearest
+                with (patch.object(osc, 'BridgeClient', return_value=client),
+                      patch.object(MosaiqueCorpus, '_uniform_ranks', wraps=MosaiqueCorpus._uniform_ranks) as rank_sort,
+                      patch.object(MosaiqueCorpus.Corpus, 'nearest', nearest)):
                     _, files = live_render(snapshot, folder, label + '_toggle_warp', channels=CHANNELS,
                                            before_buffer=toggle_warp)
+                self.assertEqual(rank_sort.call_count, 3)
+                self.assertEqual(len(warped_queries), 1)
                 self.assertGreater(client.requests, before_warp)
                 samples = load_samples(files['master'])
                 for start, end, freq in ((0.25, 0.52, 220), (0.95, 1.34, 660), (1.82, 2.19, 220)):

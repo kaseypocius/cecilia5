@@ -113,7 +113,10 @@ class Module(BaseModule):
             self.out = Sig(mono, mul=self.env)
         else:
             self.field = Sig([self.voices[ch % lanes] for ch in range(self.nchnls)])
-            rotated = Spatial.rotate_channels(self.field, self.rotation, self.orbit)
+            if self._offline_fixed_values("rotation", "orbit") == (0, 0):
+                rotated = self.field
+            else:
+                rotated = Spatial.rotate_channels(self.field, self.rotation, self.orbit)
             self.out = Interp(mono, rotated, self.width, mul=self.env)
 
     def _profile(self, endpoint):

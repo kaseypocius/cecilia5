@@ -74,13 +74,21 @@ class Module(MosaiqueSource.SpectralInputs, BaseModule):
         frames = int(self.maxd.get() * self.sr / (self.size / self.olaps))
 
         offline = os.environ.get('CECILIA_OFFLINE_WORKER') == '1'
-        self.dtab = DataTable(size=8192)
-        self.tabscl = None if offline else TableScale(self.delays, self.dtab, mul=frames)
-        if offline:
-            self._update_delay_table(frames)
-        
+        dry_only = self._offline_fixed_values("mix") == (0,)
+        if not dry_only:
+            self.dtab = DataTable(size=8192)
+            self.tabscl = None if offline else TableScale(self.delays, self.dtab, mul=frames)
+            if offline:
+                self._update_delay_table(frames)
+
         self.delsrc = Delay(self.snd, delay=self.size*self.oneOverSr,
                             maxdelay=(self.size + 4)*self.oneOverSr if offline else MAX_FFT_SIZE*self.oneOverSr)
+        if dry_only:
+            self.fin = None
+            self.fade = SigTo(value=1, time=.05, init=1)
+            # Preserve dry alignment, envelope and interpolation arithmetic.
+            self.out = Interp(self.delsrc*self.env, Sig(0), self.mix, mul=self.fade)
+            return
 
         self.reportPreparation(f"Setting up {self.size:,}-sample FFT")
         self.fin = PVAnal(self.snd, size=self.size, overlaps=self.olaps, wintype=wintype)
@@ -109,6 +117,8 @@ class Module(MosaiqueSource.SpectralInputs, BaseModule):
 
     @MosaiqueSource.guard_fft_resize
     def fftsize(self, index, value):
+        if self.fin is None:
+            return
         self.size = int(value)
         self.fade.value = 0
         time.sleep(.05)
@@ -121,6 +131,8 @@ class Module(MosaiqueSource.SpectralInputs, BaseModule):
 
     @MosaiqueSource.guard_fft_resize
     def overlaps(self, index, value):
+        if self.fin is None:
+            return
         self.olaps = int(value)
         self.fade.value = 0
         time.sleep(.05)
@@ -131,8 +143,9 @@ class Module(MosaiqueSource.SpectralInputs, BaseModule):
         self.fade.value = 1
 
     def wtype(self, index, value):
-        self.fin.wintype = index
-        self.fout.wintype = index
+        if self.fin is not None:
+            self.fin.wintype = index
+            self.fout.wintype = index
 
     def maxd_up(self, value):
         pass
