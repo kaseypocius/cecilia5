@@ -30,7 +30,10 @@ class Grain:
 
 class GrainFilter:
     def __init__(self, input, freq, q, type):
+        self._active = type > 0
         self.filter = Biquad(input, freq, q, self.clipTypeToFilter(type))
+        if not self._active:
+            self.filter.stop()
         self.output = Interp(input, self.filter, interp=self.clipTypeToInterp(type))
 
     def stop(self):
@@ -38,11 +41,17 @@ class GrainFilter:
         self.output.stop()
 
     def play(self):
-        self.filter.play()
+        if self._active:
+            self.filter.play()
         self.output.play()
 
     def setType(self, x):
+        self._active = x > 0
         self.filter.type = self.clipTypeToFilter(x)
+        if self._active:
+            self.filter.play()
+        else:
+            self.filter.stop()
         self.output.interp = self.clipTypeToInterp(x)
 
     def clipTypeToFilter(self, x):
@@ -236,7 +245,9 @@ class Module(BaseModule):
         self.mul_rng = DBToA(self.dbamp_rng)
         self.det_rng = Sig(self.detune_rng, mul=0.01)
 
-        for key in self.stack_dict.keys():
+        if os.environ.get('CECILIA_OFFLINE_WORKER') == '1':
+            self.stack_dict = {self.current_synth: self.stack_dict[self.current_synth]}
+        for key in list(self.stack_dict.keys()):
             stack = [self.stack_dict[key](i, self.count, self.frtostack, self.det_rng, self.bright_rng, self.dur_rng, 
                      self.pan_rng, self.ftype_index, self.ffreq_rng, self.fq_rng, self.mul_rng, self.grainenv, self.brightenv, self.nchnls).stop() for i in range(self.num)]
             stack_mix = Mix([gr.out for gr in stack], voices=self.nchnls).stop()
@@ -256,6 +267,7 @@ class Module(BaseModule):
 
     def synth(self, index, value):
         [obj.stop() for obj in self.stack_dict[self.current_synth][0]]
+        self.stack_dict[self.current_synth][1].stop()
         [obj.play() for obj in self.stack_dict[value][0]]
         self.stack_dict[value][1].play()
         self.out.value = self.stack_dict[value][1]

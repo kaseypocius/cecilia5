@@ -68,16 +68,24 @@ class Module(BaseModule):
 
     def balance(self,index,value):
        if index == 0:
-           self.out.interp= 0
-       elif index ==1:
-           self.out.interp= 1
+           self.out.interp = 0
+           self.osc.stop()
+           self.balanced.stop()
+       elif index == 1:
+           self.osc.play()
            self.balanced.input2 = self.osc
+           self.balanced.play()
+           self.out.interp = 1
        elif index == 2:
-           self.out.interp = 1
+           self.osc.stop()
            self.balanced.input2 = self.spec
-       else:
+           self.balanced.play()
            self.out.interp = 1
+       else:
+           self.osc.stop()
            self.balanced.input2 = self.exci
+           self.balanced.play()
+           self.out.interp = 1
 
     def stages_up(self, value):
         self.proc.stages = int(value)

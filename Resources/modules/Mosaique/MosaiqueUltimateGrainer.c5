@@ -123,8 +123,12 @@ class Module(BaseModule):
                             pos=position, dur=duration, dev=self.dev, pan=pan, filterfreq=cutoff,
                             filterq=q, filtertype=self.filtertype_index, chnls=self.nchnls, mul=gain)
         grmix = self.gr.mix(self.nchnls)
-        reference = Sine(min(10000, self.sr * 0.4), mul=0.1)
-        self.out = Interp(grmix, Balance(grmix, reference, freq=10), interp=self.balance_index,
+        self._balance_ref = Sine(min(10000, self.sr * 0.4), mul=0.1)
+        self._balanced = Balance(grmix, self._balance_ref, freq=10)
+        if not self.balance_index:
+            self._balance_ref.stop()
+            self._balanced.stop()
+        self.out = Interp(grmix, self._balanced, interp=self.balance_index,
                           mul=self.env * self.level)
 
         if (self.matchsource_value == "Live Max" and not self.corpus.native
@@ -205,6 +209,12 @@ class Module(BaseModule):
         self.choice_mode = index
 
     def balance(self, index, value):
+        if index:
+            self._balance_ref.play()
+            self._balanced.play()
+        else:
+            self._balance_ref.stop()
+            self._balanced.stop()
         self.out.interp = index
 
     def filtertype(self, index, value):

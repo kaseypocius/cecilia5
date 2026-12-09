@@ -65,11 +65,10 @@ class Module(BaseModule):
         self.ind2_jitter = Randi(min=1-self.ind2jitteramp,
                                     max=1+self.ind2jitteramp, freq=self.ind2jitterfreq)
         self.mod_ind2 = Clip(self.ind2 * self.ind2_jitter, min=0, max=50)
-        self.frequencies = [self.mod_carrier * pitch for pitch in self.polyphony_spread
-                            for channel in range(self.nchnls)]
+        self.frequencies = [self.mod_carrier * pitch for pitch in self.polyphony_spread]
         self.osc = CrossFM(carrier=self.frequencies, ratio=self.mod_ratio, ind1=self.mod_ind1, ind2=self.mod_ind2)
-        self.out = Mix(self.osc, voices=self.nchnls,
-                       mul=0.2 * self.polyphony_scaling * self.env)
+        mono = Mix(self.osc, voices=1, mul=0.2 * self.polyphony_scaling * self.env)
+        self.out = Sig([mono] * self.nchnls)
 
 
 Interface = [

@@ -65,7 +65,7 @@ class Module(BaseModule):
         BaseModule.__init__(self)
         self.snd = self.addSampler("snd")
         self.prefilt = Biquadx(self.snd, freq=self.filter, q=self.filterq, type=self.filttype_index, stages=2, mul=0.25)
-        self.filtChoice = SigTo(0, time=0.005, init=0)
+        self.filtChoice = SigTo(self.filtrouting_index, time=0.005, init=self.filtrouting_index)
         self.toDelays = Interp(self.prefilt, self.snd, interp=self.filtChoice)
         self.jit = Randi(min=1-self.jitamp, max=1+self.jitamp, freq=self.jitspeed, mul=[1]*4)
         self.reportPreparation("Allocating delay buffers")
@@ -89,17 +89,13 @@ class Module(BaseModule):
 #INIT
         self.balance(self.balance_index, self.balance_value)
         self.routing(self.routing_index, self.routing_value)
-        self.filtrouting(self.filtrouting_index, self.filtrouting_value)
+        if self.filtrouting_index == 0:
+            self.postfilt.stop()
+        else:
+            self.prefilt.stop()
 
     def balance(self,index,value):
-        if index == 0:
-            self.out.interp  = 0
-        elif index ==1:
-            self.out.interp  = 1
-            self.balanced.input2 = self.osc
-        elif index == 2:
-            self.out.interp = 1
-            self.balanced.input2 = self.snd
+        self._apply_balance_mode(index)
  
     def filttype(self, index, value):
         self.prefilt.type = index
@@ -114,6 +110,10 @@ class Module(BaseModule):
             self.postfilt.setInput(self.dels, 0.1)
 
     def filtrouting(self, index, value):
+        if index == 0:
+            self.prefilt.play()
+        else:
+            self.postfilt.play()
         self.filtChoice.value = index
             
 Interface = [   csampler(name="snd", label="Audio"),

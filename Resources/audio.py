@@ -852,9 +852,10 @@ class BaseModule:
             self.number_of_voices = int(getattr(self, f'{name}num_value', default_voices))
             self._definePolyTranspo(getattr(self, f'{name}_value', POLY_CHORD_CHOICES[0]))
 
-        analysis = getattr(CeciliaLib.getVar("audioServer"), "analysis_warmup", 0.0)
-        self._metro = Metro(.06).play(dur=self.totalTime, delay=analysis)
-        self._updater = TrigFunc(self._metro, self._updateWidgets).play(dur=self.totalTime, delay=analysis)
+        if os.environ.get('CECILIA_OFFLINE_WORKER') != '1':
+            analysis = getattr(CeciliaLib.getVar("audioServer"), "analysis_warmup", 0.0)
+            self._metro = Metro(.06).play(dur=self.totalTime, delay=analysis)
+            self._updater = TrigFunc(self._metro, self._updateWidgets).play(dur=self.totalTime, delay=analysis)
 
     def _offline_fixed_values(self, *names):
         """Return fixed slider values in a headless offline render, or None if live/automated."""
@@ -888,6 +889,23 @@ class BaseModule:
         if os.environ.get('CECILIA_OFFLINE_WORKER') == '1':
             return (int(size) + 4) / self.sr
         return MAX_FFT_SIZE / self.sr
+
+    def _apply_balance_mode(self, index, source=None):
+        """Switch Balance mode while stopping Sine/Balance streams when inactive."""
+        if index == 0:
+            self.out.interp = 0
+            self.osc.stop()
+            self.balanced.stop()
+        elif index == 1:
+            self.osc.play()
+            self.balanced.input2 = self.osc
+            self.balanced.play()
+            self.out.interp = 1
+        elif index == 2:
+            self.osc.stop()
+            self.balanced.input2 = self.snd if source is None else source
+            self.balanced.play()
+            self.out.interp = 1
 
     ###### Public methods ######
     def getFileinSource(self, name):
@@ -1496,18 +1514,34 @@ class CeciliaAmpModPlugin(CeciliaPlugin):
             self.modring = self.input * self.lforing
 
         if mode == 0:
+            self.lforing.stop()
+            self.modring.stop()
             self.out = Interp(self.input, self.modamp, inter)
         else:
+            self.lfoamp.stop()
+            self.modamp.stop()
             self.out = Interp(self.input, self.modring, inter)
 
     def setPreset(self, x, label):
         self.preset = x
         if self.preset == 0:
             self.out.interp = 0
+            self.lfoamp.stop()
+            self.modamp.stop()
+            self.lforing.stop()
+            self.modring.stop()
         else:
             if self.preset == 1:
+                self.lforing.stop()
+                self.modring.stop()
+                self.lfoamp.play()
+                self.modamp.play()
                 self.out.input2 = self.modamp
             else:
+                self.lfoamp.stop()
+                self.modamp.stop()
+                self.lforing.play()
+                self.modring.play()
                 self.out.input2 = self.modring
             self.out.interp = 1
 
@@ -1567,9 +1601,9 @@ class CeciliaResonatorsPlugin(CeciliaPlugin):
         self.wg1 = Waveguide(self.input, freq=self.sig1(), dur=30, mul=.05)
         self.f2 = self.sig1() * self.sig2()
         self.wg2 = Waveguide(self.input, freq=self.f2, dur=30, mul=.05)
-        self.f3 = self.sig1() * self.sig2() * self.sig2()
+        self.f3 = self.f2 * self.sig2()
         self.wg3 = Waveguide(self.input, freq=self.f3, dur=30, mul=.05)
-        self.f4 = self.sig1() * self.sig2() * self.sig2() * self.sig2()
+        self.f4 = self.f3 * self.sig2()
         self.wg4 = Waveguide(self.input, freq=self.f4, dur=30, mul=.05)
         self.total = self.wg1 + self.wg2 + self.wg3 + self.wg4
         self.mix = Interp(self.input, self.total, self.sig3())
@@ -1616,6 +1650,7 @@ class CeciliaChaosModPlugin(CeciliaPlugin):
         self.preset = x
         if self.preset == 0:
             self.out.interp = 0
+            self.lfo.value.stop()
         else:
             self.lfo.value.stop()
             if self.preset == 1:
@@ -2183,22 +2218,27 @@ class AudioServer():
 
     def _loadOutputPlugins(self):
         plugins = CeciliaLib.getVar("plugins")
-
+        offline = os.environ.get("CECILIA_OFFLINE_WORKER") == "1"
+        tmp_out = self.out
         for i in range(NUM_OF_PLUGINS):
-            if i == 0:
-                tmp_out = self.out
-            else:
-                tmp_out = self.pluginObjs[i - 1].out
-            if plugins[i] is None:
+            pl = plugins[i]
+            if pl is None:
+                if offline:
+                    self.pluginObjs[i] = None
+                    continue
                 self.pluginObjs[i] = CeciliaNonePlugin(tmp_out)
                 self.pluginObjs[i].name = "None"
+                tmp_out = self.pluginObjs[i].out
             else:
-                pl = plugins[i]
                 name, params, knobs = pl.getName(), pl.getParams(), pl.getKnobs()
+                if offline and len(params) > 3 and params[3] == 0:
+                    self.pluginObjs[i] = None
+                    continue
                 self.pluginObjs[i] = self.pluginDict[name](tmp_out, params, knobs)
                 self.pluginObjs[i].name = name
+                tmp_out = self.pluginObjs[i].out
 
-        self.output = Sig(self.pluginObjs[-1].out).out()
+        self.output = Sig(tmp_out).out()
 
     def movePlugin(self, vpos, dir):
         i1 = vpos

@@ -73,10 +73,12 @@ class Module(MosaiqueSource.SpectralInputs, BaseModule):
         self.oneOverSr = 1.0 / self.sr
         frames = int(self.maxd.get() * self.sr / (self.size / self.olaps))
 
-        self.dtab = DataTable(size=8192)
-        self.tabscl = TableScale(self.delays, self.dtab, mul=frames)
-        
         offline = os.environ.get('CECILIA_OFFLINE_WORKER') == '1'
+        self.dtab = DataTable(size=8192)
+        self.tabscl = None if offline else TableScale(self.delays, self.dtab, mul=frames)
+        if offline:
+            self._update_delay_table(frames)
+        
         self.delsrc = Delay(self.snd, delay=self.size*self.oneOverSr,
                             maxdelay=(self.size + 4)*self.oneOverSr if offline else MAX_FFT_SIZE*self.oneOverSr)
 
@@ -97,6 +99,14 @@ class Module(MosaiqueSource.SpectralInputs, BaseModule):
         self.fade = SigTo(value=1, time=.05, init=1)
         self.out = Interp(self.delsrc*self.env, self.fout, self.mix, mul=self.fade)
 
+    def _update_delay_table(self, frames):
+        if self.tabscl is not None:
+            self.tabscl.mul = frames
+        else:
+            import numpy as np
+            np.multiply(np.asarray(self.delays.getTable(), dtype=np.float64), frames,
+                        out=np.asarray(self.dtab._base_objs[0].getTableStream()), casting='unsafe')
+
     @MosaiqueSource.guard_fft_resize
     def fftsize(self, index, value):
         self.size = int(value)
@@ -105,7 +115,7 @@ class Module(MosaiqueSource.SpectralInputs, BaseModule):
         self.delsrc.delay = self.size*self.oneOverSr
         self.fin.size = self.size
         frames = int(self.maxd.get() * self.sr / (self.size / self.olaps))
-        self.tabscl.mul = frames
+        self._update_delay_table(frames)
         time.sleep(.05)
         self.fade.value = 1
 
@@ -116,7 +126,7 @@ class Module(MosaiqueSource.SpectralInputs, BaseModule):
         time.sleep(.05)
         self.fin.overlaps = self.olaps
         frames = int(self.maxd.get() * self.sr / (self.size / self.olaps))
-        self.tabscl.mul = frames
+        self._update_delay_table(frames)
         time.sleep(.05)
         self.fade.value = 1
 

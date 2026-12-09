@@ -110,14 +110,7 @@ class Module(BaseModule):
         self.balance(self.balance_index, self.balance_value)
 
     def balance(self, index, value):
-        if index == 0:
-            self.out.interp  = 0
-        elif index ==1:
-           self.out.interp  = 1
-           self.balanced.input2 = self.osc
-        elif index == 2:
-           self.out.interp = 1
-           self.balanced.input2 = self.grmix
+        self._apply_balance_mode(index, self.grmix)
 
     def filtertype(self, index, value):
         self.gr.filtertype = index

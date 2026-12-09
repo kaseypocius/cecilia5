@@ -2,6 +2,7 @@
 import ctypes
 import ctypes.util
 import hashlib
+import math
 import os
 import sys
 import struct
@@ -168,7 +169,9 @@ class AudioWriter:
 
     def write(self, samples):
         data = np.ascontiguousarray(samples, dtype=np.float64)
-        if data.ndim != 2 or data.shape[1] != self.channels or not np.isfinite(data).all():
+        if data.ndim != 2 or data.shape[1] != self.channels:
+            raise ValueError('Invalid channel shape or non-finite audio samples')
+        if data.size and not (math.isfinite(float(data.min())) and math.isfinite(float(data.max()))):
             raise ValueError('Invalid channel shape or non-finite audio samples')
         if self.wav is not None:
             scale = self.scale
@@ -213,23 +216,44 @@ class AudioWriter:
 def mono_centered_frames(source, offset, length, centers, size):
     """Yield overlapping mono analysis windows, zero-padded to the selected range."""
     frame = np.zeros(size)
-    previous = -2 * size
+    chunk_frames = max(size, source.block_frames)
+    mono = source.info.channels == 1
+    buf = np.empty(0, dtype=np.float64)
+    buf_start = 0
+    buf_end = 0
+
+    def _read_mono(abs_start, count):
+        source.seek(abs_start)
+        block = source.read(count)
+        if block.size and not (math.isfinite(float(block.min())) and math.isfinite(float(block.max()))):
+            raise ValueError("Analysis audio must contain finite samples.")
+        return block[:, 0] if mono else block.mean(axis=1)
+
     for center in centers:
         start = int(center) - size // 2
-        shared = max(0, size - (start - previous))
-        frame[:shared] = frame[size - shared:]
-        frame[shared:] = 0
-        read_from = max(0, start + shared)
+        read_from = max(0, start)
         read_to = min(length, start + size)
+        if read_from > start:
+            frame[:read_from - start] = 0.0
+        if read_to < start + size:
+            frame[read_to - start:] = 0.0
         if read_to > read_from:
-            cursor = read_from - start
-            for block in source.blocks(offset + read_from, read_to - read_from):
-                if not np.isfinite(block).all():
-                    raise ValueError("Analysis audio must contain finite samples.")
-                frame[cursor:cursor + len(block)] = block.mean(axis=1)
-                cursor += len(block)
+            if read_from < buf_start or read_to > buf_end:
+                if read_from >= buf_start and read_from < buf_end and (read_to - buf_start) <= chunk_frames * 2:
+                    # Keep the overlapping tail and extend sequentially without seeking back.
+                    keep = buf[read_from - buf_start:]
+                    need = min(length - buf_end, max(read_to - buf_end, chunk_frames))
+                    tail = _read_mono(offset + buf_end, need)
+                    buf = np.concatenate((keep, tail))
+                    buf_start = read_from
+                    buf_end = buf_start + len(buf)
+                else:
+                    grab = min(length - read_from, max(read_to - read_from, chunk_frames))
+                    buf = _read_mono(offset + read_from, grab)
+                    buf_start = read_from
+                    buf_end = buf_start + len(buf)
+            frame[read_from - start:read_to - start] = buf[read_from - buf_start:read_to - buf_start]
         yield frame
-        previous = start
 
 
 def audio_peak(path, *, progress=None):

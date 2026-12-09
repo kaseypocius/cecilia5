@@ -1,6 +1,9 @@
 class GrainFilter:
     def __init__(self, input, freq, q, type):
+        self._active = type > 0
         self.filter = Biquad(input, freq, q, self.clipTypeToFilter(type))
+        if not self._active:
+            self.filter.stop()
         self.output = Interp(input, self.filter, interp=self.clipTypeToInterp(type))
 
     def stop(self):
@@ -8,11 +11,17 @@ class GrainFilter:
         self.output.stop()
 
     def play(self):
-        self.filter.play()
+        if self._active:
+            self.filter.play()
         self.output.play()
 
     def setType(self, x):
+        self._active = x > 0
         self.filter.type = self.clipTypeToFilter(x)
+        if self._active:
+            self.filter.play()
+        else:
+            self.filter.stop()
         self.output.interp = self.clipTypeToInterp(x)
 
     def clipTypeToFilter(self, x):
@@ -41,7 +50,8 @@ class GrainSnd:
         self.amp = TrigEnv(self.trig, env, self.dur, mul=self.mul*0.25)
         self.pointer = TrigEnv(self.trig, ramp, self.dur, mul=self.dur*self.freq/table_dur, add=self.start)
         self.s1 = Pointer(table, self.pointer, mul=self.amp)
-        self.filter = GrainFilter(self.s1, freq=self.ffr, q=self.fq, type=ftype)
+        grain_sig = self.s1.mix(1) if len(self.s1) > 1 else self.s1
+        self.filter = GrainFilter(grain_sig, freq=self.ffr, q=self.fq, type=ftype)
         self.out = SPan(self.filter.output, outs=nchnls, pan=self.pan)
 
 class Module(BaseModule):

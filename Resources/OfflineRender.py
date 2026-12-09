@@ -1744,12 +1744,27 @@ class _HeadlessRenderWorker:
         reporter.stage("stitching", detail, 0.0)
         peak_amp = 0.0
         fade_samps = min(total_frames // 2, int(round(global_fade * sr)))
+        if xfade_frames > 0:
+            u = np.arange(xfade_frames, dtype=np.float64) / max(1, xfade_frames - 1)
+            if xfade_shape == "equal_power":
+                w_out_raw, w_in_raw = np.cos(0.5 * np.pi * u), np.sin(0.5 * np.pi * u)
+                denom = w_out_raw + w_in_raw
+                xfade_in = (w_in_raw / denom)[:, None]
+                xfade_out = (w_out_raw / denom)[:, None]
+            else:
+                cos_u = np.cos(np.pi * u)
+                xfade_in = (0.5 * (1.0 - cos_u))[:, None]
+                xfade_out = (0.5 * (1.0 + cos_u))[:, None]
+        else:
+            xfade_in = xfade_out = None
+        ch_indices = np.arange(nchnls)
         with ExitStack() as stack:
             readers = [stack.enter_context(AudioReader(c["path"])) for c in chunks]
             writer = stack.enter_context(AudioWriter(output_path, sr, nchnls, total_frames,
                                                      fileformat, sampletype))
-            for start in range(0, total_frames, max(1, BLOCK_SAMPLES // nchnls)):
-                stop = min(total_frames, start + max(1, BLOCK_SAMPLES // nchnls))
+            block_frames = max(1, BLOCK_SAMPLES // nchnls)
+            for start in range(0, total_frames, block_frames):
+                stop = min(total_frames, start + block_frames)
                 accum = np.zeros((stop-start, nchnls), dtype=np.float64)
                 for idx, (cinfo, reader) in enumerate(zip(chunks, readers)):
                     a, b = int(cinfo["a_frame"]), int(cinfo["b_frame"])
@@ -1762,21 +1777,18 @@ class _HeadlessRenderWorker:
                         continue
                     reader.seek(offset)
                     raw = reader.read(available)
-                    seg = raw[:, np.minimum(np.arange(nchnls), reader.info.channels-1)]
-                    positions = np.arange(lo-a, lo-a+available)
-                    if xfade_frames > 0 and b-a >= xfade_frames:
-                        for enabled, incoming in ((idx > 0, True), (idx < len(chunks)-1, False)):
-                            if not enabled:
-                                continue
-                            indices = positions if incoming else positions-(b-a-xfade_frames)
-                            mask = (indices >= 0) & (indices < xfade_frames)
-                            u = indices[mask] / max(1, xfade_frames-1)
-                            if xfade_shape == "equal_power":
-                                out, ins = np.cos(0.5*np.pi*u), np.sin(0.5*np.pi*u)
-                                weights = (ins if incoming else out)/(out+ins)
-                            else:
-                                weights = 0.5*(1.0 + (-1 if incoming else 1)*np.cos(np.pi*u))
-                            seg[mask] *= weights[:, None]
+                    seg = raw if reader.info.channels == nchnls else raw[:, np.minimum(ch_indices, reader.info.channels-1)]
+                    if xfade_frames > 0 and b - a >= xfade_frames:
+                        rel_lo = lo - a
+                        rel_hi = rel_lo + available
+                        if idx > 0 and rel_lo < xfade_frames:
+                            end_in = min(rel_hi, xfade_frames)
+                            seg[:end_in - rel_lo] *= xfade_in[rel_lo:end_in]
+                        if idx < len(chunks) - 1:
+                            out_start = b - a - xfade_frames
+                            if rel_hi > out_start:
+                                beg_out = max(rel_lo, out_start)
+                                seg[beg_out - rel_lo:rel_hi - rel_lo] *= xfade_out[beg_out - out_start:rel_hi - out_start]
                     accum[lo-start:lo-start+available] += seg
                 if fade_samps > 1 and (start < fade_samps or stop > total_frames - fade_samps):
                     positions = np.arange(start, stop)
@@ -1847,14 +1859,21 @@ class _HeadlessRenderWorker:
                 readers = [stack.enter_context(AudioReader(path)) for path in branch_files
                            if path and os.path.isfile(path)]
                 writer = stack.enter_context(AudioWriter(temp_mixed_wav, sr, nchnls, length))
-                for start in range(0, length, max(1, BLOCK_SAMPLES // nchnls)):
-                    count = min(length-start, max(1, BLOCK_SAMPLES // nchnls))
+                ch_indices = np.arange(nchnls)
+                block_frames = max(1, BLOCK_SAMPLES // nchnls)
+                for start in range(0, length, block_frames):
+                    count = min(length-start, block_frames)
                     mixed = np.zeros((count, nchnls), dtype=np.float64)
                     for reader in readers:
                         available = min(count, max(0, reader.info.frames-start))
                         if available:
                             raw = reader.read(available)
-                            mixed[:available] += raw[:, np.minimum(np.arange(nchnls), reader.info.channels-1)] * cable_gain
+                            if reader.info.channels == nchnls:
+                                mixed[:available] += raw
+                            else:
+                                mixed[:available] += raw[:, np.minimum(ch_indices, reader.info.channels-1)]
+                    if cable_gain != 1.0:
+                        mixed *= cable_gain
                     writer.write(mixed)
                     reporter.stage("mixing", "Combining branches", writer.written / length)
 

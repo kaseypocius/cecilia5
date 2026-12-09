@@ -176,7 +176,7 @@ class WavetableBank:
             band = MatrixPointer(matrix, x, y)
             readers.append(band)
             limit = 0.46 * self.sample_rate / count
-            blend = Clip((limit - frequency) / (0.25 * limit), min=0, max=1)
+            blend = Clip(Sig(frequency, mul=-4.0 / limit, add=4.0), min=0, max=1)
             signal = Interp(signal, band, blend)
         return signal, readers
 
@@ -217,16 +217,46 @@ def _padded_rows(rows):
 def corpus_bank_bytes(rows, sample_width):
     if rows <= 0:
         return 0
-    pages, tail = divmod(rows, CORPUS_PAGE_ROWS)
-    native_rows = pages * _padded_rows(CORPUS_PAGE_ROWS) + (_padded_rows(tail) if tail else 0)
-    page_rows = _padded_rows(min(rows, CORPUS_PAGE_ROWS))
-    # Retain only the native matrices (including per-row allocator rounding on
-    # ~4 KiB/8 KiB row buffers). Harmonics, Python rows, and temporary
-    # time-domain arrays are streamed one page at a time.
-    native = native_rows * len(HARMONIC_BANDS) * ((TABLE_SIZE + 2) * sample_width + 1536)
+    page_rows = min(rows, CORPUS_PAGE_ROWS)
+    # CorpusWavetableBank stores each page's bands in contiguous 1D DataTables
+    # filled zero-copy via getTableStream() (no NewMatrix Python float boxing).
+    native = rows * len(HARMONIC_BANDS) * ((TABLE_SIZE + 1) * sample_width + 256)
     harmonics = page_rows * (HARMONIC_BANDS[-1] + 1) * (2 * sample_width)
-    scratch = page_rows * ((TABLE_SIZE + 1) * 56 + 128)
+    scratch = page_rows * (TABLE_SIZE + 1) * 8
     return native + harmonics + scratch
+
+
+class _CorpusWavetablePage:
+    """One page of band-limited wavetable rows stored in zero-copy 1D DataTables."""
+
+    def __init__(self, harmonics, sample_rate):
+        from .audio import DataTable
+
+        bands = tuple(sorted({min(count, harmonics.shape[1] - 1) for count in HARMONIC_BANDS}))
+        self.sample_rate = sample_rate
+        self.rows = len(harmonics)
+        self.width = TABLE_SIZE + 1
+        self.size = self.rows * self.width
+        self.tables = []
+
+        top_waves = np.fft.irfft(harmonics[:, :bands[-1] + 1], n=TABLE_SIZE, axis=1)
+        raw_peak = float(np.max(np.abs(top_waves)))
+        self.peak = raw_peak
+        inv_scale = 1.0 / max(raw_peak, np.finfo(float).tiny)
+
+        def _make_table(waves):
+            dt = DataTable(size=self.size)
+            view = np.asarray(dt._base_objs[0].getTableStream()).reshape(self.rows, self.width)
+            np.multiply(waves, inv_scale, out=view[:, :-1])
+            view[:, -1] = view[:, 0]
+            return dt
+
+        top_table = (bands[-1], _make_table(top_waves))
+        del top_waves
+        for count in bands[:-1]:
+            waves = np.fft.irfft(harmonics[:, :count + 1], n=TABLE_SIZE, axis=1)
+            self.tables.append((count, _make_table(waves)))
+        self.tables.append(top_table)
 
 
 class CorpusWavetableBank:
@@ -237,13 +267,14 @@ class CorpusWavetableBank:
         from .RenderMemory import sample_width
 
         groups = corpus_cycles(corpus, frame_size)
-        # Keep each source open while its ranges are read; all IDs referring
-        # to the same waveform share one native row.
-        ordered = sorted(groups, key=lambda key: key[0])
+        # Sort by (path, start, length) so file reads stay sequential; all IDs
+        # referring to the same waveform share one native row.
+        ordered = sorted(groups)
         total_rows = len(ordered)
         self.rows = {}
         self.pages = []
         self.page_peaks = []
+        self.sample_rate = module.sr
         harmonic_dtype = np.complex128 if sample_width() == 8 else np.complex64
         page_buf = np.zeros((CORPUS_PAGE_ROWS, HARMONIC_BANDS[-1] + 1), dtype=harmonic_dtype)
         page_fill = 0
@@ -252,13 +283,9 @@ class CorpusWavetableBank:
             nonlocal page_fill
             if not page_fill:
                 return
-            page = page_buf[:page_fill]
-            padded = _padded_rows(page_fill)
-            if page_fill < padded:
-                page = np.pad(page, ((0, padded - page_fill), (0, 0)), mode='edge')
-            bank = WavetableBank(page, module.sr)
-            self.pages.append(bank)
-            self.page_peaks.append(bank.peak)
+            page = _CorpusWavetablePage(page_buf[:page_fill], module.sr)
+            self.pages.append(page)
+            self.page_peaks.append(page.peak)
             page_fill = 0
 
         module.reportPreparation("Building corpus wavetables", 0.0)
@@ -281,30 +308,41 @@ class CorpusWavetableBank:
         self.selection = module.live_slices(corpus)
 
     def _row_reader(self, phase, row, frequency):
-        from .audio import Sig
+        from .audio import Clip, Interp, Pointer2, Sig
 
         def locate(row_index):
-            page, offset = divmod(row_index, CORPUS_PAGE_ROWS)
-            bank = self.pages[page]
-            return bank, offset / bank.rows, self.page_gains[page]
+            page_idx, offset = divmod(row_index, CORPUS_PAGE_ROWS)
+            page = self.pages[page_idx]
+            return page, (offset * page.width) / page.size, TABLE_SIZE / page.size, self.page_gains[page_idx]
 
-        bank, position, scale = locate(row)
-        y = Sig(position)
+        page, base_pos, scale_pos, scale = locate(row)
+        row_base = Sig(base_pos)
+        row_scale = Sig(scale_pos)
         gain = Sig(scale)
-        raw_signal, readers = bank._read_at(phase, y, frequency)
-        signal = Sig(raw_signal, mul=gain)
+        pos = Sig(phase, mul=row_scale, add=row_base)
+        _, table = page.tables[0]
+        signal = Pointer2(table, pos, interp=2, autosmooth=False)
+        readers = [signal]
+        for count, table in page.tables[1:]:
+            band = Pointer2(table, pos, interp=2, autosmooth=False)
+            readers.append(band)
+            limit = 0.46 * self.sample_rate / count
+            blend = Clip(Sig(frequency, mul=-4.0 / limit, add=4.0), min=0, max=1)
+            signal = Interp(signal, band, blend)
+        out_sig = Sig(signal, mul=gain)
 
         def select(row_index):
-            nonlocal bank
-            target, position, scale = locate(row_index)
-            if target is not bank:
-                for reader, (_, matrix) in zip(readers, target.matrices):
-                    reader.setMatrix(matrix)
-                bank = target
-            y.value = position
+            nonlocal page
+            target, base_pos, scale_pos, scale = locate(row_index)
+            if target is not page:
+                for reader, (_, target_table) in zip(readers, target.tables):
+                    reader.table = target_table
+                row_scale.value = scale_pos
+                page = target
+            row_base.value = base_pos
             gain.value = scale
 
-        return signal, select
+        return out_sig, select
 
     def read(self, phase, position, frequency):
         from .audio import Interp

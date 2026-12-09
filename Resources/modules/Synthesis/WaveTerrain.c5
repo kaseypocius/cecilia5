@@ -1,10 +1,11 @@
-from math import cos, hypot, pi, sin, tau
+import numpy as np
+from math import pi, tau
 
 
 TERRAINS = {
-    "Ridges": lambda x, y: sin(x + 1.7 * sin(y)),
-    "Crosshatch": lambda x, y: 0.55 * sin(2 * x + y) + 0.45 * cos(x - 3 * y),
-    "Ripples": lambda x, y: cos(1.6 * hypot(x - pi, y - pi) + 0.65 * sin(x + y)),
+    "Ridges": lambda x, y: np.sin(x + 1.7 * np.sin(y)),
+    "Crosshatch": lambda x, y: 0.55 * np.sin(2 * x + y) + 0.45 * np.cos(x - 3 * y),
+    "Ripples": lambda x, y: np.cos(1.6 * np.hypot(x - pi, y - pi) + 0.65 * np.sin(x + y)),
 }
 
 
@@ -44,10 +45,10 @@ class Module(BaseModule):
     def __init__(self):
         super().__init__()
         size = 128
-        coordinates = [tau * point / size for point in range(size)]
+        coords = np.arange(size, dtype=np.float64) * (tau / size)
         surface = TERRAINS[self.terrain_value]
         self.reportPreparation("Building waveform terrain")
-        terrain = NewMatrix(size, size, [[surface(x, y) for x in coordinates] for y in coordinates])
+        terrain = NewMatrix(size, size, surface(coords[None, :], coords[:, None]).tolist())
 
         pitch = Clip(Sig([self.frequency * ratio for ratio in self.polyphony_spread]),
                      min=1, max=0.12 * self.sr)

@@ -20,16 +20,28 @@ class SinusoidalAnalysis:
 
 
 def _spectral_peaks(spectrum, maximum):
-    power = np.abs(spectrum) ** 2
+    power = spectrum.real * spectrum.real + spectrum.imag * spectrum.imag
     peaks = np.flatnonzero((power[1:-1] > power[:-2]) & (power[1:-1] >= power[2:])) + 1
     peaks = peaks[power[peaks] > max(power.max() * 1e-6, 1e-14)]
     strongest = peaks[np.argsort(-power[peaks], kind="stable")[:4 * maximum]]
     # The neighborhood median estimates the noise floor even when another
     # partial is close by. Exclude the center peak's main lobe.
-    neighbors = strongest[:, None] + np.r_[-12:-2, 3:13]
-    valid = (neighbors >= 0) & (neighbors < len(power))
-    local = power[np.clip(neighbors, 0, len(power) - 1)]
-    floor = np.nanmedian(np.where(valid, local, np.nan), axis=1) if len(strongest) else np.empty(0)
+    if len(strongest):
+        offsets = np.r_[-12:-2, 3:13]
+        interior = (strongest >= 12) & (strongest < len(power) - 12)
+        floor = np.empty(len(strongest), dtype=np.float64)
+        if interior.any():
+            local_in = power[strongest[interior, None] + offsets]
+            part = np.partition(local_in, (9, 10), axis=1)
+            floor[interior] = 0.5 * (part[:, 9] + part[:, 10])
+        if not interior.all():
+            edge = ~interior
+            neighbors = strongest[edge, None] + offsets
+            valid = (neighbors >= 0) & (neighbors < len(power))
+            local_ed = power[np.clip(neighbors, 0, len(power) - 1)]
+            floor[edge] = np.nanmedian(np.where(valid, local_ed, np.nan), axis=1)
+    else:
+        floor = np.empty(0)
     peaks = strongest[power[strongest] > 14 * floor][:maximum]
     left, middle, right = np.log(np.maximum(power[peaks[:, None] + [-1, 0, 1]], 1e-30)).T
     fractional_bins = peaks + 0.5 * (left - right) / (left - 2 * middle + right)
@@ -137,7 +149,7 @@ def analyze_recording(path, offset, seconds, size, tracks, output_rate, *, frame
             occupied = active | selected
             active = selected
 
-            power = abs(residual) ** 2
+            power = residual.real * residual.real + residual.imag * residual.imag
             power[-1] *= 0.5  # Nyquist is its own negative-frequency partner.
             energy = np.bincount(bands[audible], weights=power[audible], minlength=noise_rms.shape[1])
             noise_rms[row] = np.sqrt(energy * power_scale)

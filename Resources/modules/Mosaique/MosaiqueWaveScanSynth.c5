@@ -66,10 +66,11 @@ class Module(MosaiqueSource.SliceSources, BaseModule):
             return Pointer2(self.packed.table, start + position * span, interp=2, autosmooth=False, mul=.7)
 
         self.reader = selection.read(lambda pair: self.packed.region(pair[0]), read_slice)
-        self.readerBL = IRWinSinc(self.reader, freq=0, order=16)
+        self.readerMix = Mix(self.reader, voices=self.nchnls)
+        self.readerBL = IRWinSinc(self.readerMix, freq=0, order=16)
         self.filter = Biquadx(self.readerBL, freq=self.lowfreq, q=0.7, stages=2)
 
-        self.out = Mix(self.filter, voices=self.nchnls, mul=self.env * self.polyphony_scaling)
+        self.out = Sig(self.filter, mul=self.env * self.polyphony_scaling)
 
 
 Interface = [

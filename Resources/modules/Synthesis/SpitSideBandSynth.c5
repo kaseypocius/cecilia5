@@ -81,12 +81,9 @@ class Module(BaseModule):
         self.index2_jitter = Randi(min=1-self.index2jitteramp,
                                     max=1+self.index2jitteramp, freq=self.index2jitterfreq)
         self.mod_index2 = Clip(self.index2 * self.index2_jitter, min=0, max=20)
-        self.mod_frequencies = [self.mod_modfreq * pitch for pitch in self.polyphony_spread
-                                for channel in range(self.nchnls)]
-        self.carriers1 = [self.mod_carrier1 * pitch for pitch in self.polyphony_spread
-                          for channel in range(self.nchnls)]
-        self.carriers2 = [self.mod_carrier2 * pitch for pitch in self.polyphony_spread
-                          for channel in range(self.nchnls)]
+        self.mod_frequencies = [self.mod_modfreq * pitch for pitch in self.polyphony_spread]
+        self.carriers1 = [self.mod_carrier1 * pitch for pitch in self.polyphony_spread]
+        self.carriers2 = [self.mod_carrier2 * pitch for pitch in self.polyphony_spread]
         self.sinus = HarmTable()
         self.modulator1 = Sine(freq=self.mod_frequencies, mul=self.mod_index1 / (2 * math.pi))
         self.odd_wave1 = Pointer(table=self.sinus, index=self.modulator1)
@@ -106,17 +103,14 @@ class Module(BaseModule):
         self.even_imag2 = self.even2["imag"] * self.carrier_cosine2
         self.lower = self.even_real2 - self.even_imag2
         self.upper = self.even_real2 + self.even_imag2
-        self.sidebands = []
-        for voice in range(self.number_of_voices):
-            for channel in range(self.nchnls):
-                index = voice * self.nchnls + channel
-                if self.nchnls == 1:
-                    self.sidebands.append((self.lower[index] + self.upper[index]) * 0.5)
-                else:
-                    self.sidebands.append(self.upper[index] if channel % 2 else self.lower[index])
-        self.sideband_signal = Sig(self.sidebands)
-        self.out = Mix(self.sideband_signal, voices=self.nchnls,
-                       mul=0.2 * self.polyphony_scaling * self.env)
+        lower_mix = Mix(self.lower, voices=1)
+        upper_mix = Mix(self.upper, voices=1)
+        if self.nchnls == 1:
+            self.sideband_signal = (lower_mix + upper_mix) * 0.5
+        else:
+            self.sideband_signal = Sig([upper_mix if channel % 2 else lower_mix
+                                        for channel in range(self.nchnls)])
+        self.out = Sig(self.sideband_signal, mul=0.2 * self.polyphony_scaling * self.env)
 
 
 Interface = [

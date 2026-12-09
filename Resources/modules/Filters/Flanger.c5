@@ -66,6 +66,11 @@ class Module(BaseModule):
             feedback = Clip(getattr(self, "feedback%d" % index), min=0, max=0.999)
             delay = Delay(self.snd, delay=delay_time, feedback=feedback, maxdelay=0.02)
             flanger = (self.snd + delay) * math.sqrt(0.5)
+            if not self.enabled[index - 1]:
+                modulation.stop()
+                delay_time.stop()
+                delay.stop()
+                flanger.stop()
             self.mid_delays.append(mid)
             self.modulators.append(modulation)
             self.delay_times.append(delay_time)
@@ -77,6 +82,11 @@ class Module(BaseModule):
 
     def onoff(self, index, value):
         self.enabled[index] = int(bool(value))
+        if self.enabled[index]:
+            self.modulators[index].play()
+            self.delay_times[index].play()
+            self.delays[index].play()
+            self.flangers[index].play()
         count = sum(self.enabled)
         scale = 1.0 / count if count else 0.0
         self.dry_gain.value = int(count == 0)

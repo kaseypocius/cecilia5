@@ -43,11 +43,13 @@ class Module(BaseModule):
         self.polyfreqs = self.polyphony_spread
         self.ply1 = [self.bfreq*i*self.rnd1 for i in self.polyfreqs]
         self.ply2 = [self.bfreq*i*self.rnd2 for i in self.polyfreqs]
-        self.ply3 = [self.bfreq*i for i in self.polyfreqs for j in range(self.nchnls)]
-        self.pfreqs = self.ply3+self.ply1+self.ply2
-        self.pul = Pulsar(self.wavetable, self.wind, freq=self.pfreqs, frac=self.width, 
-                          phase=0, interp=4, mul=0.1*self.polyphony_scaling*self.env)
-        self.out = Mix(self.pul, voices=self.nchnls)
+        self.ply3 = [self.bfreq*i for i in self.polyfreqs]
+        amp = 0.1 * self.polyphony_scaling * self.env
+        self.pul_center = Pulsar(self.wavetable, self.wind, freq=self.ply3, frac=self.width,
+                                 phase=0, interp=4, mul=amp)
+        self.pul = Pulsar(self.wavetable, self.wind, freq=self.ply1+self.ply2, frac=self.width,
+                          phase=0, interp=4, mul=amp)
+        self.out = Mix(self.pul, voices=self.nchnls) + Mix(self.pul_center, voices=1)
 
         #INIT
         self.wavedict = {'Sine':[1], 'Sawtooth':[1, 0.5, 0.333, 0.25, 0.2, 0.167, 0.143, 0.111, 0.1], 'Square':[1, 0, 0.333, 0, 0.2, 0, 0.143, 0, 0.111],

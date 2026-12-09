@@ -9,20 +9,16 @@ def clipint(value, maxi):
     return value
 
 def primes(mini=512, maxi=8192):
-    ps, pp = [2, 3], 3
-    while pp < maxi:
-        pp += 2
-        test = True
-        sqrtpp = sqrt(pp)
-        for a in ps:
-            if a > sqrtpp: 
-                break
-            if pp % a == 0:
-                test = False
-                break
-        if test: 
-            ps.append(pp)
-    return [x for x in ps if x > mini]
+    limit = int(maxi)
+    if limit < 2:
+        return []
+    sieve = bytearray(b'\x01') * (limit + 1)
+    sieve[0] = sieve[1] = 0
+    for p in range(2, int(sqrt(limit)) + 1):
+        if sieve[p]:
+            sieve[p * p:limit + 1:p] = bytes(((limit - p * p) // p) + 1)
+    start = max(2, int(mini) + 1)
+    return [n for n in range(start, limit + 1) if sieve[n]]
 
 def linmin(values, num):
     l = len(values)

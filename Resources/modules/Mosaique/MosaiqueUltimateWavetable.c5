@@ -162,12 +162,18 @@ class Module(MosaiqueSource.SliceSources, BaseModule):
                       min=20, max=0.46 * self.sr)
         q = Clip(self.filterq * (1 + self.jitter(self.qjitter)), min=0.5, max=20)
         self.filter = Biquad(dry, freq=cutoff, q=q, type=max(0, self.filtertype_index - 1))
+        if self.filtertype_index == 0:
+            self.filter.stop()
         self.filter_on = SigTo(float(self.filtertype_index != 0), init=float(self.filtertype_index != 0))
         filtered = Interp(dry, self.filter, self.filtermix * self.filter_on)
-        compressed = Compress(filtered, thresh=-14, ratio=3, risetime=.008, falltime=.1)
-        balanced = Balance(filtered, dry, freq=10)
+        self._compressed = Compress(filtered, thresh=-14, ratio=3, risetime=.008, falltime=.1)
+        self._balanced = Balance(filtered, dry, freq=10)
+        if self.balance_index != 1:
+            self._compressed.stop()
+        if self.balance_index != 2:
+            self._balanced.stop()
         self.balance_select = SigTo(self.balance_index, init=self.balance_index)
-        levels = Selector([filtered, compressed, balanced], voice=self.balance_select)
+        levels = Selector([filtered, self._compressed, self._balanced], voice=self.balance_select)
         levels.setMode(1)
         voices = Sig(levels, mul=1 + self.jitter(self.leveljitter))
         mono = Mix(voices, voices=1)
@@ -286,9 +292,22 @@ class Module(MosaiqueSource.SliceSources, BaseModule):
 
     def filtertype(self, index, value):
         self.filter.type = max(0, index - 1)
+        if index != 0:
+            self.filter.play()
+        else:
+            self.filter.stop()
         self.filter_on.value = float(index != 0)
 
     def balance(self, index, value):
+        if index == 1:
+            self._compressed.play()
+            self._balanced.stop()
+        elif index == 2:
+            self._balanced.play()
+            self._compressed.stop()
+        else:
+            self._compressed.stop()
+            self._balanced.stop()
         self.balance_select.value = index
 
     def pitchratios(self, values):

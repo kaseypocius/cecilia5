@@ -49,18 +49,28 @@ class Module(BaseModule):
         pairs = (self.nchnls + 1) // 2 if self.layout_value == "Distributed" else 1
         offsets = [i / max(1, pairs - 1) for i in range(pairs)]
         speed = Sig(self.speed, mul=Sig([1 - 0.36 * offset * self.variation for offset in offsets]))
-        self.attractors = [system(pitch=speed, chaos=self.chaos, stereo=True)
-                           for system in ATTRACTORS.values()]
-        self.coordinates = InputFader(self.attractors[self.attractor_index])
+        if os.environ.get('CECILIA_OFFLINE_WORKER') == '1':
+            active_system = list(ATTRACTORS.values())[self.attractor_index]
+            self.attractors = [active_system(pitch=speed, chaos=self.chaos, stereo=True)]
+            self.coordinates = self.attractors[0]
+        else:
+            self.attractors = [system(pitch=speed, chaos=self.chaos, stereo=True)
+                               for system in ATTRACTORS.values()]
+            self.coordinates = InputFader(self.attractors[self.attractor_index])
         driven = Tanh(DCBlock(self.coordinates, mul=self.drive))
         self.filtered = ButLP(driven, freq=Clip(self.cutoff, min=100, max=0.45 * self.sr))
         mono = Sig(self.filtered[0])
         self.field = Sig([self.filtered[ch % len(self.filtered)] for ch in range(self.nchnls)])
-        rotated = Spatial.rotate_channels(self.field, self.rotation, self.orbit)
+        fixed_rot = self._offline_fixed_values("rotation", "orbit")
+        if fixed_rot is not None and fixed_rot == (0, 0):
+            rotated = self.field
+        else:
+            rotated = Spatial.rotate_channels(self.field, self.rotation, self.orbit)
         self.out = Interp(mono, rotated, self.width, mul=0.58 * self.env)
 
     def attractor(self, index, value):
-        self.coordinates.setInput(self.attractors[index], fadetime=0.05)
+        if hasattr(self.coordinates, "setInput"):
+            self.coordinates.setInput(self.attractors[index], fadetime=0.05)
 
 
 Interface = [
