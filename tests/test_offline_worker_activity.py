@@ -262,7 +262,7 @@ class WorkerActivityTests(unittest.TestCase):
         first = {'workers':[{'active':False,'label':'Idle','fraction':0.0}]}
         last = {'workers':[{'active':True,'label':'Preparing','fraction':0.0}],
                 'phase':'Preparing audio','overall_fraction':0,'completed_jobs':0,'total_jobs':1,'elapsed':.5,'eta':None,
-                'memory_worker_limit':2, 'memory_budget_bytes':6*1024**3}
+                'memory_worker_limit':2, 'memory_budget_bytes':6*1024**3, 'memory_estimate_bytes':int(2.5*1024**3)}
         with patch('Resources.OfflineRenderDialog.wx.CallAfter') as queued:
             OfflineRenderDialog._on_worker_progress_bg(panel,first)
             OfflineRenderDialog._on_worker_progress_bg(panel,last)
@@ -272,8 +272,8 @@ class WorkerActivityTests(unittest.TestCase):
         message = panel.progress_bar.set_state.call_args.args[1]
         self.assertTrue(message.startswith('Preparing audio'))
         self.assertNotIn('ETA', message)
-        self.assertIn('RAM budget: up to 2 worker(s)', message)
-        self.assertIn('6.0 GiB shared RAM', message)
+        self.assertIn('Shared RAM limit: 6.0 GiB (est. 2.5 GiB/worker)', message)
+        self.assertIn('capped at 2 worker(s)', message)
 
 
 if __name__ == '__main__':

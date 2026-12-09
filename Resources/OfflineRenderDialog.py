@@ -1768,11 +1768,19 @@ class OfflineRenderDialog(wx.Frame):
         if phase == "Rendering" and eta is not None:
             lbl += f" • ETA {_fmt_time(eta)}"
         memory_limit = ev.get("memory_worker_limit")
-        if memory_limit is not None:
-            lbl += f" • RAM budget: up to {int(memory_limit)} worker(s)"
-        budget = ev.get('memory_budget_bytes')
+        budget = ev.get("memory_budget_bytes")
+        estimate = ev.get("memory_estimate_bytes")
         if budget:
-            lbl += f" • {budget/1024**3:.1f} GiB shared RAM"
+            def _fmt_ram(nbytes):
+                return f"{nbytes / 1024**3:.1f} GiB" if nbytes >= 1024**3 else f"{nbytes / 1024**2:.0f} MiB"
+            ram_lbl = f"Shared RAM limit: {_fmt_ram(budget)}"
+            if estimate:
+                ram_lbl += f" (est. {_fmt_ram(estimate)}/worker)"
+            if memory_limit is not None:
+                ram_lbl += f" • capped at {int(memory_limit)} worker(s)"
+            lbl += f" • {ram_lbl}"
+        elif memory_limit is not None:
+            lbl += f" • capped at {int(memory_limit)} worker(s)"
         if self.is_rendering:
             accent = "#B8860B" if phase in ("Checking inputs", "Preparing audio", "Cancelling") else "#2EA043"
             self.progress_bar.set_state(frac, lbl, accent=accent)
