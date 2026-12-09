@@ -1,3 +1,6 @@
+from concurrent.futures import ThreadPoolExecutor
+import os
+
 import numpy as np
 
 
@@ -120,8 +123,23 @@ class Module(MosaiqueSource.SliceSources, BaseModule):
                 raise ValueError("Load Corpus JSON to use a Corpus Slice timbre.")
             entries = self.fixed_slices(corpus, len(choices))
             self._pad_slices = {name: entries[index % len(entries)] for index, name in enumerate(choices)}
-        a = self._read_timbre("a", size, reference_bin, pitches, pitch, loop_rate, phases)
-        b = self._read_timbre("b", size, reference_bin, pitches, pitch, loop_rate, phases)
+        a_spec = self._timbre_spec("a")
+        b_spec = self._timbre_spec("b")
+        use_parallel = ((size >= 16384 or a_spec[0] in ("Wavetable File", "Corpus Slice")
+                         or b_spec[0] in ("Wavetable File", "Corpus Slice"))
+                        and (os.cpu_count() or 1) > 1)
+        if use_parallel:
+            self.reportPreparation("Building pad timbres A & B")
+            with ThreadPoolExecutor(max_workers=2, thread_name_prefix="Cecilia pad timbre") as pool:
+                fut_a = pool.submit(self._compute_timbre_bands, a_spec, size, reference_bin, pitches)
+                fut_b = pool.submit(self._compute_timbre_bands, b_spec, size, reference_bin, pitches)
+                waves_a, peak_a = fut_a.result()
+                waves_b, peak_b = fut_b.result()
+            a = self._build_timbre_readers(waves_a, peak_a, size, pitches, pitch, loop_rate, phases)
+            b = self._build_timbre_readers(waves_b, peak_b, size, pitches, pitch, loop_rate, phases)
+        else:
+            a = self._read_timbre("a", a_spec, size, reference_bin, pitches, pitch, loop_rate, phases)
+            b = self._read_timbre("b", b_spec, size, reference_bin, pitches, pitch, loop_rate, phases)
         self.voices = Mix(Interp(a, b, self.morph), voices=lanes, mul=0.48 * self.polyphony_scaling)
         mono = Mix(Sig(self.voices[:2]), voices=1, mul=0.5)
         if self.nchnls == 1:
@@ -134,12 +152,22 @@ class Module(MosaiqueSource.SliceSources, BaseModule):
                 rotated = Spatial.rotate_channels(self.field, self.rotation, self.orbit)
             self.out = Interp(mono, rotated, self.width, mul=self.env)
 
-    def _profile(self, endpoint):
+    def _timbre_spec(self, endpoint):
         timbre = getattr(self, f"timbre_{endpoint}_value")
+        bandwidth = int(getattr(self, f"bandwidth_{endpoint}_value"))
         frame_size = getattr(self, f"framesize_{endpoint}_value")
         if timbre == "Corpus Slice":
-            self.reportPreparation(f"Reading corpus timbre {endpoint.upper()}")
-            entry = self._pad_slices[endpoint]
+            return timbre, bandwidth, None, 0.0, frame_size, self._pad_slices[endpoint]
+        if timbre != "Wavetable File":
+            return timbre, bandwidth, None, 0.0, frame_size, None
+        path, offset = self.getFileinSource("table" + endpoint)
+        if not path:
+            raise ValueError(f"Load Wavetable {endpoint.upper()} or choose a factory timbre.")
+        return timbre, bandwidth, path, offset, frame_size, None
+
+    def _profile_from_spec(self, spec, *, progress=None):
+        timbre, _, path, offset, frame_size, entry = spec
+        if timbre == "Corpus Slice":
             levels = np.abs(Wavetable.read_slice_spectrum(entry, frame_size)[1:])
             if not levels.size:
                 return np.empty(0), np.empty(0)
@@ -150,39 +178,35 @@ class Module(MosaiqueSource.SliceSources, BaseModule):
             return (present + 1) / (peak + 1), levels[present]
         if timbre != "Wavetable File":
             return factory_profile(timbre)
-        path, offset = self.getFileinSource("table" + endpoint)
-        if not path:
-            raise ValueError(f"Load Wavetable {endpoint.upper()} or choose a factory timbre.")
-        spectrum = Wavetable.read_bank(path, offset, frame_size, max_frames=1,
-            progress=lambda fraction: self.reportPreparation(f"Reading wavetable {endpoint.upper()}", fraction))[0, 1:]
+        spectrum = Wavetable.read_bank(path, offset, frame_size, max_frames=1, progress=progress)[0, 1:]
         levels = np.abs(spectrum)
         present = levels > levels.max() * 1e-6
         return np.flatnonzero(present) + 1, levels[present]
 
-    def _read_timbre(self, endpoint, size, reference_bin, pitches, pitch, loop_rate, phases):
-        profile = self._profile(endpoint)
-        bandwidth = int(getattr(self, f"bandwidth_{endpoint}_value"))
-        self.reportPreparation(f"Building pad timbre {endpoint.upper()}")
+    def _compute_timbre_bands(self, spec, size, reference_bin, pitches, *, progress=None):
+        profile = self._profile_from_spec(spec, progress=progress)
+        bandwidth = spec[1]
         spectrum = pad_spectrum(size, reference_bin, *profile, bandwidth)
         bins = np.arange(spectrum.shape[1])
-        band_tables = []
+        waves = []
         peak = 1e-12
         for note in pitches:
             cutoff = 0.46 * self.sr * reference_bin / note
             taper = np.clip((cutoff - bins) / (0.08 * cutoff), 0, 1)
             wave = np.fft.irfft(spectrum * taper, n=size, axis=1)
             peak = max(peak, float(np.max(np.abs(wave))))
-            table = DataTable(size=size, chnls=2)
-            for ch, base in enumerate(table._base_objs):
-                np.asarray(base.getTableStream())[:] = wave[ch]
-            band_tables.append(table)
-        del spectrum
+            waves.append(wave)
+        return waves, peak
 
+    def _build_timbre_readers(self, waves, peak, size, pitches, pitch, loop_rate, phases):
         scale = 0.9 / peak
         readers = []
-        for table in band_tables:
-            for base in table._base_objs:
-                np.asarray(base.getTableStream())[:] *= scale
+        for wave in waves:
+            table = DataTable(size=size, chnls=2)
+            for ch, base in enumerate(table._base_objs):
+                view = np.asarray(base.getTableStream())
+                view[:] = wave[ch]
+                view[:] *= scale
             self.tables.append(table)
             readers.append(Osc(table, freq=loop_rate, phase=phases, interp=4))
 
@@ -191,6 +215,14 @@ class Module(MosaiqueSource.SliceSources, BaseModule):
             blend = Clip((note - pitch) / (0.22 * note), min=0, max=1)
             result = Interp(result, warmer, blend)
         return result
+
+    def _read_timbre(self, endpoint, spec, size, reference_bin, pitches, pitch, loop_rate, phases):
+        if spec[0] == "Corpus Slice":
+            self.reportPreparation(f"Reading corpus timbre {endpoint.upper()}")
+        prog = (lambda fraction: self.reportPreparation(f"Reading wavetable {endpoint.upper()}", fraction)) if spec[0] == "Wavetable File" else None
+        self.reportPreparation(f"Building pad timbre {endpoint.upper()}")
+        waves, peak = self._compute_timbre_bands(spec, size, reference_bin, pitches, progress=prog)
+        return self._build_timbre_readers(waves, peak, size, pitches, pitch, loop_rate, phases)
 
 
 Interface = [

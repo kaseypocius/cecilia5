@@ -3,6 +3,7 @@
 from collections import defaultdict, deque
 from concurrent.futures import ThreadPoolExecutor
 from itertools import groupby
+import math
 import os
 
 import numpy as np
@@ -74,6 +75,18 @@ def read_slice_spectrum(entry, frame_size):
         return _cycle_harmonics(_read_cycle(source, entry.start_frame, length), entry.path, maximum=None)
 
 
+def _batch_harmonics(cycles, path, *, maximum=HARMONIC_BANDS[-1]):
+    if cycles.size and not (math.isfinite(float(cycles.min())) and math.isfinite(float(cycles.max()))):
+        raise ValueError(f"Wavetable samples must be finite: {path}")
+    length = cycles.shape[1]
+    spectrum = np.fft.rfft(cycles, axis=1) / length
+    spectrum[:, 0] = 0
+    if length % 2 == 0:
+        # The source's Nyquist bin has no negative-frequency partner.
+        spectrum[:, -1] *= 0.5
+    return spectrum if maximum is None else spectrum[:, :maximum + 1]
+
+
 def read_bank(path, offset, frame_size, *, max_frames=MAX_FRAMES, progress=None):
     """Read the first channel of a file into a bank of harmonic spectra."""
     if progress is not None:
@@ -87,14 +100,41 @@ def read_bank(path, offset, frame_size, *, max_frames=MAX_FRAMES, progress=None)
         count = available // length
         # Retain both endpoints when reducing a large bank to the scan grid.
         rows = np.linspace(0, count - 1, min(count, max_frames), dtype=np.int64)
-        harmonics = np.zeros((len(rows), HARMONIC_BANDS[-1] + 1), dtype=np.complex128)
-        cycle_progress = progress if len(rows) == 1 else None
+        total_rows = len(rows)
+        harmonics = np.zeros((total_rows, HARMONIC_BANDS[-1] + 1), dtype=np.complex128)
+        if length <= MAX_FFT_SIZE and total_rows >= 8:
+            chunk_rows = max(1, min(64, BLOCK_SAMPLES // max(1, length * source.info.channels)))
+            if chunk_rows < 2:
+                chunk_rows = min(16, total_rows)
+            buf = np.empty((chunk_rows, length), dtype=np.float64)
+            pos = 0
+            while pos < total_rows:
+                end = min(total_rows, pos + chunk_rows)
+                batch_rows = rows[pos:end]
+                n = end - pos
+                first_frame = int(batch_rows[0])
+                if n > 1 and int(batch_rows[-1]) - first_frame == n - 1 and n * length <= source.block_frames:
+                    source.seek(start + first_frame * length)
+                    raw = source.read(n * length)[:, 0]
+                    view = raw.reshape(n, length)
+                else:
+                    view = buf[:n]
+                    for idx, frame in enumerate(batch_rows):
+                        view[idx] = _read_cycle(source, start + int(frame) * length, length)
+                spec = _batch_harmonics(view, path)
+                harmonics[pos:end, :spec.shape[1]] = spec
+                pos = end
+                if progress is not None:
+                    progress(pos / total_rows)
+            return harmonics
+
+        cycle_progress = progress if total_rows == 1 else None
         for row, frame in enumerate(rows):
             cycle = _read_cycle(source, start + int(frame) * length, length, cycle_progress)
             spectrum = _cycle_harmonics(cycle, path)
             harmonics[row, :len(spectrum)] = spectrum
             if progress is not None:
-                progress((row + 1) / len(rows))
+                progress((row + 1) / total_rows)
         return harmonics
 
 
@@ -103,14 +143,26 @@ def load_wavetable(module):
     slots = {"Auto": ("tablea", "tableb"), "Built-in": (),
              "A Only": ("tablea",), "B Only": ("tableb",)}
     sizes = {"tablea": module.framesizea_value, "tableb": module.framesizeb_value}
-    banks = []
+    selected = []
     for name in slots[module.bank_value]:
         path, offset = module.getFileinSource(name)
         if path:
-            label = f"Reading wavetable {name[-1].upper()}"
-            banks.append(read_bank(path, offset, sizes[name],
-                                   progress=lambda fraction: module.reportPreparation(label, fraction)))
-    return np.concatenate(banks) if banks else None
+            selected.append((name, path, offset, sizes[name]))
+    if not selected:
+        return None
+    if len(selected) == 2 and (os.cpu_count() or 1) > 1:
+        module.reportPreparation("Reading wavetables A & B", 0.0)
+        with ThreadPoolExecutor(max_workers=2, thread_name_prefix="Cecilia wavetable load") as pool:
+            futures = [pool.submit(read_bank, path, offset, fsize) for _, path, offset, fsize in selected]
+            banks = [future.result() for future in futures]
+        module.reportPreparation("Reading wavetables A & B", 1.0)
+        return np.concatenate(banks)
+    banks = []
+    for name, path, offset, fsize in selected:
+        label = f"Reading wavetable {name[-1].upper()}"
+        banks.append(read_bank(path, offset, fsize,
+                               progress=lambda fraction, lbl=label: module.reportPreparation(lbl, fraction)))
+    return np.concatenate(banks)
 
 
 class WavetableBank:

@@ -94,8 +94,11 @@ class AudioReader:
         return max(1, BLOCK_SAMPLES // self.info.channels)
 
     def seek(self, frame):
-        result = self.lib.sf_seek(self.handle, int(frame), 0)
-        if result != frame:
+        target = int(frame)
+        if target == self.position and 0 <= target <= self.info.frames:
+            return
+        result = self.lib.sf_seek(self.handle, target, 0)
+        if result != target:
             raise OSError(f'Could not seek to audio frame {frame}')
         self.position = result
 

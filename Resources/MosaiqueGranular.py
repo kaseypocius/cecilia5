@@ -1,12 +1,55 @@
 """Pack Mosaïque slice ranges into immutable native audio tables."""
 
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor, as_completed
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import numpy as np
 
 from .AudioFileIO import AudioReader, AudioWriter, BLOCK_SAMPLES
+
+
+MAX_DECODE_WORKERS = 4
+
+
+def _fill_bank_file(views, channels, block_frames, source_path, segments, pos, on_progress=None):
+    with AudioReader(source_path) as source:
+        input_channels = source.info.channels
+        channel_map = np.arange(channels) % input_channels
+        for start, count, guard in segments:
+            pos += guard
+            for block in source.blocks(start, count, max_block_frames=block_frames):
+                n = len(block)
+                if channels == 1 and input_channels > 1:
+                    views[0][pos:pos + n] = block.mean(axis=1)
+                elif channels <= input_channels:
+                    for ch in range(channels):
+                        views[ch][pos:pos + n] = block[:, ch]
+                else:
+                    for ch in range(input_channels):
+                        views[ch][pos:pos + n] = block[:, ch]
+                    for ch in range(input_channels, channels):
+                        views[ch][pos:pos + n] = views[channel_map[ch]][pos:pos + n]
+                pos += n
+                if on_progress is not None:
+                    on_progress(pos)
+            pos += guard
+    return sum(count + 2 * guard for _, count, guard in segments)
+
+
+def _fill_audio_views(views, source_path, start, count, channels, on_progress=None):
+    block_frames = max(1, BLOCK_SAMPLES // max(1, channels))
+    pos = 0
+    with AudioReader(source_path) as source:
+        for block in source.blocks(start, count, max_block_frames=block_frames):
+            n = len(block)
+            for ch in range(channels):
+                views[ch][pos:pos + n] = block[:, ch]
+            pos += n
+            if on_progress is not None and count:
+                on_progress(pos / count)
 
 
 class CorpusBank:
@@ -80,24 +123,29 @@ class CorpusBank:
         table = table_type(size=self.frames, chnls=self.channels)
         views = [np.asarray(base.getTableStream()) for base in table._base_objs]
         block_frames = max(1, BLOCK_SAMPLES // self.channels)
+        file_jobs = []
         pos = 0
         for source_path, segments in self._files.items():
-            with AudioReader(source_path) as source:
-                input_channels = source.info.channels
-                channel_map = np.arange(self.channels) % input_channels
-                for start, count, guard in segments:
-                    pos += guard
-                    for block in source.blocks(start, count, max_block_frames=block_frames):
-                        n = len(block)
-                        if self.channels == 1 and input_channels > 1:
-                            views[0][pos:pos + n] = block.mean(axis=1)
-                        else:
-                            for ch in range(self.channels):
-                                views[ch][pos:pos + n] = block[:, channel_map[ch]]
-                        pos += n
-                        if progress is not None:
-                            progress('Packing corpus audio', pos / self.frames)
-                    pos += guard
+            file_jobs.append((source_path, segments, pos))
+            pos += sum(count + 2 * guard for _, count, guard in segments)
+
+        cpu_count = os.cpu_count() or 1
+        if len(file_jobs) >= 2 and cpu_count > 1:
+            workers = min(MAX_DECODE_WORKERS, len(file_jobs), cpu_count)
+            done_frames = 0
+            with ThreadPoolExecutor(max_workers=workers, thread_name_prefix='Cecilia corpus decode') as pool:
+                futures = [
+                    pool.submit(_fill_bank_file, views, self.channels, block_frames, src, segs, offset)
+                    for src, segs, offset in file_jobs
+                ]
+                for future in as_completed(futures):
+                    done_frames += future.result()
+                    if progress is not None and self.frames:
+                        progress('Packing corpus audio', done_frames / self.frames)
+        else:
+            on_prog = (lambda p: progress('Packing corpus audio', p / self.frames)) if (progress is not None and self.frames) else None
+            for src, segs, offset in file_jobs:
+                _fill_bank_file(views, self.channels, block_frames, src, segs, offset, on_progress=on_prog)
         del views
         if progress is not None:
             progress('Packing corpus audio', 1.0)
@@ -127,6 +175,63 @@ def load_audio_table(table_type, path, *, start=0, frames=None, progress=None, d
     if progress is not None:
         progress(detail, 1.0)
     return table
+
+
+def load_concat_tables(table_type, corpus, banks, *, progress=None):
+    """Preallocate concat DataTables on the main thread and decode multi-file corpora in parallel."""
+    files = corpus.audio_files
+    if progress is not None:
+        progress("Loading corpus recordings", 0.0)
+    tables = {}
+    cpu_count = os.cpu_count() or 1
+    if len(files) >= 2 and cpu_count > 1:
+        tasks = []
+        for audio_path, info in files.items():
+            bank = banks.get(audio_path)
+            if bank is not None:
+                table = table_type(size=bank.frames, chnls=bank.channels)
+                views = [np.asarray(base.getTableStream()) for base in table._base_objs]
+                block_frames = max(1, BLOCK_SAMPLES // bank.channels)
+                segs = bank._files[audio_path]
+                tasks.append(("bank", views, bank.channels, block_frames, audio_path, segs))
+            else:
+                table = table_type(size=info.frames, chnls=info.channels)
+                views = [np.asarray(base.getTableStream()) for base in table._base_objs]
+                tasks.append(("full", views, audio_path, info.frames, info.channels))
+            tables[audio_path] = table
+
+        def _run_task(task):
+            if task[0] == "bank":
+                _, views, chnls, block_frames, audio_path, segs = task
+                _fill_bank_file(views, chnls, block_frames, audio_path, segs, 0)
+            else:
+                _, views, audio_path, count, chnls = task
+                _fill_audio_views(views, audio_path, 0, count, chnls)
+
+        workers = min(MAX_DECODE_WORKERS, len(tasks), cpu_count)
+        done = 0
+        with ThreadPoolExecutor(max_workers=workers, thread_name_prefix='Cecilia concat decode') as pool:
+            futures = [pool.submit(_run_task, task) for task in tasks]
+            for future in as_completed(futures):
+                future.result()
+                done += 1
+                if progress is not None:
+                    progress("Loading corpus recordings", done / len(tasks))
+        tasks.clear()
+        return tables
+
+    for index, audio_path in enumerate(files, 1):
+        bank = banks.get(audio_path)
+        tables[audio_path] = (
+            bank.load_data_table(table_type, progress=progress,
+                                 detail="Loading packed corpus recording")
+            if bank is not None else
+            load_audio_table(table_type, audio_path, progress=progress,
+                             detail="Loading corpus recording")
+        )
+        if progress is not None:
+            progress("Loading corpus recordings", index / len(files))
+    return tables
 
 
 def concat_banks(corpus):

@@ -3,7 +3,6 @@
 from bisect import bisect_left
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from functools import partial
 from heapq import nsmallest
 import json
 from math import isfinite, sqrt
@@ -18,6 +17,8 @@ from .AudioFileIO import AudioReader
 
 MATCH_BLOCK_SIZE = 16384
 PARALLEL_WARP_MIN_SLICES = 65536
+MAX_HEADER_PROBE_WORKERS = 4
+PARALLEL_HEADER_PROBE_MIN_FILES = 64
 
 
 @dataclass(frozen=True, slots=True)
@@ -78,21 +79,21 @@ class Corpus:
     def prepare_warp(self, *, parallel=False):
         """Cache the exact rank coordinates for subsequent warped queries."""
         if self._warped_xyz is None:
-            axes = self._xyz.T
+            axes = [np.ascontiguousarray(self._xyz[:, i]) for i in range(3)]
             workers = 1
             if parallel and len(self.slices) >= PARALLEL_WARP_MIN_SLICES:
                 varying = sum(hi - lo > 1e-12 for lo, hi in zip(*self.bounds))
                 available = getattr(os, 'process_cpu_count', os.cpu_count)() or 1
                 workers = min(varying, available)
+            warped = np.empty_like(self._xyz)
             if workers > 1:
-                # The sorts are independent. Assemble ranks in axis order to
-                # keep the larger rank-conversion temporaries to one axis.
                 with ThreadPoolExecutor(max_workers=workers, thread_name_prefix='Cecilia warp') as pool:
-                    orders = pool.map(partial(np.argsort, kind='stable'), axes)
-                    columns = [_uniform_ranks(axis, order) for axis, order in zip(axes, orders)]
+                    for col_idx, column in enumerate(pool.map(_uniform_ranks, axes)):
+                        warped[:, col_idx] = column
             else:
-                columns = [_uniform_ranks(axis) for axis in axes]
-            self._warped_xyz = np.column_stack(columns)
+                for col_idx, axis in enumerate(axes):
+                    warped[:, col_idx] = _uniform_ranks(axis)
+            self._warped_xyz = warped
         return self._warped_xyz
 
     def get(self, corpus_id, slice_id):
@@ -197,6 +198,17 @@ def _audio_path(root, label, layout):
     return path
 
 
+def _probe_audio_headers(filenames):
+    results = {}
+    for filename in filenames:
+        try:
+            with AudioReader(filename) as reader:
+                results[filename] = (reader.info, None)
+        except (OSError, RuntimeError) as error:
+            results[filename] = (None, error)
+    return results
+
+
 def load_corpus(path, *, memory_limit=None):
     """Read Mosaïque Save/Export JSON and validate its source audio headers.
 
@@ -223,9 +235,12 @@ def load_corpus(path, *, memory_limit=None):
     if not isinstance(banks, dict):
         raise ValueError('CeciliaAudioBanks must map corpus IDs to packed audio file paths.')
     paths = _dataset(document, 'CorpusPath') if 'CorpusPath' in document or not banks else {}
-    headers = {}
+    native = isinstance(document.get('CeciliaCorpus'), dict)
     resolved = {}
-    slices = []
+    corpus_meta = {}
+    unique_files = []
+    seen_files = set()
+    parsed = []
     for key, coordinates in points.items():
         try:
             corpus_id, slice_id = map(int, key.split())
@@ -247,16 +262,23 @@ def load_corpus(path, *, memory_limit=None):
                        or not isfinite(value) for value in coordinates)):
             raise ValueError(f'Invalid Mosaïque XYZ point for slice {key!r}.')
 
-        bank = str(corpus_id) in banks
+        meta = corpus_meta.get(corpus_id)
+        if meta is None:
+            cid_str = str(corpus_id)
+            if cid_str in banks:
+                meta = (True, banks[cid_str], None)
+            else:
+                settings = document.get(f'{corpus_id}Corpus', {})
+                layout = settings.get('audioSourcePath') if isinstance(settings, dict) else None
+                meta = (False, None, layout)
+            corpus_meta[corpus_id] = meta
+        bank, bank_label, layout = meta
         if bank:
-            label = banks[str(corpus_id)]
-            layout = None
+            label = bank_label
         else:
-            settings = document.get(f'{corpus_id}Corpus', {})
             label = paths.get(key)
             if label is None:
                 raise ValueError(f'Missing audio path for Mosaïque slice {key!r}.')
-            layout = settings.get('audioSourcePath') if isinstance(settings, dict) else None
         if isinstance(label, str) and (layout is None or isinstance(layout, str)):
             key_path = layout, label
             filename = resolved.get(key_path)
@@ -265,13 +287,31 @@ def load_corpus(path, *, memory_limit=None):
                 resolved[key_path] = filename
         else:
             filename = str(_audio_path(manifest.parent, label, layout))
-        if filename not in headers:
-            try:
-                with AudioReader(filename) as reader:
-                    headers[filename] = reader.info
-            except (OSError, RuntimeError) as error:
-                raise ValueError(f'Cannot open audio for Mosaïque slice {key!r}: {filename} ({error})') from error
-        header = headers[filename]
+        if filename not in seen_files:
+            seen_files.add(filename)
+            unique_files.append(filename)
+        parsed.append((key, corpus_id, slice_id, filename, bank, channels, sample_rate,
+                       start, end, tuple(map(float, coordinates))))
+    del document, points, info, banks, paths, resolved, corpus_meta, seen_files
+
+    cpu_count = os.cpu_count() or 1
+    if len(unique_files) >= PARALLEL_HEADER_PROBE_MIN_FILES and cpu_count > 1:
+        workers = min(MAX_HEADER_PROBE_WORKERS, len(unique_files), cpu_count)
+        chunks = [unique_files[idx::workers] for idx in range(workers)]
+        probed = {}
+        with ThreadPoolExecutor(max_workers=workers, thread_name_prefix='Cecilia corpus probe') as pool:
+            for chunk_result in pool.map(_probe_audio_headers, chunks):
+                probed.update(chunk_result)
+    else:
+        probed = _probe_audio_headers(unique_files)
+
+    headers = {}
+    slices = []
+    for key, corpus_id, slice_id, filename, bank, channels, sample_rate, start, end, xyz in parsed:
+        header, error = probed[filename]
+        if error is not None:
+            raise ValueError(f'Cannot open audio for Mosaïque slice {key!r}: {filename} ({error})') from error
+        headers[filename] = header
 
         count = end - start + 1
         if sample_rate != header.sample_rate:
@@ -288,7 +328,5 @@ def load_corpus(path, *, memory_limit=None):
             start, count = 0, header.frames
 
         slices.append(Slice(corpus_id, slice_id, filename, start, count,
-                            sample_rate, header.channels, tuple(map(float, coordinates))))
-    native = isinstance(document.get('CeciliaCorpus'), dict)
-    del document, points, info, banks, paths, resolved
+                            sample_rate, header.channels, xyz))
     return Corpus(slices, headers, native=native)

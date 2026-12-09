@@ -1324,16 +1324,39 @@ class OfflineRenderDialog(wx.Frame):
     def _scan_valid_sounds(self, folder: str) -> List[str]:
         if not folder or not os.path.isdir(folder):
             return []
-        from pyo import sndinfo
+        try:
+            candidates = sorted(
+                entry.path for entry in os.scandir(folder)
+                if not entry.name.startswith(".") and entry.is_file()
+            )
+        except OSError:
+            return []
+        if not candidates:
+            return []
 
-        valid = []
-        for entry in sorted(os.listdir(folder)):
-            if entry.startswith("."):
-                continue
-            full = os.path.join(folder, entry)
-            if os.path.isfile(full) and sndinfo(full) is not None:
-                valid.append(full)
-        return valid
+        from .AudioFileIO import AudioReader
+
+        def _check_chunk(paths):
+            ok = []
+            for p in paths:
+                try:
+                    with AudioReader(p):
+                        ok.append(p)
+                except (OSError, RuntimeError, ValueError):
+                    pass
+            return ok
+
+        cpu_count = os.cpu_count() or 1
+        if len(candidates) >= 32 and cpu_count > 1:
+            from concurrent.futures import ThreadPoolExecutor
+            workers = min(4, len(candidates), cpu_count)
+            chunks = [candidates[i::workers] for i in range(workers)]
+            valid_set = set()
+            with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="Cecilia folder scan") as pool:
+                for chunk_ok in pool.map(_check_chunk, chunks):
+                    valid_set.update(chunk_ok)
+            return [p for p in candidates if p in valid_set]
+        return _check_chunk(candidates)
 
     def _update_folder_count(self):
         files = self._scan_valid_sounds(self.folder_in_ctrl.GetValue().strip())

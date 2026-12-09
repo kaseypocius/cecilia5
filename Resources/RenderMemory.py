@@ -4,6 +4,8 @@ Output length is deliberately absent: post-processing streams audio in blocks.
 Native module scratch buffers can exceed these estimates; this is not an allocator
 limit or a guarantee that an arbitrary user module will fit.
 """
+from contextlib import contextmanager
+from functools import lru_cache
 import os
 import math
 import re
@@ -13,6 +15,17 @@ import threading
 
 MIB = 1024**2
 WORKER_BASE_BYTES = 256 * MIB
+_AUDIO_INFO_CACHE = threading.local()
+
+
+@contextmanager
+def audio_info_cache_scope(cache):
+    prev = getattr(_AUDIO_INFO_CACHE, 'cache', None)
+    _AUDIO_INFO_CACHE.cache = cache
+    try:
+        yield cache
+    finally:
+        _AUDIO_INFO_CACHE.cache = prev
 
 
 def require_memory(required, available, operation):
@@ -156,6 +169,8 @@ def estimate_snapshot_memory(snapshot, output_channels, sample_rate=None, *, cor
     from .AudioFileIO import AudioReader, SHARED_MONO_TABLE_INPUTS
     from .MosaiqueMemory import estimate_module_memory, processor_name
 
+    audio_info_cache = getattr(_AUDIO_INFO_CACHE, 'cache', None)
+
     sample_bytes = sample_width()
     working_set = 0
     output = snapshot.get('output', {})
@@ -204,8 +219,15 @@ def estimate_snapshot_memory(snapshot, output_channels, sample_rate=None, *, cor
             if int(slot.get('mode',0)) != 0 or not path or not os.path.isfile(path):
                 continue
             try:
-                with AudioReader(path) as source:
-                    info = source.info
+                if audio_info_cache is not None and path in audio_info_cache:
+                    info = audio_info_cache[path]
+                    if info is None:
+                        continue
+                else:
+                    with AudioReader(path) as source:
+                        info = source.info
+                    if audio_info_cache is not None:
+                        audio_info_cache[path] = info
                 frames = max(0, info.frames-int(float(slot.get('off'+name,0))*info.sample_rate))
                 channels = info.channels
                 if channels == 1 and slot.get('type') == 'cfilein' and name != shared_mono_input:
@@ -231,6 +253,8 @@ def estimate_snapshot_memory(snapshot, output_channels, sample_rate=None, *, cor
                     continue
                 working_set += frames*channels*native_bytes*copies
             except (OSError,ValueError,RuntimeError):
+                if audio_info_cache is not None:
+                    audio_info_cache[path] = None
                 continue # normal worker error reporting handles an unreadable file
     return WORKER_BASE_BYTES + working_set
 
@@ -281,14 +305,21 @@ class MemoryReservations:
             self._condition.notify_all()
 
 
+@lru_cache(maxsize=1)
+def _darwin_libproc():
+    import ctypes
+    lib = ctypes.CDLL('/usr/lib/libproc.dylib')
+    lib.proc_pidinfo.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_uint64, ctypes.c_void_p, ctypes.c_int]
+    return lib
+
+
 def process_rss(pid):
     """Read a worker's resident bytes without importing optional packages."""
     try:
         if sys.platform == 'darwin':
             import ctypes
             import struct
-            lib = ctypes.CDLL('/usr/lib/libproc.dylib')
-            lib.proc_pidinfo.argtypes = [ctypes.c_int,ctypes.c_int,ctypes.c_uint64,ctypes.c_void_p,ctypes.c_int]
+            lib = _darwin_libproc()
             buffer = ctypes.create_string_buffer(128)
             if lib.proc_pidinfo(pid,4,0,buffer,128) >= 16:
                 return struct.unpack_from('Q',buffer.raw,8)[0]

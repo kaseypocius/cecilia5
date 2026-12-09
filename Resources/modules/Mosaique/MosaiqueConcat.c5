@@ -84,19 +84,9 @@ class Module(BaseModule):
         self.reportPreparation("Reading corpus index")
         self.corpus = MosaiqueSource.prepared_corpus(CeciliaLib.moduleOwner().state, path)
         self.banks = MosaiqueGranular.concat_banks(self.corpus)
-        self.tables = {}
-        files = self.corpus.audio_files
-        self.reportPreparation("Loading corpus recordings", 0.0)
-        for index, audio_path in enumerate(files, 1):
-            bank = self.banks.get(audio_path)
-            self.tables[audio_path] = (
-                bank.load_data_table(DataTable, progress=self.reportPreparation,
-                                     detail="Loading packed corpus recording")
-                if bank is not None else
-                MosaiqueGranular.load_audio_table(DataTable, audio_path, progress=self.reportPreparation,
-                                                  detail="Loading corpus recording")
-            )
-            self.reportPreparation("Loading corpus recordings", index / len(files))
+        self.tables = MosaiqueGranular.load_concat_tables(
+            DataTable, self.corpus, self.banks, progress=self.reportPreparation
+        )
         self.reportPreparation("Setting up slice playback")
         ramp = LinTable()
         initial = next(iter(self.tables.values()))

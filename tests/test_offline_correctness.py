@@ -303,6 +303,58 @@ class TestMultichannelStemExportAlignment(unittest.TestCase):
             rms_ch = float(np.sqrt(np.mean(rs[ch] ** 2)))
             self.assertGreater(rms_ch, 0.01, f"Channel {ch} is silent in 64-channel stem export")
 
+    def test_parallel_chunk_stitching_overwrites_existing_outputs_atomically(self):
+        disto_path = os.path.join(ROOT, "Resources/modules/Dynamics/Distortion.c5")
+        bw_path = os.path.join(ROOT, "Resources/modules/Filters/BrickWall.c5")
+        snap = {
+            "source_id": "m1", "source_ids": ["m1"], "connections": [["m1", "m2"]], "output_connections": ["m2"],
+            "positions": {"m1": [40, 40], "m2": [150, 40]}, "muted_ids": [], "selected_id": "m2", "view": "graph",
+            "modules": [
+                {
+                    "id": "m1", "module_path": disto_path, "builtin": True, "preset": "init",
+                    "settings": {"userInputs": {"snd": {"path": self.in_6ch, "offsnd": 0, "nchnlssnd": 6}},
+                                 "userSliders": {}, "userTogglePopups": {}, "userGraph": {}}
+                },
+                {
+                    "id": "m2", "module_path": bw_path, "builtin": True, "preset": "init",
+                    "settings": {"userInputs": {}, "userSliders": {}, "userTogglePopups": {}, "userGraph": {}}
+                }
+            ],
+            "output": {
+                "totalTime": self.dur, "nchnls": 6, "gainSlider": 0.0, "audioFileType": "wav",
+                "sampSize": 3, "output_path": "", "startOffset": 0.0, "plugins": {}
+            }
+        }
+        out_master = os.path.join(self.work, "overwrite_master.wav")
+        out_m1 = os.path.join(self.work, "overwrite_m1.wav")
+        out_m2 = os.path.join(self.work, "overwrite_m2.wav")
+
+        # Pre-populate existing destination files to exercise overwrite path.
+        for p in (out_master, out_m1, out_m2):
+            with open(p, "wb") as handle:
+                handle.write(b"stale-previous-render")
+
+        mgr = OfflineRenderManager(RenderSettings(sr=self.sr, nchnls=6, num_threads=3, accel_mode="chunks", global_fade=0.01))
+        summary = mgr.run_blocking([
+            RenderJob("j_ow", "Overwrite Stems", out_master, snap,
+                      module_outputs={"m1": out_m1, "m2": out_m2}, master_output=True)
+        ])
+        self.assertEqual(summary.failed, 0, f"Overwrite chunk stitch failed: {summary.jobs[0].error}")
+
+        # Compare against fresh non-overwrite render for exact bit parity.
+        fresh_master = os.path.join(self.work, "fresh_master.wav")
+        fresh_m1 = os.path.join(self.work, "fresh_m1.wav")
+        fresh_m2 = os.path.join(self.work, "fresh_m2.wav")
+        mgr2 = OfflineRenderManager(RenderSettings(sr=self.sr, nchnls=6, num_threads=3, accel_mode="chunks", global_fade=0.01))
+        summary2 = mgr2.run_blocking([
+            RenderJob("j_fr", "Fresh Stems", fresh_master, snap,
+                      module_outputs={"m1": fresh_m1, "m2": fresh_m2}, master_output=True)
+        ])
+        self.assertEqual(summary2.failed, 0, f"Fresh chunk stitch failed: {summary2.jobs[0].error}")
+
+        for p1, p2 in ((out_master, fresh_master), (out_m1, fresh_m1), (out_m2, fresh_m2)):
+            self.assertEqual(float(np.max(np.abs(_read_wav_float64(p1) - _read_wav_float64(p2)))), 0.0)
+
 
 class TestParallelBranchRoutingSemantics(unittest.TestCase):
     """Test 4: Validating that parallel branches preserve the intended signal-routing semantics."""

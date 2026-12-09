@@ -45,14 +45,22 @@ import numpy as np
 EVENT_PREFIX = "\x02CEC_OFFLINE:"
 
 
+def _distinct_outputs(paths):
+    """Check whether output paths are non-empty and mutually distinct (case-insensitive safe)."""
+    paths = list(paths)
+    if any(not path for path in paths):
+        return False
+    # Also serialize paths that could alias on a case-insensitive volume.
+    keys = {unicodedata.normalize('NFC', os.path.realpath(path)).casefold() for path in paths}
+    return len(keys) == len(paths)
+
+
 def _distinct_new_outputs(paths):
     """Check whether outputs can be written concurrently without aliases."""
     paths = list(paths)
     if any(not path or os.path.lexists(path) for path in paths):
         return False
-    # Also serialize paths that could alias on a case-insensitive volume.
-    keys = {unicodedata.normalize('NFC', os.path.realpath(path)).casefold() for path in paths}
-    return len(keys) == len(paths)
+    return _distinct_outputs(paths)
 
 # Exact parameter specifications matching Resources/Plugins.py:
 # plugin_name -> list of (knob_name_template, mini, maxi, init, log)
@@ -1723,27 +1731,47 @@ class _HeadlessRenderWorker:
         output_path = public_output_path
         module_outputs = public_module_outputs
         lossless_format = file_type.lower() in {"wav", "wave", "aif", "aiff", "aifc", "au", "sd2", "caf", "flac"}
-        module_results = {}
+        need_peak_scan = []
+        existing_stems = []
         for mid, mpath in module_outputs.items():
             if os.path.isfile(mpath):
-                minfo = sndinfo(mpath)
-                mframes = minfo[0] if minfo else 0
-                mdur = minfo[1] if minfo else total_time
-                inline_peak = stem_peaks.get(mid) if lossless_format else None
-                if inline_peak is not None:
-                    m_peak = round(amp_to_db(inline_peak), 2)
-                    if sampletype in (0, 1, 2):
-                        m_peak = min(m_peak, 0.0)
-                else:
-                    from .AudioFileIO import audio_peak
-                    m_peak = round(amp_to_db(audio_peak(
-                        mpath, progress=partial(reporter.stage, "finalizing", "Measuring stem peak"))), 2)
-                module_results[mid] = {
-                    "path": mpath,
-                    "frames": mframes,
-                    "duration": mdur,
-                    "peak_db": m_peak,
-                }
+                existing_stems.append((mid, mpath))
+                if not (lossless_format and stem_peaks.get(mid) is not None):
+                    need_peak_scan.append((mid, mpath))
+
+        scanned_peaks = {}
+        if len(need_peak_scan) >= 2 and cpu_count > 1:
+            from .AudioFileIO import audio_peak
+            p_workers = min(len(need_peak_scan), 4, cpu_count)
+            with concurrent.futures.ThreadPoolExecutor(max_workers=p_workers,
+                                                       thread_name_prefix="Cecilia stem peak") as ppool:
+                pfuts = [(mid, ppool.submit(audio_peak, mpath)) for mid, mpath in need_peak_scan]
+                for mid, fut in pfuts:
+                    scanned_peaks[mid] = fut.result()
+        elif need_peak_scan:
+            from .AudioFileIO import audio_peak
+            for mid, mpath in need_peak_scan:
+                scanned_peaks[mid] = audio_peak(
+                    mpath, progress=partial(reporter.stage, "finalizing", "Measuring stem peak"))
+
+        module_results = {}
+        for mid, mpath in existing_stems:
+            minfo = sndinfo(mpath)
+            mframes = minfo[0] if minfo else 0
+            mdur = minfo[1] if minfo else total_time
+            inline_peak = stem_peaks.get(mid) if lossless_format else None
+            if inline_peak is not None:
+                m_peak = round(amp_to_db(inline_peak), 2)
+                if sampletype in (0, 1, 2):
+                    m_peak = min(m_peak, 0.0)
+            else:
+                m_peak = round(amp_to_db(scanned_peaks[mid]), 2)
+            module_results[mid] = {
+                "path": mpath,
+                "frames": mframes,
+                "duration": mdur,
+                "peak_db": m_peak,
+            }
 
         info = sndinfo(output_path) if master_output else None
         frames = info[0] if info else 0
@@ -1824,8 +1852,9 @@ class _HeadlessRenderWorker:
         sampletype = clamp_sampletype_for_format(fileformat, int(spec["samp_size"]))
 
         from contextlib import ExitStack
-        from .AudioFileIO import AudioReader, AudioWriter, BLOCK_SAMPLES
+        from .AudioFileIO import AudioReader, AudioWriter, BLOCK_SAMPLES, encoding_temp_prefix
 
+        defer_replace = bool(spec.get("defer_replace", False))
         reporter = _WorkerProgressReporter(job_id, total_frames / sr, nchnls, self.emit_fn)
         detail = spec.get("progress_detail", "Stitching chunks")
         reporter.stage("stitching", detail, 0.0)
@@ -1845,49 +1874,67 @@ class _HeadlessRenderWorker:
         else:
             xfade_in = xfade_out = None
         ch_indices = np.arange(nchnls)
-        with ExitStack() as stack:
-            readers = [stack.enter_context(AudioReader(c["path"])) for c in chunks]
-            writer = stack.enter_context(AudioWriter(output_path, sr, nchnls, total_frames,
-                                                     fileformat, sampletype))
-            block_frames = max(1, BLOCK_SAMPLES // nchnls)
-            for start in range(0, total_frames, block_frames):
-                stop = min(total_frames, start + block_frames)
-                accum = np.zeros((stop-start, nchnls), dtype=np.float64)
-                for idx, (cinfo, reader) in enumerate(zip(chunks, readers)):
-                    a, b = int(cinfo["a_frame"]), int(cinfo["b_frame"])
-                    lo, hi = max(start, a), min(stop, b)
-                    if lo >= hi:
-                        continue
-                    offset = int(cinfo["discard_frames"]) + lo-a
-                    available = max(0, min(hi-lo, reader.info.frames-offset))
-                    if not available:
-                        continue
-                    reader.seek(offset)
-                    raw = reader.read(available)
-                    seg = raw if reader.info.channels == nchnls else raw[:, np.minimum(ch_indices, reader.info.channels-1)]
-                    if xfade_frames > 0 and b - a >= xfade_frames:
-                        rel_lo = lo - a
-                        rel_hi = rel_lo + available
-                        if idx > 0 and rel_lo < xfade_frames:
-                            end_in = min(rel_hi, xfade_frames)
-                            seg[:end_in - rel_lo] *= xfade_in[rel_lo:end_in]
-                        if idx < len(chunks) - 1:
-                            out_start = b - a - xfade_frames
-                            if rel_hi > out_start:
-                                beg_out = max(rel_lo, out_start)
-                                seg[beg_out - rel_lo:rel_hi - rel_lo] *= xfade_out[beg_out - out_start:rel_hi - out_start]
-                    accum[lo-start:lo-start+available] += seg
-                if fade_samps > 1 and (start < fade_samps or stop > total_frames - fade_samps):
-                    positions = np.arange(start, stop)
-                    weights = np.minimum(1.0, np.minimum(positions, total_frames-1-positions)/(fade_samps-1))
-                    accum *= weights[:, None]
-                if accum.size:
-                    peak_amp = max(peak_amp, float(np.max(np.abs(accum))))
-                writer.write(accum)
-                reporter.stage("stitching", detail, writer.written / total_frames)
+        fd, temporary = tempfile.mkstemp(prefix=encoding_temp_prefix(output_path), suffix=".tmp",
+                                         dir=os.path.dirname(os.path.abspath(output_path)))
+        os.close(fd)
+        committed = False
+        try:
+            with ExitStack() as stack:
+                readers = [stack.enter_context(AudioReader(c["path"])) for c in chunks]
+                writer = stack.enter_context(AudioWriter(temporary, sr, nchnls, total_frames,
+                                                         fileformat, sampletype))
+                block_frames = max(1, BLOCK_SAMPLES // nchnls)
+                accum_buf = np.empty((block_frames, nchnls), dtype=np.float64)
+                for start in range(0, total_frames, block_frames):
+                    stop = min(total_frames, start + block_frames)
+                    accum = accum_buf[:stop - start]
+                    accum.fill(0.0)
+                    for idx, (cinfo, reader) in enumerate(zip(chunks, readers)):
+                        a, b = int(cinfo["a_frame"]), int(cinfo["b_frame"])
+                        lo, hi = max(start, a), min(stop, b)
+                        if lo >= hi:
+                            continue
+                        offset = int(cinfo["discard_frames"]) + lo-a
+                        available = max(0, min(hi-lo, reader.info.frames-offset))
+                        if not available:
+                            continue
+                        reader.seek(offset)
+                        raw = reader.read(available)
+                        seg = raw if reader.info.channels == nchnls else raw[:, np.minimum(ch_indices, reader.info.channels-1)]
+                        if xfade_frames > 0 and b - a >= xfade_frames:
+                            rel_lo = lo - a
+                            rel_hi = rel_lo + available
+                            if idx > 0 and rel_lo < xfade_frames:
+                                end_in = min(rel_hi, xfade_frames)
+                                seg[:end_in - rel_lo] *= xfade_in[rel_lo:end_in]
+                            if idx < len(chunks) - 1:
+                                out_start = b - a - xfade_frames
+                                if rel_hi > out_start:
+                                    beg_out = max(rel_lo, out_start)
+                                    seg[beg_out - rel_lo:rel_hi - rel_lo] *= xfade_out[beg_out - out_start:rel_hi - out_start]
+                        accum[lo-start:lo-start+available] += seg
+                    if fade_samps > 1 and (start < fade_samps or stop > total_frames - fade_samps):
+                        positions = np.arange(start, stop)
+                        weights = np.minimum(1.0, np.minimum(positions, total_frames-1-positions)/(fade_samps-1))
+                        accum *= weights[:, None]
+                    if accum.size:
+                        blk_peak = max(abs(float(accum.min())), abs(float(accum.max())))
+                        if blk_peak > peak_amp:
+                            peak_amp = blk_peak
+                    writer.write(accum)
+                    reporter.stage("stitching", detail, writer.written / total_frames)
+            if not defer_replace:
+                os.replace(temporary, output_path)
+            committed = True
+        finally:
+            if not committed and os.path.exists(temporary):
+                try:
+                    os.remove(temporary)
+                except OSError:
+                    pass
 
         elapsed = time.perf_counter() - t0
-        return {
+        result = {
             "type": "done",
             "job_id": job_id,
             "output_path": output_path,
@@ -1896,6 +1943,9 @@ class _HeadlessRenderWorker:
             "peak_db": round(amp_to_db(peak_amp), 2),
             "elapsed": round(elapsed, 4),
         }
+        if defer_replace:
+            result["staged_path"] = temporary
+        return result
 
     def mix_and_master_branches(self, spec: Dict[str, Any]) -> Dict[str, Any]:
         """Mix rendered parallel chain branches (0.707 multi-cable rule) and run optional master plugins."""
@@ -2413,7 +2463,8 @@ class _WorkerPool:
             try:
                 if reservations is not None:
                     from .RenderMemory import estimate_snapshot_memory, MIB
-                    estimate = spec.get('memory_estimate_bytes', 256*MIB)
+                    default_est = 32 * MIB if cmd == 'stitch' else 256 * MIB
+                    estimate = spec.get('memory_estimate_bytes', default_est)
                     if cmd == 'render' and 'memory_estimate_bytes' not in spec:
                         estimate = estimate_snapshot_memory(spec['snapshot'],
                             int(spec.get('nchnls_override') or spec['snapshot']['output']['nchnls']), spec.get('sr'))
@@ -2989,26 +3040,41 @@ class OfflineRenderManager:
                     def submit_stitch(spec):
                         return submit_output("stitch", spec, "stitching", spec["progress_detail"])
 
-                    # Each output keeps its original chunk order and encoder.
-                    # Keep replacements in order so a failed output does not
-                    # touch a previous file later in the list.
-                    parallel = (total_jobs == 1 and num_threads > 1 and len(stitches) > 1
-                                and _distinct_new_outputs(spec["output_path"] for _, spec in stitches))
+                    # Each output stitches into its own atomic temp file so
+                    # parallel stitching is safe even when overwriting previous
+                    # renders; all destinations are committed only after every
+                    # stitch succeeds.
+                    parallel = (total_jobs < num_threads and num_threads > 1 and len(stitches) > 1
+                                and _distinct_outputs(spec["output_path"] for _, spec in stitches))
                     if parallel:
                         pending = {}
+                        results = {}
                         try:
                             for mid, spec in stitches:
+                                spec["defer_replace"] = True
                                 pending[mid] = submit_stitch(spec)
-                            results = {mid: future.result() for mid, future in pending.items()}
+                            for mid, future in pending.items():
+                                results[mid] = future.result()
+                            for mid, spec in stitches:
+                                staged = results[mid].pop("staged_path", None)
+                                if staged and os.path.exists(staged):
+                                    os.replace(staged, spec["output_path"])
                         except Exception:
                             for future in pending.values():
                                 future.cancel()
-                            # Cleanup must wait for writers that already started.
-                            for future in pending.values():
+                            # Cleanup must wait for writers that already started
+                            # and discard any uncommitted temp outputs.
+                            for mid, future in pending.items():
                                 try:
-                                    future.result()
+                                    r = results.get(mid) or future.result()
                                 except Exception:
-                                    pass
+                                    r = None
+                                staged = r.get("staged_path") if isinstance(r, dict) else None
+                                if staged and os.path.exists(staged):
+                                    try:
+                                        os.remove(staged)
+                                    except OSError:
+                                        pass
                             raise
                     else:
                         results = {mid: submit_stitch(spec).result() for mid, spec in stitches}
@@ -3150,37 +3216,71 @@ class OfflineRenderManager:
                 hb_thread.start()
             rss_monitoring_available = process_rss(os.getpid()) is not None
             cached_corpora = {}
-            try:
-                for index, job in enumerate(jobs):
-                    if self.cancel_event.is_set():
-                        raise InterruptedError("Render cancelled.")
-                    channels = int(self.settings.nchnls or job.snapshot["output"]["nchnls"])
-                    snapshot = job.snapshot
-                    try:
-                        if has_corpus_modules(snapshot):
-                            output = dict(snapshot["output"], bufferSize=self.settings.buffersize)
-                            if job.duration_override:
-                                output['totalTime'] = job.duration_override
-                            snapshot = dict(snapshot, output=output)
-                            job_paths = {
-                                mod.get("settings", {}).get("userInputs", {}).get("manifest", {}).get("path")
-                                for mod in snapshot.get("modules", ())
-                            }
-                            for path in cached_corpora.keys() - job_paths:
-                                del cached_corpora[path]
-                            estimate = estimate_snapshot_memory(snapshot, channels, self.settings.sr,
-                                                                corpus_budget=memory_budget,
-                                                                corpus_indexes=cached_corpora, offline=True)
-                        else:
+            audio_info_cache = {}
+            if len(jobs) >= 8 and (os.cpu_count() or 1) > 1:
+                probe_paths = []
+                seen_probe = set()
+                for job in jobs:
+                    for mod in job.snapshot.get("modules", ()):
+                        for slot in mod.get("settings", {}).get("userInputs", {}).values():
+                            p = slot.get("path")
+                            if int(slot.get("mode", 0)) == 0 and p and p not in seen_probe and os.path.isfile(p):
+                                seen_probe.add(p)
+                                probe_paths.append(p)
+                if len(probe_paths) >= 16:
+                    from .AudioFileIO import AudioReader
+
+                    def _probe_batch(chunk):
+                        out = {}
+                        for p in chunk:
+                            try:
+                                with AudioReader(p) as src:
+                                    out[p] = src.info
+                            except (OSError, ValueError, RuntimeError):
+                                out[p] = None
+                        return out
+
+                    p_workers = min(4, len(probe_paths), os.cpu_count() or 1)
+                    chunks = [probe_paths[i::p_workers] for i in range(p_workers)]
+                    with concurrent.futures.ThreadPoolExecutor(
+                        max_workers=p_workers, thread_name_prefix="Cecilia precheck probe"
+                    ) as ppool:
+                        for chunk_res in ppool.map(_probe_batch, chunks):
+                            audio_info_cache.update(chunk_res)
+            from .RenderMemory import audio_info_cache_scope
+            with audio_info_cache_scope(audio_info_cache):
+                try:
+                    for index, job in enumerate(jobs):
+                        if self.cancel_event.is_set():
+                            raise InterruptedError("Render cancelled.")
+                        channels = int(self.settings.nchnls or job.snapshot["output"]["nchnls"])
+                        snapshot = job.snapshot
+                        try:
+                            if has_corpus_modules(snapshot):
+                                output = dict(snapshot["output"], bufferSize=self.settings.buffersize)
+                                if job.duration_override:
+                                    output['totalTime'] = job.duration_override
+                                snapshot = dict(snapshot, output=output)
+                                job_paths = {
+                                    mod.get("settings", {}).get("userInputs", {}).get("manifest", {}).get("path")
+                                    for mod in snapshot.get("modules", ())
+                                }
+                                for path in cached_corpora.keys() - job_paths:
+                                    del cached_corpora[path]
+                                estimate = estimate_snapshot_memory(snapshot, channels, self.settings.sr,
+                                                                    corpus_budget=memory_budget,
+                                                                    corpus_indexes=cached_corpora, offline=True)
+                            else:
+                                cached_corpora.clear()
+                                estimate = estimate_snapshot_memory(snapshot, channels, self.settings.sr)
+                        except MemoryError as error:
                             cached_corpora.clear()
-                            estimate = estimate_snapshot_memory(snapshot, channels, self.settings.sr)
-                    except MemoryError as error:
-                        cached_corpora.clear()
-                        memory_errors[index] = str(error)
-                        estimate = WORKER_BASE_BYTES
-                    memory_estimates.append(estimate)
-            finally:
-                cached_corpora.clear()
+                            memory_errors[index] = str(error)
+                            estimate = WORKER_BASE_BYTES
+                        memory_estimates.append(estimate)
+                finally:
+                    cached_corpora.clear()
+                    audio_info_cache.clear()
             independent = all(self._choose_single_strategy(job, total_jobs) == "single" for job in jobs)
             limit_function = batch_worker_limit if independent and total_jobs > 1 else worker_limit
             requested_threads = max(1, int(self.settings.num_threads))

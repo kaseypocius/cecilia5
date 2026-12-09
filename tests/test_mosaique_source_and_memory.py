@@ -1207,6 +1207,108 @@ class MosaiqueComprehensiveDSPTests(unittest.TestCase):
                                   capture_output=True, text=True, check=False)
             self.assertEqual(proc.returncode, 0, f"stdout={proc.stdout}\nstderr={proc.stderr}")
 
+    def test_corpus_bank_and_concat_parallel_decode_matches_sequential_bit_for_bit(self):
+        import subprocess
+        from Resources.AudioFileIO import AudioWriter
+
+        sr = 44100
+        rng = np.random.default_rng(23)
+        with tempfile.TemporaryDirectory(prefix="cec_bank_par_") as tmp:
+            paths = []
+            for idx in range(4):
+                p = Path(tmp) / f"f{idx}.wav"
+                sig = (0.3 * np.sin(2 * np.pi * (160 + idx * 55) * np.arange(sr) / sr)
+                       + 0.05 * rng.standard_normal(sr)).astype(np.float32)
+                stereo = np.column_stack((sig, sig * 0.5))
+                with AudioWriter(p, sr, 2, len(sig), 0, 3) as writer:
+                    writer.write(stereo)
+                paths.append(str(p))
+
+            code = (
+                "import gc\n"
+                "from unittest.mock import patch\n"
+                "import numpy as np\n"
+                "from Resources import MosaiqueCorpus, MosaiqueGranular, audio\n"
+                "from Resources.AudioFileIO import AudioReader\n"
+                f"sr = {sr}\n"
+                f"paths = {paths!r}\n"
+                "info_map = {}\n"
+                "slices = []\n"
+                "for idx, p in enumerate(paths, 1):\n"
+                "    with AudioReader(p) as r: info_map[p] = r.info\n"
+                "    for k in range(3):\n"
+                "        slices.append(MosaiqueCorpus.Slice(idx, k + 1, p, k * 8000, 8000, sr, 2, (0.0, 0.0, 0.0)))\n"
+                "corpus = MosaiqueCorpus.Corpus(slices, info_map)\n"
+                "bank = MosaiqueGranular.CorpusBank(corpus, channels=4)\n"
+                "cbanks = MosaiqueGranular.concat_banks(corpus)\n"
+                "srv = audio.Server(sr=sr, nchnls=4, audio='offline').boot()\n"
+                "try:\n"
+                "    with patch.object(MosaiqueGranular.os, 'cpu_count', return_value=1):\n"
+                "        t_seq = bank.load_data_table(audio.DataTable)\n"
+                "        c_seq = MosaiqueGranular.load_concat_tables(audio.DataTable, corpus, cbanks)\n"
+                "    with patch.object(MosaiqueGranular.os, 'cpu_count', return_value=4):\n"
+                "        t_par = bank.load_data_table(audio.DataTable)\n"
+                "        c_par = MosaiqueGranular.load_concat_tables(audio.DataTable, corpus, cbanks)\n"
+                "    for a, b in zip(t_seq._base_objs, t_par._base_objs):\n"
+                "        assert float(np.max(np.abs(np.asarray(a.getTableStream()) - np.asarray(b.getTableStream())))) == 0.0\n"
+                "    for p in paths:\n"
+                "        for a, b in zip(c_seq[p]._base_objs, c_par[p]._base_objs):\n"
+                "            assert float(np.max(np.abs(np.asarray(a.getTableStream()) - np.asarray(b.getTableStream())))) == 0.0\n"
+                "    del a, b, t_seq, t_par, c_seq, c_par\n"
+                "finally:\n"
+                "    gc.collect()\n"
+                "    srv.shutdown()\n"
+            )
+            env = dict(os.environ, CECILIA_OFFLINE_WORKER="1", PYO_GUI_WX="0")
+            proc = subprocess.run([sys.executable, "-B", "-c", code], cwd=str(ROOT), env=env,
+                                  capture_output=True, text=True, check=False)
+            self.assertEqual(proc.returncode, 0, f"stdout={proc.stdout}\nstderr={proc.stderr}")
+
+    def test_load_corpus_parallel_header_probe_and_wavetable_ab_are_bit_exact(self):
+        from Resources import Wavetable
+        from Resources.AudioFileIO import AudioWriter
+
+        sr = 44100
+        rng = np.random.default_rng(31)
+        with tempfile.TemporaryDirectory(prefix="cec_probe_wt_") as tmp:
+            folder = Path(tmp)
+            sig = (0.3 * np.sin(2 * np.pi * 220.0 * np.arange(sr // 2) / sr)
+                   + 0.04 * rng.standard_normal(sr // 2)).astype(np.float32)
+            points, infos, banks = {}, {}, {}
+            for i in range(1, 70):
+                fname = f"c{i:03d}.wav"
+                with AudioWriter(folder / fname, sr, 1, len(sig), 0, 3) as writer:
+                    writer.write(sig[:, None])
+                banks[str(i)] = "./" + fname
+                points[f"{i} 1"] = [float(i) / 70.0, 0.0, 0.0]
+                infos[f"{i} 1"] = [1, sr, 500.0, 0, len(sig) - 1, i]
+            manifest = folder / "corpus.json"
+            manifest.write_text(json.dumps({
+                "Corpus3D": {"cols": 3, "data": points},
+                "CorpusInfos": {"cols": 6, "data": infos},
+                "CeciliaAudioBanks": banks,
+                "CeciliaCorpus": {"version": 1},
+            }), encoding="utf-8")
+
+            with patch.object(MosaiqueCorpus.os, "cpu_count", return_value=1):
+                c_seq = MosaiqueCorpus.load_corpus(manifest)
+            with patch.object(MosaiqueCorpus.os, "cpu_count", return_value=4):
+                c_par = MosaiqueCorpus.load_corpus(manifest)
+            self.assertEqual(c_seq.slices, c_par.slices)
+            self.assertEqual(c_seq.audio_files, c_par.audio_files)
+
+            # Verify Wavetable.load_wavetable parallel A+B + batched read_bank parity
+            mod = SimpleNamespace(
+                bank_value="Auto", framesizea_value="1024", framesizeb_value="1024",
+                getFileinSource=lambda name: (str(folder / ("c001.wav" if name == "tablea" else "c002.wav")), 0.0),
+                reportPreparation=lambda *a, **k: None,
+            )
+            with patch.object(Wavetable.os, "cpu_count", return_value=1):
+                wt_seq = Wavetable.load_wavetable(mod)
+            with patch.object(Wavetable.os, "cpu_count", return_value=4):
+                wt_par = Wavetable.load_wavetable(mod)
+            self.assertEqual(float(np.max(np.abs(wt_seq - wt_par))), 0.0)
+
 
 if __name__ == "__main__":
     unittest.main()
