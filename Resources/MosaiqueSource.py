@@ -88,9 +88,10 @@ def initial_matches(corpus, state, count):
 
 def prepare_warp_for_playback(corpus, axes):
     # Live toggles must take effect at the next match without a sort on the
-    # audio thread. Offline workers only need ranks for saved active warps.
-    if any(axes) or os.environ.get("CECILIA_OFFLINE_WORKER") != "1":
-        corpus.prepare_warp()
+    # audio thread. Offline workers already run in parallel across jobs.
+    offline = os.environ.get("CECILIA_OFFLINE_WORKER") == "1"
+    if any(axes) or not offline:
+        corpus.prepare_warp(parallel=not offline)
 
 
 def prepared_corpus(state, path):

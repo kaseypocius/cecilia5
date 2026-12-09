@@ -1,14 +1,19 @@
 """Build a playable Mosaïque corpus from Cecilia's local audio files."""
 
 from array import array
-from concurrent.futures import CancelledError
+from collections import deque
+from concurrent.futures import CancelledError, ThreadPoolExecutor, wait
+from contextlib import closing, nullcontext
 from dataclasses import dataclass
 from functools import lru_cache
-from itertools import pairwise
+from itertools import chain, islice, pairwise
 import json
+import math
 from math import log2
+import os
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+from threading import Event
 
 import numpy as np
 
@@ -20,6 +25,8 @@ MIN_SECONDS = 0.03
 MAX_SECONDS = 30
 DEFAULT_SECONDS = 0.25
 DESCRIPTOR_COUNT = 13
+DESCRIPTOR_BATCH_SIZE = 24
+MAX_ANALYSIS_WORKERS = 4
 AUDIO_SUFFIXES = {'.wav', '.wave', '.aif', '.aiff', '.aifc', '.flac', '.ogg', '.sd2', '.au', '.caf', '.mp3'}
 
 
@@ -69,6 +76,14 @@ def _analysis_window(rate):
     return window, filters, basis
 
 
+def _read_mono_range(source, abs_start, count):
+    source.seek(abs_start)
+    block = source.read(count)
+    if block.size and not (math.isfinite(float(block.min())) and math.isfinite(float(block.max()))):
+        raise ValueError("Analysis audio must contain finite samples.")
+    return block[:, 0] if source.info.channels == 1 else block.mean(axis=1)
+
+
 def _describe(source, start, end, window, filters, basis):
     length = end - start
     window_size = len(window)
@@ -78,39 +93,71 @@ def _describe(source, start, end, window, filters, basis):
     count = min(32, max(1, 1 + (length - window_size) // (window_size // 4)))
     centers = np.linspace(half, length - half, count, dtype=int)
     power_scale = 1 / np.sum(window) ** 2
-    total = np.zeros(DESCRIPTOR_COUNT, dtype=np.float64)
-    seen = 0
-    for frame in mono_centered_frames(source, start, length, centers, window_size):
-        power = np.abs(np.fft.rfft(frame * window)) ** 2 * power_scale
-        bands = np.einsum('ij,j->i', filters, power)
-        total += basis @ np.log(np.maximum(bands, 1e-14))
-        seen += 1
-    return total / seen
+    if length <= source.block_frames:
+        pad_left = window_size // 2
+        padded = np.zeros(length + window_size, dtype=np.float64)
+        if length > 0:
+            padded[pad_left:pad_left + length] = _read_mono_range(source, start, length)
+        frames = np.lib.stride_tricks.sliding_window_view(padded, window_size)[centers] * window
+    else:
+        frames = np.empty((count, window_size), dtype=np.float64)
+        for index, frame in enumerate(mono_centered_frames(source, start, length, centers, window_size)):
+            frames[index] = frame
+        frames *= window
+    spec = np.fft.rfft(frames, axis=1)
+    power = (spec.real * spec.real + spec.imag * spec.imag) * power_scale
+    bands = power @ filters.T
+    return basis @ np.log(np.maximum(bands, 1e-14)).mean(axis=0)
 
 
 def _onset_boundaries(source, window, sensitivity, minimum, report):
     size = len(window)
     hop = size // 4
+    pad_left = size // 2
     length = source.info.frames
-    centers = range(0, length, hop)
     threshold = 0.72 - 0.54 * sensitivity
     previous = np.zeros(size // 2 + 1)
     previous_norm = 0.0
     before = last = 0.0
     boundaries = [0]
     level_floor = 1e-6 * np.linalg.norm(window)
-    for center, frame in zip(centers, mono_centered_frames(source, 0, length, centers, size)):
-        spectrum = np.abs(np.fft.rfft(frame * window))
-        norm = float(np.linalg.norm(spectrum))
-        flux = np.linalg.norm(np.maximum(spectrum - previous, 0))
-        score = flux / max(norm, previous_norm, level_floor)
-        cut = center - hop  # The preceding frame is the candidate flux peak.
-        if last > threshold and last > before and last >= score and boundaries[-1] + minimum <= cut <= length - minimum:
-            boundaries.append(cut)
-        previous, previous_norm = spectrum, norm
-        before, last = last, score
-        if center % (64 * hop) == 0:
-            report(center)
+    batch_size = 128
+    report_stride = 64 * hop
+    for batch_start in range(0, length, batch_size * hop):
+        count = min(batch_size, (length - batch_start + hop - 1) // hop)
+        if count <= 0:
+            break
+        first_pos = batch_start - pad_left
+        last_end = batch_start + (count - 1) * hop - pad_left + size
+        span = last_end - first_pos
+        padded = np.zeros(span, dtype=np.float64)
+        read_from = max(0, first_pos)
+        read_to = min(length, last_end)
+        if read_to > read_from:
+            padded[read_from - first_pos:read_to - first_pos] = _read_mono_range(source, read_from, read_to - read_from)
+        views = np.lib.stride_tricks.sliding_window_view(padded, size)[::hop][:count]
+        spectra = np.abs(np.fft.rfft(views * window, axis=1))
+        norms = np.linalg.norm(spectra, axis=1)
+        diff = np.empty_like(spectra)
+        np.subtract(spectra[0], previous, out=diff[0])
+        if count > 1:
+            np.subtract(spectra[1:], spectra[:-1], out=diff[1:])
+        np.maximum(diff, 0.0, out=diff)
+        fluxes = np.linalg.norm(diff, axis=1)
+        norm_list = norms.tolist()
+        flux_list = fluxes.tolist()
+        for idx in range(count):
+            center = batch_start + idx * hop
+            norm = norm_list[idx]
+            score = flux_list[idx] / max(norm, previous_norm, level_floor)
+            cut = center - hop  # The preceding frame is the candidate flux peak.
+            if last > threshold and last > before and last >= score and boundaries[-1] + minimum <= cut <= length - minimum:
+                boundaries.append(cut)
+            previous_norm = norm
+            before, last = last, score
+            if center % report_stride == 0:
+                report(center)
+        previous = spectra[-1]
     return [*boundaries, length]
 
 
@@ -133,6 +180,92 @@ def _slice_ranges(source, settings, window, report):
         count = (size + span - 1) // span
         for index in range(count):
             yield start + size * index // count, start + size * (index + 1) // count
+
+
+def _describe_batch(filename, slices, analysis, stop):
+    # The lookahead reader owns its seek position and shares only immutable
+    # analysis arrays with the caller.
+    with AudioReader(filename) as source:
+        rows = []
+        for start, end in slices:
+            if stop.is_set():
+                raise CancelledError()
+            rows.append(_describe(source, start, end, *analysis))
+        return rows
+
+
+def _described_slices(source, filename, slices, analysis, report, checkpoint, pool, max_in_flight=2):
+    def describe_here(ranges):
+        for start, end in ranges:
+            report(start)
+            yield start, end, _describe(source, start, end, *analysis)
+
+    if pool is None:
+        yield from describe_here(slices)
+        return
+    first = tuple(islice(slices, DESCRIPTOR_BATCH_SIZE))
+    if not first:
+        return
+    second = tuple(islice(slices, DESCRIPTOR_BATCH_SIZE))
+    if len(second) < DESCRIPTOR_BATCH_SIZE:
+        yield from describe_here(chain(first, second))
+        return
+    stop = Event()
+    pending = deque()
+    try:
+        pending.append((second, pool.submit(_describe_batch, filename, second, analysis, stop)))
+        while len(pending) < max_in_flight:
+            nxt = tuple(islice(slices, DESCRIPTOR_BATCH_SIZE))
+            if not nxt:
+                break
+            pending.append((nxt, pool.submit(_describe_batch, filename, nxt, analysis, stop)))
+        yield from describe_here(first)
+        while pending:
+            batch, future = pending.popleft()
+            while not wait((future,), timeout=0.05).done:
+                checkpoint()
+            rows = future.result()
+            nxt = tuple(islice(slices, DESCRIPTOR_BATCH_SIZE))
+            if nxt:
+                pending.append((nxt, pool.submit(_describe_batch, filename, nxt, analysis, stop)))
+            for (start, end), row in zip(batch, rows):
+                report(start)
+                yield start, end, row
+    finally:
+        stop.set()
+        for _, future in pending:
+            future.cancel()
+
+
+def _analyze_file(corpus_id, filename, parent, settings, stop):
+    if stop.is_set():
+        raise CancelledError()
+    try:
+        with AudioReader(filename) as source:
+            info = source.info
+            if info.frames < 1:
+                raise ValueError('The audio file is empty.')
+            analysis = _analysis_window(info.sample_rate)
+            bank_entry = ('./' + filename.relative_to(parent).as_posix()
+                          if filename.is_relative_to(parent) else str(filename))
+
+            def check_stop(_frame):
+                if stop.is_set():
+                    raise CancelledError()
+
+            file_infos = []
+            file_descriptors = array('d')
+            for index, (start, end) in enumerate(_slice_ranges(source, settings, analysis[0], check_stop), 1):
+                if stop.is_set():
+                    raise CancelledError()
+                file_descriptors.extend(_describe(source, start, end, *analysis))
+                file_infos.append((f'{corpus_id} {index}',
+                                   [info.channels, info.sample_rate,
+                                    1000 * (end - start) / info.sample_rate,
+                                    start, end - 1, corpus_id]))
+            return bank_entry, file_infos, file_descriptors
+    except (OSError, ValueError) as error:
+        raise ValueError(f'Cannot analyze {filename}: {error}') from error
 
 
 def _project_to_xyz(features):
@@ -179,33 +312,80 @@ def build_corpus(sources, destination, settings=CorpusAnalysis(), *, progress=No
     descriptors = array('d')
     parent = path.parent.resolve()
     file_fraction = 0.96 / len(files)
-    for corpus_id, filename in enumerate(files, 1):
-        message = f'Analyzing {filename.name}…'
-        checkpoint((corpus_id - 1) * file_fraction, message)
-        try:
-            with AudioReader(filename) as source:
-                info = source.info
-                if info.frames < 1:
-                    raise ValueError('The audio file is empty.')
-                window, filters, basis = _analysis_window(info.sample_rate)
-                banks[str(corpus_id)] = ('./' + filename.relative_to(parent).as_posix()
-                                         if filename.is_relative_to(parent) else str(filename))
-                onset_fraction = 0.5 if settings.mode == 'onsets' else 0.0
+    cpu_count = os.cpu_count() or 1
+    if len(files) > 1 and cpu_count > 1:
+        workers = min(len(files), MAX_ANALYSIS_WORKERS, cpu_count)
+        max_in_flight = workers * 2
+        stop = Event()
+        pending = deque()
+        file_iter = iter(enumerate(files, 1))
+        with ThreadPoolExecutor(max_workers=workers, thread_name_prefix='Cecilia corpus analysis') as pool:
+            try:
+                while len(pending) < max_in_flight:
+                    item = next(file_iter, None)
+                    if item is None:
+                        break
+                    corpus_id, filename = item
+                    pending.append((corpus_id, filename,
+                                    pool.submit(_analyze_file, corpus_id, filename, parent, settings, stop)))
+                while pending:
+                    corpus_id, filename, future = pending.popleft()
+                    message = f'Analyzing {filename.name}…'
+                    checkpoint((corpus_id - 1) * file_fraction, message)
+                    while not wait((future,), timeout=0.05).done:
+                        checkpoint()
+                    bank_entry, file_infos, file_descriptors = future.result()
+                    banks[str(corpus_id)] = bank_entry
+                    descriptors.extend(file_descriptors)
+                    for key, value in file_infos:
+                        infos[key] = value
+                    checkpoint(corpus_id * file_fraction, message)
+                    item = next(file_iter, None)
+                    if item is not None:
+                        nxt_id, nxt_file = item
+                        pending.append((nxt_id, nxt_file,
+                                        pool.submit(_analyze_file, nxt_id, nxt_file, parent, settings, stop)))
+            finally:
+                stop.set()
+                for _, _, future in pending:
+                    future.cancel()
+    else:
+        parallel = settings.mode != 'files' and cpu_count > 1
+        workers = min(MAX_ANALYSIS_WORKERS, cpu_count) if parallel else 1
+        scheduler = (ThreadPoolExecutor(max_workers=workers, thread_name_prefix='Cecilia corpus analysis')
+                     if parallel else nullcontext())
+        with scheduler as pool:
+            for corpus_id, filename in enumerate(files, 1):
+                message = f'Analyzing {filename.name}…'
+                checkpoint((corpus_id - 1) * file_fraction, message)
+                try:
+                    with AudioReader(filename) as source:
+                        info = source.info
+                        if info.frames < 1:
+                            raise ValueError('The audio file is empty.')
+                        analysis = _analysis_window(info.sample_rate)
+                        banks[str(corpus_id)] = ('./' + filename.relative_to(parent).as_posix()
+                                                 if filename.is_relative_to(parent) else str(filename))
+                        onset_fraction = 0.5 if settings.mode == 'onsets' else 0.0
 
-                def detect_progress(frame):
-                    checkpoint((corpus_id - 1 + onset_fraction * frame / info.frames) * file_fraction, message)
+                        def detect_progress(frame):
+                            checkpoint((corpus_id - 1 + onset_fraction * frame / info.frames) * file_fraction, message)
 
-                slices = _slice_ranges(source, settings, window, detect_progress)
-                for index, (start, end) in enumerate(slices, 1):
-                    part = onset_fraction + (1 - onset_fraction) * start / info.frames
-                    checkpoint((corpus_id - 1 + part) * file_fraction, message)
-                    descriptors.extend(_describe(source, start, end, window, filters, basis))
-                    infos[f'{corpus_id} {index}'] = [info.channels, info.sample_rate,
-                                                    1000 * (end - start) / info.sample_rate,
-                                                    start, end - 1, corpus_id]
-        except (OSError, ValueError) as error:
-            raise ValueError(f'Cannot analyze {filename}: {error}') from error
+                        def describe_progress(frame):
+                            part = onset_fraction + (1 - onset_fraction) * frame / info.frames
+                            checkpoint((corpus_id - 1 + part) * file_fraction, message)
 
+                        slices = _slice_ranges(source, settings, analysis[0], detect_progress)
+                        results = _described_slices(source, filename, slices, analysis, describe_progress,
+                                                    checkpoint, pool, max_in_flight=workers * 2)
+                        with closing(results):
+                            for index, (start, end, row) in enumerate(results, 1):
+                                descriptors.extend(row)
+                                infos[f'{corpus_id} {index}'] = [info.channels, info.sample_rate,
+                                                                1000 * (end - start) / info.sample_rate,
+                                                                start, end - 1, corpus_id]
+                except (OSError, ValueError) as error:
+                    raise ValueError(f'Cannot analyze {filename}: {error}') from error
     checkpoint(0.97, 'Arranging the corpus in 3D…')
     coordinates = _project_to_xyz(np.frombuffer(descriptors, dtype=np.float64).reshape(-1, DESCRIPTOR_COUNT))
     del descriptors

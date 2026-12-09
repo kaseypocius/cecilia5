@@ -1,6 +1,9 @@
 """Bounded short-time analysis for partial and noise resynthesis."""
 
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+import os
 
 import numpy as np
 
@@ -8,6 +11,9 @@ from .AudioFileIO import AudioReader, mono_centered_frames
 
 
 MAX_ANALYSIS_FRAMES = 2048
+MAX_SINUSOIDAL_WORKERS = 2
+_CHUNK_FRAMES = 64
+_NEIGHBOR_OFFSETS = np.r_[-12:-2, 3:13]
 
 
 @dataclass(frozen=True)
@@ -27,7 +33,7 @@ def _spectral_peaks(spectrum, maximum):
     # The neighborhood median estimates the noise floor even when another
     # partial is close by. Exclude the center peak's main lobe.
     if len(strongest):
-        offsets = np.r_[-12:-2, 3:13]
+        offsets = _NEIGHBOR_OFFSETS
         interior = (strongest >= 12) & (strongest < len(power) - 12)
         floor = np.empty(len(strongest), dtype=np.float64)
         if interior.any():
@@ -35,11 +41,9 @@ def _spectral_peaks(spectrum, maximum):
             part = np.partition(local_in, (9, 10), axis=1)
             floor[interior] = 0.5 * (part[:, 9] + part[:, 10])
         if not interior.all():
-            edge = ~interior
-            neighbors = strongest[edge, None] + offsets
-            valid = (neighbors >= 0) & (neighbors < len(power))
-            local_ed = power[np.clip(neighbors, 0, len(power) - 1)]
-            floor[edge] = np.nanmedian(np.where(valid, local_ed, np.nan), axis=1)
+            for idx in np.flatnonzero(~interior):
+                nb = strongest[idx] + offsets
+                floor[idx] = float(np.median(power[nb[(nb >= 0) & (nb < len(power))]]))
     else:
         floor = np.empty(0)
     peaks = strongest[power[strongest] > 14 * floor][:maximum]
@@ -102,6 +106,29 @@ def _subtract_partials(spectrum, peaks, positions, size):
     return np.hypot(a, b), residual
 
 
+def _analyze_chunk_stage1(path, offset, length, chunk_centers, size, window, max_peaks):
+    count = len(chunk_centers)
+    frames = np.empty((count, size), dtype=np.float64)
+    with AudioReader(path) as source:
+        for idx, frame in enumerate(mono_centered_frames(source, offset, length, chunk_centers, size)):
+            frames[idx] = frame
+    frames *= window
+    spectra = np.fft.rfft(frames, axis=1)
+    peaks_list = [_spectral_peaks(spectra[idx], max_peaks) for idx in range(count)]
+    return spectra, peaks_list
+
+
+def _analyze_chunk_stage2(spectra, chunk_tasks, size, audible_bands, audible, power_scale, num_bands):
+    results = []
+    for idx, sel_peaks, new_positions in chunk_tasks:
+        strength, residual = _subtract_partials(spectra[idx], sel_peaks, new_positions, size)
+        power = residual.real * residual.real + residual.imag * residual.imag
+        power[-1] *= 0.5  # Nyquist is its own negative-frequency partner.
+        energy = np.bincount(audible_bands, weights=power[audible], minlength=num_bands)
+        results.append((strength, np.sqrt(energy * power_scale)))
+    return results
+
+
 def analyze_recording(path, offset, seconds, size, tracks, output_rate, *, frame_limit=None, progress=None):
     """Analyze a mono mixdown with a uniformly spaced grid at the source rate."""
     if progress is not None:
@@ -125,36 +152,103 @@ def analyze_recording(path, offset, seconds, size, tracks, output_rate, *, frame
         band_edges = np.r_[0, np.geomspace(min(90, ceiling / 8), ceiling, 13)]
         bands = np.searchsorted(band_edges[1:-1], np.arange(size // 2 + 1) * hz_per_bin)
         audible = (np.arange(len(bands)) > 0) & (np.arange(len(bands)) * hz_per_bin <= ceiling)
+        audible_bands = bands[audible]
+        num_bands = len(band_edges) - 1
 
         bins = np.ones((count, tracks))
         amplitudes = np.zeros_like(bins)
-        noise_rms = np.empty((count, len(band_edges) - 1))
+        noise_rms = np.empty((count, num_bands))
         previous = np.ones(tracks)
         active = occupied = np.zeros(tracks, dtype=bool)
-        for row, frame in enumerate(mono_centered_frames(source, offset, length, centers, size)):
-            spectrum = np.fft.rfft(frame * window)
-            peaks, positions = _spectral_peaks(spectrum, tracks * 3)
-            assigned = _match_tracks(positions, previous, active, ~occupied)
-            selected = assigned >= 0
-            new_positions = positions[assigned[selected]]
-            strength, residual = _subtract_partials(spectrum, peaks[assigned[selected]], new_positions, size)
 
-            bins[row] = previous
-            bins[row, selected] = new_positions
-            amplitudes[row, selected] = strength
-            if row:
-                starting = selected & ~active
-                bins[row - 1, starting] = bins[row, starting]
-            previous = bins[row]
-            occupied = active | selected
-            active = selected
+        cpu_count = os.cpu_count() or 1
+        if count >= _CHUNK_FRAMES * 2 and cpu_count > 1:
+            max_peaks = tracks * 3
+            workers = min(MAX_SINUSOIDAL_WORKERS, cpu_count)
+            chunk_ranges = [(start, min(start + _CHUNK_FRAMES, count))
+                            for start in range(0, count, _CHUNK_FRAMES)]
+            range_iter = iter(chunk_ranges)
+            stage1 = deque()
+            stage2 = deque()
 
-            power = residual.real * residual.real + residual.imag * residual.imag
-            power[-1] *= 0.5  # Nyquist is its own negative-frequency partner.
-            energy = np.bincount(bands[audible], weights=power[audible], minlength=noise_rms.shape[1])
-            noise_rms[row] = np.sqrt(energy * power_scale)
-            if progress is not None:
-                progress((row + 1) / count)
+            def _drain_one_stage2():
+                s_start, s_selected, fut2 = stage2.popleft()
+                for idx, (strength, rms) in enumerate(fut2.result()):
+                    row = s_start + idx
+                    amplitudes[row, s_selected[idx]] = strength
+                    noise_rms[row] = rms
+                if progress is not None:
+                    progress((s_start + len(s_selected)) / count)
+
+            with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="Cecilia sinusoidal") as pool:
+                while len(stage1) < workers:
+                    item = next(range_iter, None)
+                    if item is None:
+                        break
+                    c_start, c_end = item
+                    stage1.append((c_start, pool.submit(
+                        _analyze_chunk_stage1, path, offset, length,
+                        centers[c_start:c_end], size, window, max_peaks)))
+                while stage1:
+                    c_start, fut1 = stage1.popleft()
+                    spectra, peaks_list = fut1.result()
+                    item = next(range_iter, None)
+                    if item is not None:
+                        n_start, n_end = item
+                        stage1.append((n_start, pool.submit(
+                            _analyze_chunk_stage1, path, offset, length,
+                            centers[n_start:n_end], size, window, max_peaks)))
+
+                    chunk_tasks = []
+                    chunk_selected = []
+                    for idx, (peaks, positions) in enumerate(peaks_list):
+                        row = c_start + idx
+                        assigned = _match_tracks(positions, previous, active, ~occupied)
+                        selected = assigned >= 0
+                        new_positions = positions[assigned[selected]]
+                        bins[row] = previous
+                        bins[row, selected] = new_positions
+                        if row:
+                            starting = selected & ~active
+                            bins[row - 1, starting] = bins[row, starting]
+                        previous = bins[row]
+                        occupied = active | selected
+                        active = selected
+                        chunk_selected.append(selected)
+                        chunk_tasks.append((idx, peaks[assigned[selected]], new_positions))
+
+                    stage2.append((c_start, chunk_selected, pool.submit(
+                        _analyze_chunk_stage2, spectra, chunk_tasks, size,
+                        audible_bands, audible, power_scale, num_bands)))
+                    if len(stage2) >= workers:
+                        _drain_one_stage2()
+                while stage2:
+                    _drain_one_stage2()
+        else:
+            for row, frame in enumerate(mono_centered_frames(source, offset, length, centers, size)):
+                spectrum = np.fft.rfft(frame * window)
+                peaks, positions = _spectral_peaks(spectrum, tracks * 3)
+                assigned = _match_tracks(positions, previous, active, ~occupied)
+                selected = assigned >= 0
+                new_positions = positions[assigned[selected]]
+                strength, residual = _subtract_partials(spectrum, peaks[assigned[selected]], new_positions, size)
+
+                bins[row] = previous
+                bins[row, selected] = new_positions
+                amplitudes[row, selected] = strength
+                if row:
+                    starting = selected & ~active
+                    bins[row - 1, starting] = bins[row, starting]
+                previous = bins[row]
+                occupied = active | selected
+                active = selected
+
+                power = residual.real * residual.real + residual.imag * residual.imag
+                power[-1] *= 0.5  # Nyquist is its own negative-frequency partner.
+                energy = np.bincount(audible_bands, weights=power[audible], minlength=num_bands)
+                noise_rms[row] = np.sqrt(energy * power_scale)
+                if progress is not None:
+                    progress((row + 1) / count)
 
     return SinusoidalAnalysis((bins * hz_per_bin).T, amplitudes.T, noise_rms.T,
                               band_edges, length / rate)

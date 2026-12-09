@@ -1,6 +1,9 @@
 """Shared audio-file import and phase-driven wavetable playback."""
 
-from collections import defaultdict
+from collections import defaultdict, deque
+from concurrent.futures import ThreadPoolExecutor
+from itertools import groupby
+import os
 
 import numpy as np
 
@@ -16,6 +19,7 @@ HARMONIC_BANDS = (1, 8, 32, 128, 384)
 # Keep each native matrix page small (16 rows = 16k Python floats transiently)
 # so pymalloc/libmalloc arenas do not inflate RSS while filling pyo.NewMatrix.
 CORPUS_PAGE_ROWS = 16
+MAX_WAVETABLE_WORKERS = 4
 BUILTIN_PARTIALS = (
     [1.0],
     [(-1) ** ((n - 1) // 2) / n ** 2 if n % 2 else 0.0 for n in range(1, 25)],
@@ -26,6 +30,10 @@ BUILTIN_PARTIALS = (
 
 def _read_cycle(source, start, length, progress=None):
     if length <= MAX_FFT_SIZE:
+        if length <= source.block_frames:
+            source.seek(start)
+            block = source.read(length)
+            return block[:, 0]
         cycle = np.empty(length)
         position = 0
         for block in source.blocks(start, length):
@@ -128,33 +136,62 @@ class WavetableBank:
         self.matrices = []
         if progress is not None:
             progress(0.0)
+        cpu_count = os.cpu_count() or 1
+        use_pool = self.rows >= 64 and len(bands) > 1 and cpu_count > 1
+
+        def _band_waves(count):
+            return np.fft.irfft(harmonics[:, :count + 1], n=TABLE_SIZE, axis=1)
+
         if peak is None:
             # Compute the highest band once to find the peak without an extra
             # full-bank irfft pass, then populate the remaining lower bands.
-            top_waves = np.fft.irfft(harmonics[:, :bands[-1] + 1], n=TABLE_SIZE, axis=1)
+            top_waves = _band_waves(bands[-1])
             raw_peak = float(np.max(np.abs(top_waves)))
             self.peak = raw_peak
             scale = max(raw_peak, np.finfo(float).tiny)
-            top_matrix = (bands[-1], NewMatrix(self.width, self.rows, _periodic_rows(top_waves, scale)))
-            del top_waves
-            done = 1
-            if progress is not None:
-                progress(done / len(bands))
-            for count in bands[:-1]:
-                waves = np.fft.irfft(harmonics[:, :count + 1], n=TABLE_SIZE, axis=1)
-                self.matrices.append((count, NewMatrix(self.width, self.rows, _periodic_rows(waves, scale))))
-                done += 1
+            lower_bands = bands[:-1]
+            if use_pool and lower_bands:
+                workers = min(MAX_WAVETABLE_WORKERS, len(lower_bands), cpu_count)
+                with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="Cecilia wavetable") as pool:
+                    futures = [(count, pool.submit(_band_waves, count)) for count in lower_bands]
+                    top_matrix = (bands[-1], NewMatrix(self.width, self.rows, _periodic_rows(top_waves, scale)))
+                    del top_waves
+                    done = 1
+                    if progress is not None:
+                        progress(done / len(bands))
+                    for count, future in futures:
+                        self.matrices.append((count, NewMatrix(self.width, self.rows, _periodic_rows(future.result(), scale))))
+                        done += 1
+                        if progress is not None:
+                            progress(done / len(bands))
+            else:
+                top_matrix = (bands[-1], NewMatrix(self.width, self.rows, _periodic_rows(top_waves, scale)))
+                del top_waves
+                done = 1
                 if progress is not None:
                     progress(done / len(bands))
+                for count in lower_bands:
+                    self.matrices.append((count, NewMatrix(self.width, self.rows, _periodic_rows(_band_waves(count), scale))))
+                    done += 1
+                    if progress is not None:
+                        progress(done / len(bands))
             self.matrices.append(top_matrix)
         else:
             self.peak = float(peak)
             scale = max(self.peak, np.finfo(float).tiny)
-            for count in bands:
-                waves = np.fft.irfft(harmonics[:, :count + 1], n=TABLE_SIZE, axis=1)
-                self.matrices.append((count, NewMatrix(self.width, self.rows, _periodic_rows(waves, scale))))
-                if progress is not None:
-                    progress(len(self.matrices) / len(bands))
+            if use_pool:
+                workers = min(MAX_WAVETABLE_WORKERS, len(bands), cpu_count)
+                with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="Cecilia wavetable") as pool:
+                    futures = [(count, pool.submit(_band_waves, count)) for count in bands]
+                    for count, future in futures:
+                        self.matrices.append((count, NewMatrix(self.width, self.rows, _periodic_rows(future.result(), scale))))
+                        if progress is not None:
+                            progress(len(self.matrices) / len(bands))
+            else:
+                for count in bands:
+                    self.matrices.append((count, NewMatrix(self.width, self.rows, _periodic_rows(_band_waves(count), scale))))
+                    if progress is not None:
+                        progress(len(self.matrices) / len(bands))
 
     def read(self, phase, position, frequency):
         from .audio import Sig
@@ -226,6 +263,35 @@ def corpus_bank_bytes(rows, sample_width):
     return native + harmonics + scratch
 
 
+def _compute_corpus_page(page_keys, harmonic_dtype, sample_dtype):
+    """Read slices and compute normalized periodic band arrays for one corpus page."""
+    count = len(page_keys)
+    harmonics = np.zeros((count, HARMONIC_BANDS[-1] + 1), dtype=harmonic_dtype)
+    idx = 0
+    for path, items in groupby(page_keys, key=lambda key: key[0]):
+        with AudioReader(path) as source:
+            for _, start, length in items:
+                spectrum = _cycle_harmonics(_read_cycle(source, start, length), path)
+                harmonics[idx, :len(spectrum)] = spectrum
+                idx += 1
+    bands = tuple(sorted({min(band, harmonics.shape[1] - 1) for band in HARMONIC_BANDS}))
+    top_waves = np.fft.irfft(harmonics[:, :bands[-1] + 1], n=TABLE_SIZE, axis=1)
+    raw_peak = float(np.max(np.abs(top_waves)))
+    inv_scale = 1.0 / max(raw_peak, np.finfo(float).tiny)
+    band_arrays = []
+    for band in bands[:-1]:
+        waves = np.fft.irfft(harmonics[:, :band + 1], n=TABLE_SIZE, axis=1)
+        periodic = np.empty((count, TABLE_SIZE + 1), dtype=sample_dtype)
+        np.multiply(waves, inv_scale, out=periodic[:, :-1])
+        periodic[:, -1] = periodic[:, 0]
+        band_arrays.append((band, periodic))
+    periodic = np.empty((count, TABLE_SIZE + 1), dtype=sample_dtype)
+    np.multiply(top_waves, inv_scale, out=periodic[:, :-1])
+    periodic[:, -1] = periodic[:, 0]
+    band_arrays.append((bands[-1], periodic))
+    return raw_peak, band_arrays
+
+
 class _CorpusWavetablePage:
     """One page of band-limited wavetable rows stored in zero-copy 1D DataTables."""
 
@@ -258,12 +324,28 @@ class _CorpusWavetablePage:
             self.tables.append((count, _make_table(waves)))
         self.tables.append(top_table)
 
+    @classmethod
+    def _from_arrays(cls, rows, sample_rate, raw_peak, band_arrays):
+        from .audio import DataTable
+
+        page = cls.__new__(cls)
+        page.sample_rate = sample_rate
+        page.rows = rows
+        page.width = TABLE_SIZE + 1
+        page.size = rows * page.width
+        page.peak = raw_peak
+        page.tables = []
+        for count, periodic in band_arrays:
+            dt = DataTable(size=page.size)
+            np.asarray(dt._base_objs[0].getTableStream())[:] = periodic.ravel()
+            page.tables.append((count, dt))
+        return page
+
 
 class CorpusWavetableBank:
     """One band-limited cycle per slice, morphing between neighboring matches."""
 
     def __init__(self, module, corpus, frame_size):
-        from itertools import groupby
         from .RenderMemory import sample_width
 
         groups = corpus_cycles(corpus, frame_size)
@@ -275,34 +357,67 @@ class CorpusWavetableBank:
         self.pages = []
         self.page_peaks = []
         self.sample_rate = module.sr
-        harmonic_dtype = np.complex128 if sample_width() == 8 else np.complex64
-        page_buf = np.zeros((CORPUS_PAGE_ROWS, HARMONIC_BANDS[-1] + 1), dtype=harmonic_dtype)
-        page_fill = 0
-
-        def flush_page():
-            nonlocal page_fill
-            if not page_fill:
-                return
-            page = _CorpusWavetablePage(page_buf[:page_fill], module.sr)
-            self.pages.append(page)
-            self.page_peaks.append(page.peak)
-            page_fill = 0
+        width_bytes = sample_width()
+        harmonic_dtype = np.complex128 if width_bytes == 8 else np.complex64
+        sample_dtype = np.float64 if width_bytes == 8 else np.float32
 
         module.reportPreparation("Building corpus wavetables", 0.0)
-        for path, rows in groupby(enumerate(ordered), key=lambda item: item[1][0]):
-            with AudioReader(path) as source:
-                for row, key in rows:
-                    _, start, length = key
-                    spectrum = _cycle_harmonics(_read_cycle(source, start, length), path)
-                    page_buf[page_fill].fill(0)
-                    page_buf[page_fill, :len(spectrum)] = spectrum
-                    self.rows.update((entry, row) for entry in groups[key])
-                    page_fill += 1
-                    if page_fill == CORPUS_PAGE_ROWS:
-                        flush_page()
-                    module.reportPreparation("Building corpus wavetables", (row + 1) / total_rows)
-        flush_page()
-        del page_buf
+        for row, key in enumerate(ordered):
+            self.rows.update((entry, row) for entry in groups[key])
+
+        page_specs = [ordered[i:i + CORPUS_PAGE_ROWS] for i in range(0, total_rows, CORPUS_PAGE_ROWS)]
+        cpu_count = os.cpu_count() or 1
+        avg_length = (sum(length for _, _, length in ordered) // total_rows) if total_rows else 0
+        unique_files = len({path for path, _, _ in ordered})
+        if len(page_specs) >= 4 and cpu_count > 1 and (avg_length >= 2048 or unique_files >= 4):
+            workers = min(MAX_WAVETABLE_WORKERS, len(page_specs), cpu_count)
+            max_in_flight = workers * 2
+            pending = deque()
+            spec_iter = iter(page_specs)
+            done_rows = 0
+            with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="Cecilia corpus wavetable") as pool:
+                while len(pending) < max_in_flight:
+                    keys = next(spec_iter, None)
+                    if keys is None:
+                        break
+                    pending.append((len(keys), pool.submit(_compute_corpus_page, keys, harmonic_dtype, sample_dtype)))
+                while pending:
+                    count, future = pending.popleft()
+                    raw_peak, band_arrays = future.result()
+                    next_keys = next(spec_iter, None)
+                    if next_keys is not None:
+                        pending.append((len(next_keys), pool.submit(_compute_corpus_page, next_keys, harmonic_dtype, sample_dtype)))
+                    page = _CorpusWavetablePage._from_arrays(count, module.sr, raw_peak, band_arrays)
+                    self.pages.append(page)
+                    self.page_peaks.append(page.peak)
+                    done_rows += count
+                    module.reportPreparation("Building corpus wavetables", done_rows / total_rows)
+        else:
+            page_buf = np.zeros((CORPUS_PAGE_ROWS, HARMONIC_BANDS[-1] + 1), dtype=harmonic_dtype)
+            page_fill = 0
+
+            def flush_page():
+                nonlocal page_fill
+                if not page_fill:
+                    return
+                page = _CorpusWavetablePage(page_buf[:page_fill], module.sr)
+                self.pages.append(page)
+                self.page_peaks.append(page.peak)
+                page_fill = 0
+
+            for path, rows in groupby(enumerate(ordered), key=lambda item: item[1][0]):
+                with AudioReader(path) as source:
+                    for row, key in rows:
+                        _, start, length = key
+                        spectrum = _cycle_harmonics(_read_cycle(source, start, length), path)
+                        page_buf[page_fill].fill(0)
+                        page_buf[page_fill, :len(spectrum)] = spectrum
+                        page_fill += 1
+                        if page_fill == CORPUS_PAGE_ROWS:
+                            flush_page()
+                        module.reportPreparation("Building corpus wavetables", (row + 1) / total_rows)
+            flush_page()
+            del page_buf
         global_peak = max(self.page_peaks, default=0.0)
         self.page_gains = [p / global_peak if global_peak > 0.0 else 0.0 for p in self.page_peaks]
         self.selection = module.live_slices(corpus)

@@ -102,6 +102,17 @@ class PcmExportTests(unittest.TestCase):
         frames = round(snap['output']['totalTime']*44100)
         return [self.read(path, frames) for path in [job.output_path, *job.stem_paths]]
 
+    def test_parallel_chunk_stitching_matches_ordered_stitching_bitwise(self):
+        snap = self.snapshot(44100*2+17)
+        for fmt, bit in (('wav', 3), ('flac', 1)):
+            with self.subTest(format=fmt):
+                parallel = self.render(snap, fmt, bit, mode='chunks')
+                # Existing outputs use ordered writes. The chunks and encoder
+                # settings are identical to the fresh-output render above.
+                ordered = self.render(snap, fmt, bit, mode='chunks')
+                for first, second in zip(parallel, ordered, strict=True):
+                    self.assertEqual(first.tobytes(), second.tobytes())
+
     def test_integer_master_and_taps_encode_from_float(self):
         snap = self.snapshot(44100*2+17)
         reference = self.render(snap, 'wav', 3)

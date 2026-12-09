@@ -342,6 +342,26 @@ class MosaiqueSourceTests(unittest.TestCase):
 
 
 class MosaiquePackingAndBudgetTests(unittest.TestCase):
+    def test_live_parallel_warp_matches_lazy_and_offline_ranks_bit_for_bit(self):
+        xyz = [(0, 0, 0), (0, 1, 0), (0, 1, 0), (-1, 0, 0), (1, -1, 0)]
+        entries = [MosaiqueCorpus.Slice(1, i, 'bank.wav', i, 1, 44100, 1, point)
+                   for i, point in enumerate(xyz)]
+        lazy, offline, live = (MosaiqueCorpus.Corpus(entries, {}) for _ in range(3))
+        warped = (True, True, True)
+        with patch.object(MosaiqueCorpus, 'PARALLEL_WARP_MIN_SLICES', len(entries)), \
+             patch.object(os, 'process_cpu_count', return_value=3, create=True), \
+             patch.object(MosaiqueCorpus, 'ThreadPoolExecutor', wraps=MosaiqueCorpus.ThreadPoolExecutor) as pools:
+            expected = lazy.nearest((0, 0, 0), len(entries), warp_axes=warped)
+            with patch.dict(os.environ, {'CECILIA_OFFLINE_WORKER': '1'}):
+                MosaiqueSource.prepare_warp_for_playback(offline, warped)
+            pools.assert_not_called()
+            with patch.dict(os.environ, {'CECILIA_OFFLINE_WORKER': '0'}):
+                MosaiqueSource.prepare_warp_for_playback(live, warped)
+            pools.assert_called_once()
+            self.assertEqual(live.nearest((0, 0, 0), len(entries), warp_axes=warped), expected)
+        self.assertEqual(lazy._warped_xyz.tobytes(), offline._warped_xyz.tobytes())
+        self.assertEqual(lazy._warped_xyz.tobytes(), live._warped_xyz.tobytes())
+
     def test_load_corpus_enforces_memory_limit(self):
         with tempfile.TemporaryDirectory(prefix="cec_mlimit_") as tmp:
             manifest, _, _ = _make_corpus_fixture(Path(tmp))
@@ -1137,6 +1157,55 @@ class MosaiqueComprehensiveDSPTests(unittest.TestCase):
             self.assertGreater(q_rms, 1e-3)
             # Page 1 (0.60) must remain 4x louder than Page 0 (0.15) across independent per-page banks.
             self.assertAlmostEqual(l_rms / q_rms, 4.0, delta=0.15)
+
+    def test_corpus_wavetable_bank_parallel_matches_sequential_bit_for_bit(self):
+        import subprocess
+        from Resources.AudioFileIO import AudioWriter
+
+        sr = 44100
+        rng = np.random.default_rng(11)
+        with tempfile.TemporaryDirectory(prefix="cec_wt_par_") as tmp:
+            path = Path(tmp) / "cycles.wav"
+            sig = (0.3 * np.sin(2 * np.pi * 220.0 * np.arange(sr * 6) / sr)
+                   + 0.08 * rng.standard_normal(sr * 6)).astype(np.float32)
+            with AudioWriter(path, sr, 1, len(sig), 0, 3) as writer:
+                writer.write(sig[:, None])
+
+            code = (
+                "import gc\n"
+                "from types import SimpleNamespace\n"
+                "from unittest.mock import patch\n"
+                "import numpy as np\n"
+                "from Resources import MosaiqueCorpus, Wavetable, audio\n"
+                f"sr = {sr}\n"
+                f"path = {str(path)!r}\n"
+                "slices = [MosaiqueCorpus.Slice(1, i + 1, path, i * 2048, 2048, sr, 1, (0.0, 0.0, 0.0)) for i in range(80)]\n"
+                "corpus = SimpleNamespace(slices=slices)\n"
+                "mod = SimpleNamespace(sr=sr, reportPreparation=lambda *a, **k: None, live_slices=lambda c: None)\n"
+                "srv = audio.Server(sr=sr, nchnls=2, audio='offline').boot()\n"
+                "try:\n"
+                "    with patch.object(Wavetable.os, 'cpu_count', return_value=1):\n"
+                "        seq = Wavetable.CorpusWavetableBank(mod, corpus, 2048)\n"
+                "    with patch.object(Wavetable.os, 'cpu_count', return_value=4):\n"
+                "        par = Wavetable.CorpusWavetableBank(mod, corpus, 2048)\n"
+                "    assert par.page_peaks == seq.page_peaks\n"
+                "    assert par.page_gains == seq.page_gains\n"
+                "    assert len(par.pages) == len(seq.pages)\n"
+                "    for p1, p2 in zip(par.pages, seq.pages):\n"
+                "        for (c1, t1), (c2, t2) in zip(p1.tables, p2.tables):\n"
+                "            assert c1 == c2\n"
+                "            a1 = np.asarray(t1._base_objs[0].getTableStream())\n"
+                "            a2 = np.asarray(t2._base_objs[0].getTableStream())\n"
+                "            assert float(np.max(np.abs(a1 - a2))) == 0.0\n"
+                "    del a1, a2, t1, t2, p1, p2, seq, par\n"
+                "finally:\n"
+                "    gc.collect()\n"
+                "    srv.shutdown()\n"
+            )
+            env = dict(os.environ, CECILIA_OFFLINE_WORKER="1", PYO_GUI_WX="0")
+            proc = subprocess.run([sys.executable, "-B", "-c", code], cwd=str(ROOT), env=env,
+                                  capture_output=True, text=True, check=False)
+            self.assertEqual(proc.returncode, 0, f"stdout={proc.stdout}\nstderr={proc.stderr}")
 
 
 if __name__ == "__main__":

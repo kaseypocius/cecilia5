@@ -33,6 +33,7 @@ import tempfile
 import threading
 import time
 import traceback
+import unicodedata
 import uuid
 import xmlrpc.client as xmlrpclib
 from dataclasses import dataclass, field
@@ -42,6 +43,16 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 import numpy as np
 
 EVENT_PREFIX = "\x02CEC_OFFLINE:"
+
+
+def _distinct_new_outputs(paths):
+    """Check whether outputs can be written concurrently without aliases."""
+    paths = list(paths)
+    if any(not path or os.path.lexists(path) for path in paths):
+        return False
+    # Also serialize paths that could alias on a case-insensitive volume.
+    keys = {unicodedata.normalize('NFC', os.path.realpath(path)).casefold() for path in paths}
+    return len(keys) == len(paths)
 
 # Exact parameter specifications matching Resources/Plugins.py:
 # plugin_name -> list of (knob_name_template, mini, maxi, init, log)
@@ -1010,15 +1021,17 @@ class _WorkerProgressReporter:
         self.max_peak_amp = 0.0
         self._phase = None
         self._last_phase_emit = 0.0
+        self._lock = threading.Lock()
 
     def stage(self, phase, detail, fraction=None):
-        now = time.monotonic()
-        if self._phase == (phase, detail) and now - self._last_phase_emit < 0.1 and fraction not in (0.0, 1.0):
-            return
-        self._phase = (phase, detail)
-        self._last_phase_emit = now
-        self.emit_fn({"type": "progress", "job_id": self.job_id, "phase": phase,
-                      "detail": detail, "phase_fraction": fraction})
+        with self._lock:
+            now = time.monotonic()
+            if self._phase == (phase, detail) and now - self._last_phase_emit < 0.1 and fraction not in (0.0, 1.0):
+                return
+            self._phase = (phase, detail)
+            self._last_phase_emit = now
+            self.emit_fn({"type": "progress", "job_id": self.job_id, "phase": phase,
+                          "detail": detail, "phase_fraction": fraction})
 
     def prepare(self, detail, fraction=None):
         self.stage("preparing", detail, fraction)
@@ -1624,26 +1637,82 @@ class _HeadlessRenderWorker:
         # Trim every destination before reporting metadata or stitching chunks.
         expected_frames = max(1, int(round(render_time * sr)))
         format_label = file_type.upper()
-        if master_output:
+        has_raw_export = bool(raw_output and spec.get("raw_export_path"))
+        trim_jobs = []
+        if master_output and not has_raw_export:
             # Raw branch intermediates retain warmup so master effects, fades
             # and the gain ramp can replay the same history as the serial graph.
-            self._trim_audio_file(output_path, sr, nchnls,
-                                  expected_frames + (warmup_frames if raw_output else 0),
-                                  fileformat, sampletype, force_reencode=encode_public,
-                                  output_path=public_output_path,
-                                  progress=partial(reporter.stage, "finalizing",
-                                                   f"Encoding master as {format_label}" if encode_public
-                                                   else "Writing rendered audio"))
+            trim_jobs.append((
+                None, output_path, expected_frames + (warmup_frames if raw_output else 0),
+                fileformat, sampletype, 0, encode_public, public_output_path, False,
+                f"Encoding master as {format_label}" if encode_public else "Writing rendered audio",
+            ))
         for mid, path in module_outputs.items():
             tap_info = sndinfo(path)
-            tap_discard = max(0, tap_info[0]-recorded_frames) if tap_info else warmup_frames
-            self._trim_audio_file(path, sr, nchnls, expected_frames,
-                                  fileformat, sampletype, discard_frames=tap_discard,
-                                  force_reencode=encode_public, output_path=public_module_outputs[mid],
-                                  progress=partial(reporter.stage, "finalizing",
-                                                   f"Encoding stem as {format_label}" if encode_public
-                                                   else "Writing module stem"))
-        if raw_output and spec.get("raw_export_path"):
+            tap_discard = max(0, tap_info[0] - recorded_frames) if tap_info else warmup_frames
+            trim_jobs.append((
+                mid, path, expected_frames, fileformat, sampletype, tap_discard,
+                encode_public, public_module_outputs[mid], False,
+                f"Encoding stem as {format_label}" if encode_public else "Writing module stem",
+            ))
+
+        stem_peaks = {}
+        seen_trim_paths = set()
+        trim_disjoint = True
+        for job_item in trim_jobs:
+            pair = {os.path.abspath(job_item[1]), os.path.abspath(job_item[7])}
+            if seen_trim_paths & pair:
+                trim_disjoint = False
+                break
+            seen_trim_paths |= pair
+
+        cpu_count = os.cpu_count() or 1
+        if len(trim_jobs) >= 2 and trim_disjoint and cpu_count > 1:
+            workers = min(len(trim_jobs), 4, cpu_count)
+            trim_fracs = [0.0] * len(trim_jobs)
+            frac_lock = threading.Lock()
+            batch_detail = (f"Encoding {len(trim_jobs)} outputs as {format_label}" if encode_public
+                            else f"Writing {len(trim_jobs)} rendered outputs")
+
+            def _run_trim(idx, item):
+                mid_key, src_p, nframes, ffmt, stype, discard, reenc, dst_p, keep, _ = item
+
+                def _prog(f):
+                    with frac_lock:
+                        trim_fracs[idx] = f
+                        avg = sum(trim_fracs) / len(trim_fracs)
+                    reporter.stage("finalizing", batch_detail, avg)
+
+                return mid_key, self._trim_audio_file(
+                    src_p, sr, nchnls, nframes, ffmt, stype, discard_frames=discard,
+                    force_reencode=reenc, output_path=dst_p, keep_source=keep, progress=_prog)
+
+            with concurrent.futures.ThreadPoolExecutor(max_workers=workers,
+                                                       thread_name_prefix="Cecilia stem finalize") as pool:
+                futures = [pool.submit(_run_trim, idx, item) for idx, item in enumerate(trim_jobs)]
+                for future in futures:
+                    mid_key, peak_val = future.result()
+                    if mid_key is not None:
+                        stem_peaks[mid_key] = peak_val
+        else:
+            for item in trim_jobs:
+                mid_key, src_p, nframes, ffmt, stype, discard, reenc, dst_p, keep, detail = item
+                peak_val = self._trim_audio_file(
+                    src_p, sr, nchnls, nframes, ffmt, stype, discard_frames=discard,
+                    force_reencode=reenc, output_path=dst_p, keep_source=keep,
+                    progress=partial(reporter.stage, "finalizing", detail))
+                if mid_key is not None:
+                    stem_peaks[mid_key] = peak_val
+
+        if has_raw_export:
+            if master_output:
+                self._trim_audio_file(output_path, sr, nchnls,
+                                      expected_frames + warmup_frames,
+                                      fileformat, sampletype, force_reencode=encode_public,
+                                      output_path=public_output_path,
+                                      progress=partial(reporter.stage, "finalizing",
+                                                       f"Encoding master as {format_label}" if encode_public
+                                                       else "Writing rendered audio"))
             public_format = AUDIO_FILE_FORMATS.get(spec["export_audio_file_type"], 0)
             public_sampletype = clamp_sampletype_for_format(public_format, spec["export_samp_size"])
             self._trim_audio_file(output_path, sr, nchnls, expected_frames, public_format,
@@ -1653,15 +1722,22 @@ class _HeadlessRenderWorker:
 
         output_path = public_output_path
         module_outputs = public_module_outputs
+        lossless_format = file_type.lower() in {"wav", "wave", "aif", "aiff", "aifc", "au", "sd2", "caf", "flac"}
         module_results = {}
         for mid, mpath in module_outputs.items():
             if os.path.isfile(mpath):
                 minfo = sndinfo(mpath)
                 mframes = minfo[0] if minfo else 0
                 mdur = minfo[1] if minfo else total_time
-                from .AudioFileIO import audio_peak
-                m_peak = round(amp_to_db(audio_peak(
-                    mpath, progress=partial(reporter.stage, "finalizing", "Measuring stem peak"))), 2)
+                inline_peak = stem_peaks.get(mid) if lossless_format else None
+                if inline_peak is not None:
+                    m_peak = round(amp_to_db(inline_peak), 2)
+                    if sampletype in (0, 1, 2):
+                        m_peak = min(m_peak, 0.0)
+                else:
+                    from .AudioFileIO import audio_peak
+                    m_peak = round(amp_to_db(audio_peak(
+                        mpath, progress=partial(reporter.stage, "finalizing", "Measuring stem peak"))), 2)
                 module_results[mid] = {
                     "path": mpath,
                     "frames": mframes,
@@ -1704,15 +1780,20 @@ class _HeadlessRenderWorker:
             if info.frames < frames + discard_frames:
                 raise RuntimeError(f"Incomplete render: {path} (expected {frames + discard_frames} frames)")
             if info.frames == frames and not discard_frames and not force_reencode and destination == path:
-                return
+                return None
             if progress is not None:
                 progress(0.0)
             fd, temporary = tempfile.mkstemp(prefix=encoding_temp_prefix(destination), suffix=".tmp",
                                              dir=os.path.dirname(os.path.abspath(destination)))
             os.close(fd)
+            peak_amp = 0.0
             try:
                 with AudioWriter(temporary, sr, info.channels, frames, fileformat, sampletype) as target:
                     for block in source.blocks(discard_frames, frames):
+                        if block.size:
+                            blk_peak = max(abs(float(block.min())), abs(float(block.max())))
+                            if blk_peak > peak_amp:
+                                peak_amp = blk_peak
                         target.write(block)
                         if progress is not None:
                             progress(target.written / frames)
@@ -1722,6 +1803,7 @@ class _HeadlessRenderWorker:
                     os.remove(temporary)
         if destination != path and not keep_source:
             os.remove(path)
+        return peak_amp
 
     def stitch_time_chunks(self, spec: Dict[str, Any]) -> Dict[str, Any]:
         """Stitch overlap-crossfaded time chunks into final output file with exact sample alignment."""
@@ -2883,55 +2965,58 @@ class OfflineRenderManager:
 
                     job.status = "Stitching chunks"
                     notify_job(job_idx)
+                    stitch_options = {
+                        "sr": sr,
+                        "nchnls": nchnls,
+                        "total_frames": total_frames,
+                        "xfade_frames": xfade_frames,
+                        "crossfade_shape": self.settings.crossfade_shape,
+                        "global_fade": 0.0,
+                        "audio_file_type": self.settings.audio_file_type,
+                        "samp_size": self.settings.samp_size,
+                    }
+                    stitches = []
                     if job.master_output:
-                        stitch_spec = {
-                            "job_id": job.job_id,
-                            "progress_detail": "Stitching master",
-                            "chunks": chunk_meta,
-                            "output_path": job.output_path,
-                            "sr": sr,
-                            "nchnls": nchnls,
-                            "total_frames": total_frames,
-                            "xfade_frames": xfade_frames,
-                            "crossfade_shape": self.settings.crossfade_shape,
-                            "global_fade": 0.0,
-                            "audio_file_type": self.settings.audio_file_type,
-                            "samp_size": self.settings.samp_size,
-                        }
-                        res = submit_output("stitch", stitch_spec, "stitching", "Stitching master").result()
-                    else:
-                        res = {
-                            "peak_db": -90.0,
-                            "duration": total_dur,
-                            "frames": total_frames,
-                        }
+                        stitches.append((None, dict(stitch_options, job_id=job.job_id, chunks=chunk_meta,
+                                                    progress_detail="Stitching master", output_path=job.output_path)))
 
                     for mid, final_stem_path in job.module_outputs.items():
-                        mod_stitch_spec = {
-                            "job_id": f"{job.job_id}_{mid}",
-                            "progress_detail": "Stitching module stem",
-                            "chunks": [
-                                {
-                                    "path": os.path.join(tmp_dir, f"chunk_{k:03d}_{mid}.wav"),
-                                    "discard_frames": cm["discard_frames"],
-                                    "a_frame": cm["a_frame"],
-                                    "b_frame": cm["b_frame"],
-                                }
-                                for k, cm in enumerate(chunk_meta)
-                            ],
-                            "output_path": final_stem_path,
-                            "sr": sr,
-                            "nchnls": nchnls,
-                            "total_frames": total_frames,
-                            "xfade_frames": xfade_frames,
-                            "crossfade_shape": self.settings.crossfade_shape,
-                            "global_fade": 0.0,
-                            "audio_file_type": self.settings.audio_file_type,
-                            "samp_size": self.settings.samp_size,
-                        }
-                        m_res = submit_output("stitch", mod_stitch_spec, "stitching", "Stitching module stem").result()
+                        chunks = [dict(cm, path=os.path.join(tmp_dir, f"chunk_{k:03d}_{mid}.wav"))
+                                  for k, cm in enumerate(chunk_meta)]
+                        stitches.append((mid, dict(stitch_options, job_id=f"{job.job_id}_{mid}", chunks=chunks,
+                                                   progress_detail="Stitching module stem", output_path=final_stem_path)))
+
+                    def submit_stitch(spec):
+                        return submit_output("stitch", spec, "stitching", spec["progress_detail"])
+
+                    # Each output keeps its original chunk order and encoder.
+                    # Keep replacements in order so a failed output does not
+                    # touch a previous file later in the list.
+                    parallel = (total_jobs == 1 and num_threads > 1 and len(stitches) > 1
+                                and _distinct_new_outputs(spec["output_path"] for _, spec in stitches))
+                    if parallel:
+                        pending = {}
+                        try:
+                            for mid, spec in stitches:
+                                pending[mid] = submit_stitch(spec)
+                            results = {mid: future.result() for mid, future in pending.items()}
+                        except Exception:
+                            for future in pending.values():
+                                future.cancel()
+                            # Cleanup must wait for writers that already started.
+                            for future in pending.values():
+                                try:
+                                    future.result()
+                                except Exception:
+                                    pass
+                            raise
+                    else:
+                        results = {mid: submit_stitch(spec).result() for mid, spec in stitches}
+
+                    res = results.pop(None, {"peak_db": -90.0, "duration": total_dur, "frames": total_frames})
+                    for mid, m_res in results.items():
                         job.module_results[mid] = {
-                            "path": final_stem_path,
+                            "path": job.module_outputs[mid],
                             "frames": m_res.get("frames", total_frames),
                             "duration": m_res.get("duration", total_dur),
                             "peak_db": m_res.get("peak_db", -90.0),
@@ -2970,32 +3055,52 @@ class OfflineRenderManager:
                         return normalize_audio_file(path, target_db=target_db, sr=sr, fileformat=fmt_code,
                                                     sampletype=st_code, progress=report)
 
+                    norm_tasks = []
+                    seen_norm = set()
                     if job.master_output and job.output_path and os.path.isfile(job.output_path):
-                        try:
-                            job.peak_db = normalize_output(job.output_path, "master")
-                        except Exception:
-                            pass
-
-                    norm_stem_peaks = []
+                        ap = os.path.abspath(job.output_path)
+                        seen_norm.add(ap)
+                        norm_tasks.append(("master", None, job.output_path, "master"))
                     for mid, mod_info in (job.module_results or {}).items():
                         mpath = mod_info.get("path")
                         if mpath and os.path.isfile(mpath):
-                            try:
-                                m_peak = normalize_output(mpath, "module stem")
-                                mod_info["peak_db"] = m_peak
-                                norm_stem_peaks.append(m_peak)
-                            except Exception:
-                                pass
-
+                            ap = os.path.abspath(mpath)
+                            if ap not in seen_norm:
+                                seen_norm.add(ap)
+                                norm_tasks.append(("module", mid, mpath, "module stem"))
                     for sp in (job.stem_paths or []):
                         if sp and os.path.isfile(sp):
-                            already_done = any(m.get("path") == sp for m in (job.module_results or {}).values())
-                            if not already_done:
-                                try:
-                                    sp_peak = normalize_output(sp, "branch stem")
-                                    norm_stem_peaks.append(sp_peak)
-                                except Exception:
-                                    pass
+                            ap = os.path.abspath(sp)
+                            if ap not in seen_norm:
+                                seen_norm.add(ap)
+                                norm_tasks.append(("branch", sp, sp, "branch stem"))
+
+                    def _run_norm(task):
+                        kind, key, npath, label = task
+                        try:
+                            return kind, key, normalize_output(npath, label)
+                        except Exception:
+                            return kind, key, None
+
+                    if len(norm_tasks) >= 2 and (os.cpu_count() or 1) > 1:
+                        workers = min(len(norm_tasks), 4, os.cpu_count() or 1)
+                        with concurrent.futures.ThreadPoolExecutor(max_workers=workers,
+                                                                   thread_name_prefix="Cecilia normalize") as npool:
+                            norm_results = [f.result() for f in [npool.submit(_run_norm, t) for t in norm_tasks]]
+                    else:
+                        norm_results = [_run_norm(t) for t in norm_tasks]
+
+                    norm_stem_peaks = []
+                    for kind, key, peak_val in norm_results:
+                        if peak_val is None:
+                            continue
+                        if kind == "master":
+                            job.peak_db = peak_val
+                        elif kind == "module":
+                            job.module_results[key]["peak_db"] = peak_val
+                            norm_stem_peaks.append(peak_val)
+                        else:
+                            norm_stem_peaks.append(peak_val)
 
                     if not job.master_output and norm_stem_peaks:
                         job.peak_db = max(norm_stem_peaks)

@@ -235,6 +235,30 @@ class SinusoidalAnalysisTests(unittest.TestCase):
                     str(tone_path), offset=1.0, seconds=0.2, size=2048, tracks=4, output_rate=sr
                 )
 
+    def test_parallel_analysis_is_bit_exact_with_single_threaded(self):
+        from unittest.mock import patch
+        from Resources.AudioFileIO import AudioWriter
+
+        sr = 44100
+        frames = sr * 2
+        t = np.arange(frames) / sr
+        rng = np.random.default_rng(19)
+        sig = (0.35 * np.sin(2 * np.pi * 330.0 * t)
+               + 0.20 * np.sin(2 * np.pi * 990.0 * t)
+               + 0.05 * rng.standard_normal(frames))[:, None]
+        with tempfile.TemporaryDirectory(prefix="cec_sin_par_") as tmp:
+            path = Path(tmp) / "mix.wav"
+            with AudioWriter(path, sr, 1, frames) as writer:
+                writer.write(sig)
+            with patch.object(SinusoidalAnalysis.os, "cpu_count", return_value=1):
+                seq = SinusoidalAnalysis.analyze_recording(str(path), 0.0, 2.0, 2048, 12, sr)
+            with patch.object(SinusoidalAnalysis.os, "cpu_count", return_value=2):
+                par = SinusoidalAnalysis.analyze_recording(str(path), 0.0, 2.0, 2048, 12, sr)
+            self.assertEqual(float(np.max(np.abs(par.frequencies - seq.frequencies))), 0.0)
+            self.assertEqual(float(np.max(np.abs(par.amplitudes - seq.amplitudes))), 0.0)
+            self.assertEqual(float(np.max(np.abs(par.noise_rms - seq.noise_rms))), 0.0)
+            self.assertEqual(par.duration, seq.duration)
+
 
 class DrunkGeneratorTests(unittest.TestCase):
     def setUp(self):

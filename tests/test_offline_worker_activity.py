@@ -109,7 +109,7 @@ class WorkerActivityTests(unittest.TestCase):
             snap['output_connections'].append('b')
         return snap
 
-    def start_controlled(self, mode, held_command='render'):
+    def start_controlled(self, mode, held_command='render', *, tap=False, existing=False):
         control = ControlledWork(held_command)
         self.patch = patch.object(engine, '_SubprocessWorkerHandle', control.handle_class())
         self.patch.start()
@@ -121,8 +121,12 @@ class WorkerActivityTests(unittest.TestCase):
             engine.RenderSettings(sr=16000,nchnls=64,num_threads=4,accel_mode=mode,samp_size=3),
             on_progress=lambda ev: events.append((time.monotonic(), copy.deepcopy(ev))),
             on_complete=lambda result: (summaries.append(result), done.set()))
+        stem = Path(self.temp.name) / 'tap.wav'
+        if existing:
+            stem.write_bytes(b'previous audio')
         job = engine.RenderJob('activity', 'Activity fixture',
-                               str(Path(self.temp.name)/'master.wav'), self.snapshot(mode=='branches'))
+                               str(Path(self.temp.name)/'master.wav'), self.snapshot(mode=='branches'),
+                               module_outputs={'a': str(stem)} if tap else {})
         def cleanup():
             control.release.set()
             manager.cancel()
@@ -207,6 +211,27 @@ class WorkerActivityTests(unittest.TestCase):
         self.assertTrue(any(ev['phase'] == 'Stitching chunks' and ev['overall_fraction'] == .92 and any(
             w.get('detail') == 'Stitching master' and w.get('phase_fraction') == .75 for w in ev['workers'])
                             for _, ev in events))
+
+    def test_master_and_tap_stitch_concurrently(self):
+        control, manager, job, events, done, _ = self.start_controlled('chunks', 'stitch', tap=True)
+
+        def concurrent_stitches():
+            return any({w.get('detail') for w in ev['workers'] if w.get('active')} >=
+                       {'Stitching master', 'Stitching module stem'} for _, ev in events)
+
+        self.assertTrue(self.wait_for(concurrent_stitches))
+        manager.cancel()
+        self.assertTrue(done.wait(3))
+        self.assertEqual(job.status, 'Cancelled')
+
+    def test_existing_destination_keeps_stitch_order(self):
+        control, manager, job, events, done, _ = self.start_controlled('chunks', 'stitch', tap=True, existing=True)
+        self.assertFalse(self.wait_for(lambda: any(
+            w.get('active') and w.get('detail') == 'Stitching module stem'
+            for _, ev in events for w in ev['workers'])))
+        manager.cancel()
+        self.assertTrue(done.wait(3))
+        self.assertEqual(Path(job.module_outputs['a']).read_bytes(), b'previous audio')
 
     def test_mix_phase_reports_active_worker(self):
         control, _, job, events, done, _ = self.start_controlled('branches', 'mix_branches')

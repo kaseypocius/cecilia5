@@ -1,11 +1,14 @@
 """Load Mosaïque v0.2 corpus metadata without decoding its audio files."""
 
 from bisect import bisect_left
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from functools import partial
 from heapq import nsmallest
 import json
 from math import isfinite, sqrt
 from operator import index as integer_index
+import os
 from pathlib import Path
 
 import numpy as np
@@ -14,6 +17,7 @@ from .AudioFileIO import AudioReader
 
 
 MATCH_BLOCK_SIZE = 16384
+PARALLEL_WARP_MIN_SLICES = 65536
 
 
 @dataclass(frozen=True, slots=True)
@@ -32,9 +36,10 @@ class Slice:
         return self.frame_count / self.sample_rate
 
 
-def _uniform_ranks(axis):
+def _uniform_ranks(axis, order=None):
     """Fit evenly spaced ranks to [-1, 1], assigning the average rank to ties."""
-    order = np.argsort(axis, kind='stable')
+    if order is None:
+        order = np.argsort(axis, kind='stable')
     # PCA can leave roundoff in axes with no actual variation.
     splits = np.flatnonzero(np.diff(axis[order]) > 1e-12) + 1
     edges = np.r_[0, splits, len(axis)]
@@ -70,10 +75,24 @@ class Corpus:
         self.corpus_ids = tuple(sorted({item.corpus_id for item in self.slices}))
         self.bounds = tuple(tuple(axis.tolist()) for axis in (self._xyz.min(axis=0), self._xyz.max(axis=0)))
 
-    def prepare_warp(self):
+    def prepare_warp(self, *, parallel=False):
         """Cache the exact rank coordinates for subsequent warped queries."""
         if self._warped_xyz is None:
-            self._warped_xyz = np.column_stack([_uniform_ranks(axis) for axis in self._xyz.T])
+            axes = self._xyz.T
+            workers = 1
+            if parallel and len(self.slices) >= PARALLEL_WARP_MIN_SLICES:
+                varying = sum(hi - lo > 1e-12 for lo, hi in zip(*self.bounds))
+                available = getattr(os, 'process_cpu_count', os.cpu_count)() or 1
+                workers = min(varying, available)
+            if workers > 1:
+                # The sorts are independent. Assemble ranks in axis order to
+                # keep the larger rank-conversion temporaries to one axis.
+                with ThreadPoolExecutor(max_workers=workers, thread_name_prefix='Cecilia warp') as pool:
+                    orders = pool.map(partial(np.argsort, kind='stable'), axes)
+                    columns = [_uniform_ranks(axis, order) for axis, order in zip(axes, orders)]
+            else:
+                columns = [_uniform_ranks(axis) for axis in axes]
+            self._warped_xyz = np.column_stack(columns)
         return self._warped_xyz
 
     def get(self, corpus_id, slice_id):

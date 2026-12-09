@@ -232,6 +232,7 @@ class MosaiqueCorpusBuilderTests(unittest.TestCase):
 
     def test_fixed_length_and_onset_slices_cover_recording(self):
         import numpy as np
+        from Resources import MosaiqueAnalysis
         from Resources.AudioFileIO import AudioWriter
         from Resources.MosaiqueAnalysis import CorpusAnalysis, build_corpus
         from Resources.MosaiqueCorpus import load_corpus
@@ -251,6 +252,18 @@ class MosaiqueCorpusBuilderTests(unittest.TestCase):
                 progress = []
                 manifest = build_corpus([recording], folder / f'{mode}.json', CorpusAnalysis(mode, 0.5),
                                         progress=lambda fraction, _: progress.append(fraction))
+                parallel_progress = []
+                with patch.object(MosaiqueAnalysis, 'DESCRIPTOR_BATCH_SIZE', 1), \
+                     patch.object(MosaiqueAnalysis.os, 'cpu_count', return_value=2), \
+                     patch.object(MosaiqueAnalysis, '_describe_batch',
+                                  wraps=MosaiqueAnalysis._describe_batch) as batches:
+                    parallel = build_corpus(
+                        [recording], folder / f'{mode}_parallel.json', CorpusAnalysis(mode, 0.5),
+                        progress=lambda fraction, _: parallel_progress.append(fraction),
+                    )
+                self.assertTrue(batches.called)
+                self.assertEqual(parallel.read_bytes(), manifest.read_bytes())
+                self.assertEqual(parallel_progress, progress)
                 entries = load_corpus(manifest).slices
                 offset = 0
                 for entry in entries:
@@ -268,23 +281,55 @@ class MosaiqueCorpusBuilderTests(unittest.TestCase):
                         self.assertLessEqual(abs(onset - start), 0.035)
 
     def test_cancelled_build_keeps_previous_manifest_and_removes_temporary_file(self):
-        from Resources.MosaiqueAnalysis import build_corpus
+        from Resources import MosaiqueAnalysis
+        from Resources.MosaiqueAnalysis import CorpusAnalysis, build_corpus
 
         with tempfile.TemporaryDirectory() as directory:
             folder = Path(directory)
             manifest, _, _ = corpus_fixture(folder)
             previous = manifest.read_bytes()
-            cancelled = False
 
-            def progress(_, message):
-                nonlocal cancelled
-                if message == 'Saving the corpus…':
-                    cancelled = True
+            for phase in ('Analyzing', 'Saving'):
+                with self.subTest(phase=phase):
+                    cancelled = False
 
-            with self.assertRaises(CancelledError):
-                build_corpus([folder], manifest, progress=progress, cancelled=lambda: cancelled)
-            self.assertEqual(manifest.read_bytes(), previous)
-            self.assertEqual(list(folder.glob('.cecilia-corpus-*')), [])
+                    def progress(fraction, message):
+                        nonlocal cancelled
+                        if message.startswith(phase) and fraction > 0:
+                            cancelled = True
+
+                    with patch.object(MosaiqueAnalysis, 'DESCRIPTOR_BATCH_SIZE', 2), \
+                         patch.object(MosaiqueAnalysis.os, 'cpu_count', return_value=2), \
+                         self.assertRaises(CancelledError):
+                        build_corpus([folder], manifest, CorpusAnalysis('fixed', 0.03),
+                                     progress=progress, cancelled=lambda: cancelled)
+                    self.assertEqual(manifest.read_bytes(), previous)
+                    self.assertEqual(list(folder.glob('.cecilia-corpus-*')), [])
+
+    def test_multifile_parallel_build_matches_single_threaded_bytes(self):
+        import numpy as np
+        from Resources import MosaiqueAnalysis
+        from Resources.AudioFileIO import AudioWriter
+        from Resources.MosaiqueAnalysis import CorpusAnalysis, build_corpus
+
+        rng = np.random.default_rng(7)
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            audio = folder / 'multi'
+            audio.mkdir()
+            t = np.arange(RATE) / RATE
+            for idx in range(6):
+                sig = (0.4 * np.sin(2 * np.pi * (180 + idx * 75) * t) + 0.08 * rng.standard_normal(len(t)))
+                with AudioWriter(audio / f'clip_{idx}.wav', RATE, 1, len(sig)) as writer:
+                    writer.write(sig[:, None])
+            for mode in ('files', 'fixed', 'onsets'):
+                with self.subTest(mode=mode):
+                    cfg = CorpusAnalysis(mode, 0.25)
+                    with patch.object(MosaiqueAnalysis.os, 'cpu_count', return_value=1):
+                        seq = build_corpus([audio], folder / f'{mode}_seq.json', cfg)
+                    with patch.object(MosaiqueAnalysis.os, 'cpu_count', return_value=4):
+                        par = build_corpus([audio], folder / f'{mode}_par.json', cfg)
+                    self.assertEqual(par.read_bytes(), seq.read_bytes())
 
 
 class _AudioChecks(unittest.TestCase):
