@@ -250,13 +250,13 @@ class SinusoidalAnalysisTests(unittest.TestCase):
             path = Path(tmp) / "mix.wav"
             with AudioWriter(path, sr, 1, frames) as writer:
                 writer.write(sig)
-            with patch.object(SinusoidalAnalysis.os, "cpu_count", return_value=1):
+            with patch.object(os, "cpu_count", return_value=1):
                 seq = SinusoidalAnalysis.analyze_recording(str(path), 0.0, 2.0, 2048, 12, sr)
-            with patch.object(SinusoidalAnalysis.os, "cpu_count", return_value=2):
+            with patch.object(os, "cpu_count", return_value=2):
                 par = SinusoidalAnalysis.analyze_recording(str(path), 0.0, 2.0, 2048, 12, sr)
-            self.assertEqual(float(np.max(np.abs(par.frequencies - seq.frequencies))), 0.0)
-            self.assertEqual(float(np.max(np.abs(par.amplitudes - seq.amplitudes))), 0.0)
-            self.assertEqual(float(np.max(np.abs(par.noise_rms - seq.noise_rms))), 0.0)
+            self.assertEqual(par.frequencies.tobytes(), seq.frequencies.tobytes())
+            self.assertEqual(par.amplitudes.tobytes(), seq.amplitudes.tobytes())
+            self.assertEqual(par.noise_rms.tobytes(), seq.noise_rms.tobytes())
             self.assertEqual(par.duration, seq.duration)
 
     def test_audio_file_io_zero_alloc_pcm_and_peak_are_byte_exact(self):

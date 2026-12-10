@@ -2,13 +2,13 @@
 
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
-import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import numpy as np
 
 from .AudioFileIO import AudioReader, AudioWriter, BLOCK_SAMPLES
+from .RenderMemory import preparation_workers
 
 
 MAX_DECODE_WORKERS = 4
@@ -129,7 +129,7 @@ class CorpusBank:
             file_jobs.append((source_path, segments, pos))
             pos += sum(count + 2 * guard for _, count, guard in segments)
 
-        cpu_count = os.cpu_count() or 1
+        cpu_count = preparation_workers()
         if len(file_jobs) >= 2 and cpu_count > 1:
             workers = min(MAX_DECODE_WORKERS, len(file_jobs), cpu_count)
             done_frames = 0
@@ -184,7 +184,7 @@ def load_concat_tables(table_type, corpus, banks, *, progress=None, only_paths=N
     if progress is not None:
         progress("Loading corpus recordings", 0.0)
     tables = {}
-    cpu_count = os.cpu_count() or 1
+    cpu_count = preparation_workers()
     if len(files) >= 2 and cpu_count > 1:
         tasks = []
         for audio_path, info in files.items():

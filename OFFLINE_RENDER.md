@@ -115,6 +115,24 @@ The offline engine uses a persistent worker pool (`_WorkerPool`) that runs headl
 | **Parallel Branches** | Selects pairwise-disjoint outputs in workers that reconstruct the full graph context, then applies master processing once to their sum. | Disjoint graphs; full-context replay costs additional CPU/storage |
 | **Time Chunks** | Replays each overlapping segment from the session origin, discards its prefix, then stitches the retained audio. | Stateful timelines; extra CPU/storage means acceleration is not guaranteed |
 
+### Parallel preparation and export
+
+**Worker Threads** limits input preflight and the helpers that read wavetables,
+decode corpus banks, analyze sinusoidal tracks, and encode or scan output files.
+An isolated render can use up to four helpers when its memory estimate leaves
+256 MiB of headroom per additional helper. When jobs, branches, or time chunks
+render concurrently, each render uses one preparation worker and the pool runs
+the independent DSP graphs in parallel.
+
+After chunk rendering, the pool can stitch the master and separate module
+stems at the same time. Each encoder stages its file, then the coordinator
+publishes the outputs once all encoders finish. Cancellation before publication
+preserves existing files. Finalization runs in output order when paths could
+refer to the same file. One job can also normalize independent outputs in
+parallel within the CPU and memory allowance. Each output retains its original
+sample order, crossfade and encoder settings.
+[Sample comparisons and timings](tests/README.md#bit-exact-parallel-processing)
+
 ### Replay, Randomness and Warmup
 
 Offline jobs seed Python and numpy randomness. Module requests for pyo seed zero

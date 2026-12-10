@@ -4,11 +4,11 @@ from collections import defaultdict, deque
 from concurrent.futures import ThreadPoolExecutor
 from itertools import groupby
 import math
-import os
 
 import numpy as np
 
 from .AudioFileIO import AudioReader, BLOCK_SAMPLES
+from .RenderMemory import preparation_workers
 from .constants import FFT_SIZES, MAX_FFT_SIZE
 
 
@@ -150,7 +150,7 @@ def load_wavetable(module):
             selected.append((name, path, offset, sizes[name]))
     if not selected:
         return None
-    if len(selected) == 2 and (os.cpu_count() or 1) > 1:
+    if len(selected) == 2 and preparation_workers() > 1:
         module.reportPreparation("Reading wavetables A & B", 0.0)
         with ThreadPoolExecutor(max_workers=2, thread_name_prefix="Cecilia wavetable load") as pool:
             futures = [pool.submit(read_bank, path, offset, fsize) for _, path, offset, fsize in selected]
@@ -204,7 +204,7 @@ class WavetableBank:
         self.matrices = []
         if progress is not None:
             progress(0.0)
-        cpu_count = os.cpu_count() or 1
+        cpu_count = preparation_workers()
         use_pool = self.rows >= 64 and len(active_bands) > 1 and cpu_count > 1
 
         def _band_periodic(count, scale):
@@ -449,7 +449,7 @@ class CorpusWavetableBank:
             self.rows.update((entry, row) for entry in groups[key])
 
         page_specs = [ordered[i:i + CORPUS_PAGE_ROWS] for i in range(0, total_rows, CORPUS_PAGE_ROWS)]
-        cpu_count = os.cpu_count() or 1
+        cpu_count = preparation_workers()
         avg_length = (sum(length for _, _, length in ordered) // total_rows) if total_rows else 0
         unique_files = len({path for path, _, _ in ordered})
         if len(page_specs) >= 4 and cpu_count > 1 and (avg_length >= 2048 or unique_files >= 4):

@@ -77,3 +77,93 @@ class SessionGuiUpdateTests(unittest.TestCase):
         saved = self.session_value(widget)
         saved[0] = 0
         self.assertEqual(self.session_value(widget), [.2, .8])
+
+    def test_worker_progress_reporter_lazy_rms_and_peak(self):
+        from Resources.OfflineRender import _WorkerProgressReporter
+
+        events = []
+        rep = _WorkerProgressReporter('j1', 2.0, 2, events.append)
+        rep.setRms(0.25, float('nan'), 0.99)
+        self.assertAlmostEqual(rep.max_peak_amp, 0.25)
+        rep.setRms(-0.1, 0.6)
+        self.assertAlmostEqual(rep.max_peak_amp, 0.6)
+        self.assertEqual(rep.last_rms, [0.0, 0.6])
+
+    def test_live_widget_updates_batch_filter_coalesce_and_skip_hidden(self):
+        from Resources import audio
+
+        posted = []
+        mod = audio.BaseModule.__new__(audio.BaseModule)
+        owner = SimpleNamespace(id='mod1')
+        other = SimpleNamespace(id='mod2')
+        sess = SimpleNamespace(selected=owner, active_modules=lambda: [owner, other])
+
+        w1 = SimpleNamespace(value=0.0)
+        w1.getValue = lambda: w1.value
+        w1.setValue = lambda v: setattr(w1, 'value', v)
+        w2 = SimpleNamespace(value=0.0)
+        w2.getValue = lambda: w2.value
+        w2.setValue = lambda v: setattr(w2, 'value', v)
+
+        vals = {'s1': 0.25, 's2': 0.5}
+        s1 = SimpleNamespace(play=1, midi=0, widget=w1, _readWidgetValue=lambda: vals['s1'])
+        s2 = SimpleNamespace(play=1, midi=0, widget=w2, _readWidgetValue=lambda: vals['s2'])
+
+        mod._samplers = {}
+        mod._sliders = {'s1': s1, 's2': s2}
+        mod._openSndCtrlDict = {}
+        mod._session_owner = owner
+        mod._ui_update_pending = False
+        mod._last_ui_values = {}
+        mod._last_plugin_ui_values = {}
+
+        orig_call_after = audio.CeciliaLib.callAfter
+        orig_set_vals = audio.CeciliaLib.setRuntimeValues
+        orig_session = getattr(audio.CeciliaLib, 'session', None)
+        orig_get_var = audio.CeciliaLib.getVar
+        try:
+            audio.CeciliaLib.callAfter = lambda fn, *a, **kw: posted.append((fn, a, kw))
+            audio.CeciliaLib.setRuntimeValues = lambda items: [w.setValue(v) for w, v in items]
+            audio.CeciliaLib.session = sess
+            audio.CeciliaLib.getVar = lambda name: None
+
+            # 1. Both sliders change -> single batched callAfter.
+            mod._updateWidgets()
+            self.assertEqual(len(posted), 1)
+            self.assertEqual(len(posted[0][1][0]), 2)
+
+            # 2. While flush is pending, another tick is coalesced (dropped).
+            vals['s1'] = 0.75
+            mod._updateWidgets()
+            self.assertEqual(len(posted), 1)
+
+            # Deliver batch -> clears pending flag.
+            fn, args, kwargs = posted.pop(0)
+            fn(*args, **kwargs)
+            self.assertEqual((w1.value, w2.value), (0.25, 0.5))
+
+            # 3. Only s1 changed since last flush -> only s1 is sent.
+            mod._updateWidgets()
+            self.assertEqual(len(posted), 1)
+            self.assertEqual(posted[0][1][0], [(w1, 0.75)])
+            fn, args, kwargs = posted.pop(0)
+            fn(*args, **kwargs)
+
+            # 4. Nothing changed -> zero callAfter posted.
+            mod._updateWidgets()
+            self.assertEqual(len(posted), 0)
+
+            # 5. Hidden module skips updates and clears cache so re-selecting snaps immediately.
+            sess.selected = other
+            vals['s2'] = 0.9
+            mod._updateWidgets()
+            self.assertEqual(len(posted), 0)
+            sess.selected = owner
+            mod._updateWidgets()
+            self.assertEqual(len(posted), 1)
+            self.assertEqual(len(posted[0][1][0]), 2)
+        finally:
+            audio.CeciliaLib.callAfter = orig_call_after
+            audio.CeciliaLib.setRuntimeValues = orig_set_vals
+            audio.CeciliaLib.session = orig_session
+            audio.CeciliaLib.getVar = orig_get_var

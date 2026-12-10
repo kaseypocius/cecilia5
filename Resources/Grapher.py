@@ -1309,8 +1309,18 @@ class CursorPanel(wx.Panel):
             dc.DrawBitmap(self.bitmap, curtime - 4, 0)
 
     def setTime(self, time):
+        if time == self.time:
+            return
         self.time = time
-        CeciliaLib.callAfter(self.Refresh)
+        if not getattr(self, "_refreshPending", False):
+            self._refreshPending = True
+            CeciliaLib.callAfter(self._flushRefresh)
+
+    def _flushRefresh(self):
+        self._refreshPending = False
+        if not self or self.IsBeingDeleted():
+            return
+        self.Refresh(False)
 
 class CECGrapher(wx.Panel):
     def __init__(self, parent, id=wx.ID_ANY, pos=(20, 20), size=(100, 100)):

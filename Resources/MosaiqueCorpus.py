@@ -3,6 +3,7 @@
 from bisect import bisect_left
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from functools import partial
 from heapq import heappush, heapreplace, nsmallest
 import json
 from math import isfinite, sqrt
@@ -13,6 +14,7 @@ from pathlib import Path
 import numpy as np
 
 from .AudioFileIO import AudioReader
+from .RenderMemory import preparation_workers
 
 
 MATCH_BLOCK_SIZE = 16384
@@ -200,8 +202,10 @@ class Corpus:
             warped = np.empty_like(self._xyz)
             if workers > 1:
                 with ThreadPoolExecutor(max_workers=workers, thread_name_prefix='Cecilia warp') as pool:
-                    for col_idx, column in enumerate(pool.map(_uniform_ranks, axes)):
-                        warped[:, col_idx] = column
+                    # Sort independently, then reuse rank-conversion scratch one axis at a time.
+                    orders = pool.map(partial(np.argsort, kind='stable'), axes)
+                    for col_idx, (axis, order) in enumerate(zip(axes, orders)):
+                        warped[:, col_idx] = _uniform_ranks(axis, order)
             else:
                 for col_idx, axis in enumerate(axes):
                     warped[:, col_idx] = _uniform_ranks(axis)
@@ -441,7 +445,7 @@ def load_corpus(path, *, memory_limit=None):
                        start, end, tuple(map(float, coordinates))))
     del document, points, info, banks, paths, resolved, corpus_meta, seen_files
 
-    cpu_count = os.cpu_count() or 1
+    cpu_count = preparation_workers()
     if len(unique_files) >= PARALLEL_HEADER_PROBE_MIN_FILES and cpu_count > 1:
         workers = min(MAX_HEADER_PROBE_WORKERS, len(unique_files), cpu_count)
         chunks = [unique_files[idx::workers] for idx in range(workers)]

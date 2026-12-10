@@ -368,23 +368,27 @@ class CeciliaSampler:
             widget = self.sampler.getSamplerFrame().transpSlider
         return widget
 
-    def updateWidgets(self):
+    def _collectWidgetUpdates(self, updates):
         if self.mode != 1:
+            if not (self.start_midi or self.dur_midi or self.xfade_midi or self.gain_midi or self.pitch_midi):
+                return
+            frame = self.sampler.getSamplerFrame()
             if self.start_midi and not self.start_play:
-                val = self.start.get()
-                CeciliaLib.callAfter(CeciliaLib.setRuntimeValue, self.sampler.getSamplerFrame().loopInSlider, val)
+                updates.append((frame.loopInSlider, self.start.get()))
             if self.dur_midi and not self.dur_play:
-                val = self.dur.get()
-                CeciliaLib.callAfter(CeciliaLib.setRuntimeValue, self.sampler.getSamplerFrame().loopOutSlider, val)
+                updates.append((frame.loopOutSlider, self.dur.get()))
             if self.xfade_midi and not self.xfade_play:
-                val = self.xfade.get()
-                CeciliaLib.callAfter(CeciliaLib.setRuntimeValue, self.sampler.getSamplerFrame().loopXSlider, val)
+                updates.append((frame.loopXSlider, self.xfade.get()))
             if self.gain_midi and not self.gain_play:
-                val = self.gain_in.get()
-                CeciliaLib.callAfter(CeciliaLib.setRuntimeValue, self.sampler.getSamplerFrame().gainSlider, val)
+                updates.append((frame.gainSlider, self.gain_in.get()))
             if self.pitch_midi and not self.pitch_play:
-                val = self.pitch_in.get()
-                CeciliaLib.callAfter(CeciliaLib.setRuntimeValue, self.sampler.getSamplerFrame().transpSlider, val)
+                updates.append((frame.transpSlider, self.pitch_in.get()))
+
+    def updateWidgets(self):
+        updates = []
+        self._collectWidgetUpdates(updates)
+        if updates:
+            CeciliaLib.callAfter(CeciliaLib.setRuntimeValues, updates)
 
     def newMidiPitch(self):
         if not self.pitch_midi:
@@ -553,8 +557,11 @@ class CeciliaSlider:
 
         self.table.replace(func2)
 
+    def _readWidgetValue(self):
+        return self.reader.get()
+
     def updateWidget(self):
-        val = self.reader.get()
+        val = self._readWidgetValue()
         CeciliaLib.callAfter(CeciliaLib.setRuntimeValue, self.widget, val)
 
     def setValueFromOSC(self, val):
@@ -659,8 +666,11 @@ class CeciliaRange:
         else:
             self.table_max.replace(func)
 
+    def _readWidgetValue(self):
+        return self.reader.get(all=True)
+
     def updateWidget(self):
-        val = self.reader.get(all=True)
+        val = self._readWidgetValue()
         CeciliaLib.callAfter(CeciliaLib.setRuntimeValue, self.widget, val)
 
     def setValueFromOSC(self, val, which):
@@ -735,8 +745,11 @@ class CeciliaSplitter:
 
         self.tables[which].replace(func)
 
+    def _readWidgetValue(self):
+        return self.reader.get(all=True)
+
     def updateWidget(self):
-        val = self.reader.get(all=True)
+        val = self._readWidgetValue()
         CeciliaLib.callAfter(CeciliaLib.setRuntimeValue, self.widget, val)
 
 class CeciliaGraph:
@@ -852,6 +865,10 @@ class BaseModule:
             self.number_of_voices = int(getattr(self, f'{name}num_value', default_voices))
             self._definePolyTranspo(getattr(self, f'{name}_value', POLY_CHORD_CHOICES[0]))
 
+        self._session_owner = CeciliaLib.moduleOwner()
+        self._ui_update_pending = False
+        self._last_ui_values = {}
+        self._last_plugin_ui_values = {}
         if os.environ.get('CECILIA_OFFLINE_WORKER') != '1':
             analysis = getattr(CeciliaLib.getVar("audioServer"), "analysis_warmup", 0.0)
             self._metro = Metro(.06).play(dur=self.totalTime, delay=analysis)
@@ -1111,30 +1128,63 @@ class BaseModule:
             if slider.rec:
                 slider.record.write()
 
+    def _flushWidgetUpdates(self, updates):
+        self._ui_update_pending = False
+        CeciliaLib.setRuntimeValues(updates)
+
     def _updateWidgets(self):
         try:
-            if self._samplers != {}:
-                for key in self._samplers.keys():
-                    self._samplers[key].updateWidgets()
-            for slider in self._sliders.values():
-                if slider.play == 1 or slider.midi:
-                    slider.updateWidget()
-            if self._openSndCtrlDict:
-                for key in self._openSndCtrlDict.keys():
-                    values = self.oscReceivers[key].get(all=True)
-                    for i in range(len(values)):
-                        slider = self._openSndCtrlSliderDict[key][i]
-                        if isinstance(slider, tuple):
-                            which = slider[1]
-                            slider[0].setValueFromOSC(values[i], which)
-                        else:
-                            slider.setValueFromOSC(values[i])
-            owner = CeciliaLib.moduleOwner()
-            active = CeciliaLib.session.active_modules() if getattr(CeciliaLib, "session", None) else []
+            if self._ui_update_pending:
+                return
+            changed = []
+            session = getattr(CeciliaLib, "session", None)
+            selected = getattr(session, "selected", None) if session is not None else None
+            owner = self._session_owner
+            is_visible = owner is None or selected is None or owner is selected
+            if is_visible:
+                raw_updates = []
+                if self._samplers:
+                    for sampler in self._samplers.values():
+                        sampler._collectWidgetUpdates(raw_updates)
+                for slider in self._sliders.values():
+                    if slider.play == 1 or slider.midi:
+                        raw_updates.append((slider.widget, slider._readWidgetValue()))
+                last_vals = self._last_ui_values
+                for widget, val in raw_updates:
+                    wid = id(widget)
+                    if val != last_vals.get(wid):
+                        last_vals[wid] = list(val) if isinstance(val, list) else val
+                        changed.append((widget, val))
+                if self._openSndCtrlDict:
+                    for key in self._openSndCtrlDict.keys():
+                        values = self.oscReceivers[key].get(all=True)
+                        for i in range(len(values)):
+                            slider = self._openSndCtrlSliderDict[key][i]
+                            if isinstance(slider, tuple):
+                                which = slider[1]
+                                slider[0].setValueFromOSC(values[i], which)
+                            else:
+                                slider.setValueFromOSC(values[i])
+            elif self._last_ui_values:
+                self._last_ui_values.clear()
+            active = session.active_modules() if session is not None else []
             if owner is None or (active and owner is active[0]):
                 audio_srv = CeciliaLib.getVar("audioServer")
-                if audio_srv is not None and hasattr(audio_srv, "updatePluginWidgets"):
-                    audio_srv.updatePluginWidgets()
+                if audio_srv is not None:
+                    if hasattr(audio_srv, "collectPluginWidgetUpdates"):
+                        plugin_updates = []
+                        audio_srv.collectPluginWidgetUpdates(plugin_updates)
+                        last_pvals = self._last_plugin_ui_values
+                        for widget, val in plugin_updates:
+                            wid = id(widget)
+                            if val != last_pvals.get(wid):
+                                last_pvals[wid] = list(val) if isinstance(val, list) else val
+                                changed.append((widget, val))
+                    elif hasattr(audio_srv, "updatePluginWidgets"):
+                        audio_srv.updatePluginWidgets()
+            if changed:
+                self._ui_update_pending = True
+                CeciliaLib.callAfter(self._flushWidgetUpdates, changed)
         except Exception:
             pass
 
@@ -1365,16 +1415,19 @@ class CeciliaPlugin:
         if self.rec_p3:
             self.record_p3.write()
 
-    def updateWidget(self):
+    def _collectWidgetUpdates(self, updates):
         if self.play_p1 or self.midi_p1:
-            val = self.reader_p1.get()
-            CeciliaLib.callAfter(CeciliaLib.setRuntimeValue, self.widget_p1, val)
+            updates.append((self.widget_p1, self.reader_p1.get()))
         if self.play_p2 or self.midi_p2:
-            val = self.reader_p2.get()
-            CeciliaLib.callAfter(CeciliaLib.setRuntimeValue, self.widget_p2, val)
+            updates.append((self.widget_p2, self.reader_p2.get()))
         if self.play_p3 or self.midi_p3:
-            val = self.reader_p3.get()
-            CeciliaLib.callAfter(CeciliaLib.setRuntimeValue, self.widget_p3, val)
+            updates.append((self.widget_p3, self.reader_p3.get()))
+
+    def updateWidget(self):
+        updates = []
+        self._collectWidgetUpdates(updates)
+        if updates:
+            CeciliaLib.callAfter(CeciliaLib.setRuntimeValues, updates)
 
 class CeciliaNonePlugin(CeciliaPlugin):
     def __init__(self, input):
@@ -2288,12 +2341,18 @@ class AudioServer():
                 if plugins[i].getName() == self.pluginObjs[i].name:
                     self.pluginObjs[i].checkForAutomation()
 
-    def updatePluginWidgets(self):
+    def collectPluginWidgetUpdates(self, updates):
         plugins = CeciliaLib.getVar("plugins")
         for i in range(NUM_OF_PLUGINS):
             if plugins[i] is not None:
                 if plugins[i].getName() == self.pluginObjs[i].name:
-                    self.pluginObjs[i].updateWidget()
+                    self.pluginObjs[i]._collectWidgetUpdates(updates)
+
+    def updatePluginWidgets(self):
+        updates = []
+        self.collectPluginWidgetUpdates(updates)
+        if updates:
+            CeciliaLib.callAfter(CeciliaLib.setRuntimeValues, updates)
 
     def setPluginValue(self, order, which, x):
         plugins = CeciliaLib.getVar("plugins")

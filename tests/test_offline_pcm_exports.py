@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 AVAILABLE = os.environ.get('CECILIA_DSP_TESTS') == '1' and all(
     importlib.util.find_spec(name) for name in ('pyo', 'wx', 'numpy'))
@@ -76,12 +77,12 @@ class PcmExportTests(unittest.TestCase):
                     self.assertLess(int(wrapped)+1, rate+1)
                     self.assertGreater(abs(float(relative)), .1)
 
-    def snapshot(self, frames):
+    def snapshot(self, frames, signal='Sig([1.5, -1.5, 1.25, -1.25])'):
         path = self.folder / 'overload.c5'
         path.write_text('class Module(BaseModule):\n'
                         '    def __init__(self):\n'
                         '        BaseModule.__init__(self)\n'
-                        '        self.out = Sig([1.5, -1.5, 1.25, -1.25])\n'
+                        f'        self.out = {signal}\n'
                         'Interface = []\n')
         return {'source_id':'a','source_ids':['a'],'connections':[],
             'output_connections':['a'],'positions':{'a':[0,0]},'muted_ids':[],
@@ -90,27 +91,36 @@ class PcmExportTests(unittest.TestCase):
             'output':{'totalTime':frames/44100,'nchnls':4,'gainSlider':0,'startOffset':0,
                       'plugins':{},'userGraph':{}}}
 
-    def render(self, snap, fmt, bit, mode='single', stems=False):
+    def render(self, snap, fmt, bit, mode='single', stems=False, *, threads=2, normalize=False):
         label = fmt + str(bit) + mode
         job = self.engine.RenderJob(label, label, str(self.folder/(label+'.'+fmt)), snap,
             export_stems=stems, module_outputs={} if stems else {'a':str(self.folder/(label+'_tap.'+fmt))})
         manager = self.engine.OfflineRenderManager(self.engine.RenderSettings(
-            sr=44100,nchnls=4,buffersize=64,num_threads=2,accel_mode=mode,
-            audio_file_type=fmt,samp_size=bit,global_fade=0))
+            sr=44100,nchnls=4,buffersize=64,num_threads=threads,accel_mode=mode,
+            audio_file_type=fmt,samp_size=bit,global_fade=0,normalize=normalize))
         summary = manager.run_blocking([job])
         self.assertEqual((summary.completed, summary.failed), (1,0), job.error)
         frames = round(snap['output']['totalTime']*44100)
         return [self.read(path, frames) for path in [job.output_path, *job.stem_paths]]
 
     def test_parallel_chunk_stitching_matches_ordered_stitching_bitwise(self):
-        snap = self.snapshot(44100*2+17)
+        snap = self.snapshot(44100*2+17, 'Sine([227, 311, 439, 613], mul=[.16, .25, .43, .51])')
         for fmt, bit in (('wav', 3), ('flac', 1)):
             with self.subTest(format=fmt):
                 parallel = self.render(snap, fmt, bit, mode='chunks')
-                # Existing outputs use ordered writes. The chunks and encoder
-                # settings are identical to the fresh-output render above.
-                ordered = self.render(snap, fmt, bit, mode='chunks')
+                # Force ordered stitching while retaining identical chunks.
+                with patch.object(self.engine, '_distinct_outputs', return_value=False):
+                    ordered = self.render(snap, fmt, bit, mode='chunks')
                 for first, second in zip(parallel, ordered, strict=True):
+                    self.assertEqual(first.tobytes(), second.tobytes())
+
+    def test_parallel_encoding_and_normalization_match_serial_samples_bitwise(self):
+        snap = self.snapshot(44100+17, 'Sine([227, 311, 439, 613], mul=[.16, .25, .43, .51])')
+        for fmt, bit in (('wav', 3), ('flac', 1)):
+            with self.subTest(format=fmt):
+                serial = self.render(snap, fmt, bit, threads=1, normalize=True)
+                parallel = self.render(snap, fmt, bit, threads=2, normalize=True)
+                for first, second in zip(parallel, serial, strict=True):
                     self.assertEqual(first.tobytes(), second.tobytes())
 
     def test_integer_master_and_taps_encode_from_float(self):

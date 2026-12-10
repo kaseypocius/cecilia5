@@ -1173,6 +1173,7 @@ class MosaiqueComprehensiveDSPTests(unittest.TestCase):
 
             code = (
                 "import gc\n"
+                "import os\n"
                 "from types import SimpleNamespace\n"
                 "from unittest.mock import patch\n"
                 "import numpy as np\n"
@@ -1184,9 +1185,9 @@ class MosaiqueComprehensiveDSPTests(unittest.TestCase):
                 "mod = SimpleNamespace(sr=sr, reportPreparation=lambda *a, **k: None, live_slices=lambda c: None)\n"
                 "srv = audio.Server(sr=sr, nchnls=2, audio='offline').boot()\n"
                 "try:\n"
-                "    with patch.object(Wavetable.os, 'cpu_count', return_value=1):\n"
+                "    with patch.object(os, 'cpu_count', return_value=1):\n"
                 "        seq = Wavetable.CorpusWavetableBank(mod, corpus, 2048)\n"
-                "    with patch.object(Wavetable.os, 'cpu_count', return_value=4):\n"
+                "    with patch.object(os, 'cpu_count', return_value=4):\n"
                 "        par = Wavetable.CorpusWavetableBank(mod, corpus, 2048)\n"
                 "    assert par.page_peaks == seq.page_peaks\n"
                 "    assert par.page_gains == seq.page_gains\n"
@@ -1196,7 +1197,7 @@ class MosaiqueComprehensiveDSPTests(unittest.TestCase):
                 "            assert c1 == c2\n"
                 "            a1 = np.asarray(t1._base_objs[0].getTableStream())\n"
                 "            a2 = np.asarray(t2._base_objs[0].getTableStream())\n"
-                "            assert float(np.max(np.abs(a1 - a2))) == 0.0\n"
+                "            assert a1.tobytes() == a2.tobytes()\n"
                 "    del a1, a2, t1, t2, p1, p2, seq, par\n"
                 "finally:\n"
                 "    gc.collect()\n"
@@ -1226,6 +1227,7 @@ class MosaiqueComprehensiveDSPTests(unittest.TestCase):
 
             code = (
                 "import gc\n"
+                "import os\n"
                 "from unittest.mock import patch\n"
                 "import numpy as np\n"
                 "from Resources import MosaiqueCorpus, MosaiqueGranular, audio\n"
@@ -1243,17 +1245,17 @@ class MosaiqueComprehensiveDSPTests(unittest.TestCase):
                 "cbanks = MosaiqueGranular.concat_banks(corpus)\n"
                 "srv = audio.Server(sr=sr, nchnls=4, audio='offline').boot()\n"
                 "try:\n"
-                "    with patch.object(MosaiqueGranular.os, 'cpu_count', return_value=1):\n"
+                "    with patch.object(os, 'cpu_count', return_value=1):\n"
                 "        t_seq = bank.load_data_table(audio.DataTable)\n"
                 "        c_seq = MosaiqueGranular.load_concat_tables(audio.DataTable, corpus, cbanks)\n"
-                "    with patch.object(MosaiqueGranular.os, 'cpu_count', return_value=4):\n"
+                "    with patch.object(os, 'cpu_count', return_value=4):\n"
                 "        t_par = bank.load_data_table(audio.DataTable)\n"
                 "        c_par = MosaiqueGranular.load_concat_tables(audio.DataTable, corpus, cbanks)\n"
                 "    for a, b in zip(t_seq._base_objs, t_par._base_objs):\n"
-                "        assert float(np.max(np.abs(np.asarray(a.getTableStream()) - np.asarray(b.getTableStream())))) == 0.0\n"
+                "        assert np.asarray(a.getTableStream()).tobytes() == np.asarray(b.getTableStream()).tobytes()\n"
                 "    for p in paths:\n"
                 "        for a, b in zip(c_seq[p]._base_objs, c_par[p]._base_objs):\n"
-                "            assert float(np.max(np.abs(np.asarray(a.getTableStream()) - np.asarray(b.getTableStream())))) == 0.0\n"
+                "            assert np.asarray(a.getTableStream()).tobytes() == np.asarray(b.getTableStream()).tobytes()\n"
                 "    del a, b, t_seq, t_par, c_seq, c_par\n"
                 "finally:\n"
                 "    gc.collect()\n"
@@ -1290,9 +1292,9 @@ class MosaiqueComprehensiveDSPTests(unittest.TestCase):
                 "CeciliaCorpus": {"version": 1},
             }), encoding="utf-8")
 
-            with patch.object(MosaiqueCorpus.os, "cpu_count", return_value=1):
+            with patch.object(os, "cpu_count", return_value=1):
                 c_seq = MosaiqueCorpus.load_corpus(manifest)
-            with patch.object(MosaiqueCorpus.os, "cpu_count", return_value=4):
+            with patch.object(os, "cpu_count", return_value=4):
                 c_par = MosaiqueCorpus.load_corpus(manifest)
             self.assertEqual(c_seq.slices, c_par.slices)
             self.assertEqual(c_seq.audio_files, c_par.audio_files)
@@ -1303,11 +1305,11 @@ class MosaiqueComprehensiveDSPTests(unittest.TestCase):
                 getFileinSource=lambda name: (str(folder / ("c001.wav" if name == "tablea" else "c002.wav")), 0.0),
                 reportPreparation=lambda *a, **k: None,
             )
-            with patch.object(Wavetable.os, "cpu_count", return_value=1):
+            with patch.object(os, "cpu_count", return_value=1):
                 wt_seq = Wavetable.load_wavetable(mod)
-            with patch.object(Wavetable.os, "cpu_count", return_value=4):
+            with patch.object(os, "cpu_count", return_value=4):
                 wt_par = Wavetable.load_wavetable(mod)
-            self.assertEqual(float(np.max(np.abs(wt_seq - wt_par))), 0.0)
+            self.assertEqual(wt_seq.tobytes(), wt_par.tobytes())
 
 
 if __name__ == "__main__":

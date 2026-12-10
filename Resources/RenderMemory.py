@@ -16,6 +16,26 @@ import threading
 MIB = 1024**2
 WORKER_BASE_BYTES = 256 * MIB
 _AUDIO_INFO_CACHE = threading.local()
+_PREPARATION_LIMIT = threading.local()
+
+
+def preparation_workers():
+    available = os.cpu_count() or 1
+    return min(available, getattr(_PREPARATION_LIMIT, 'count', available))
+
+
+@contextmanager
+def preparation_worker_scope(limit):
+    """Limit CPU helpers for one render or input preflight on this thread."""
+    previous = getattr(_PREPARATION_LIMIT, 'count', None)
+    _PREPARATION_LIMIT.count = max(1, int(limit))
+    try:
+        yield
+    finally:
+        if previous is None:
+            del _PREPARATION_LIMIT.count
+        else:
+            _PREPARATION_LIMIT.count = previous
 
 
 @contextmanager

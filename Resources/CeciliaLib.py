@@ -93,16 +93,42 @@ def sessionControlValue(widget):
     value = widget.getValue()
     runtime = getattr(widget, '_session_runtime_value', None)
     if runtime is not None and value == runtime[1]:
-        return copy.deepcopy(runtime[0])
+        edited = runtime[0]
+        if isinstance(edited, (int, float, str, bool, type(None))):
+            return edited
+        if isinstance(edited, list) and all(isinstance(v, (int, float, str, bool, type(None))) for v in edited):
+            return list(edited)
+        return copy.deepcopy(edited)
     return value
 
 
 def setRuntimeValue(widget, value):
     if wx is not None and isinstance(widget, wx.Window) and (not widget or widget.IsBeingDeleted()):
         return
-    edited = copy.deepcopy(sessionControlValue(widget))
+    edited = sessionControlValue(widget)
+    if isinstance(edited, list):
+        if all(isinstance(v, (int, float, str, bool, type(None))) for v in edited):
+            edited = list(edited)
+        else:
+            edited = copy.deepcopy(edited)
+    elif not isinstance(edited, (int, float, str, bool, type(None))):
+        edited = copy.deepcopy(edited)
     widget.setValue(value)
-    widget._session_runtime_value = (edited, copy.deepcopy(widget.getValue()))
+    shown = widget.getValue()
+    if isinstance(shown, list):
+        if all(isinstance(v, (int, float, str, bool, type(None))) for v in shown):
+            shown = list(shown)
+        else:
+            shown = copy.deepcopy(shown)
+    elif not isinstance(shown, (int, float, str, bool, type(None))):
+        shown = copy.deepcopy(shown)
+    widget._session_runtime_value = (edited, shown)
+
+
+def setRuntimeValues(updates):
+    """Apply a batch of (widget, value) display updates on the GUI thread."""
+    for widget, value in updates:
+        setRuntimeValue(widget, value)
 
 
 def moduleOwner():

@@ -3,6 +3,7 @@
 A controlled subprocess handle blocks before reporting DSP progress. The real
 worker pool/coordinator must still expose activity and an advancing elapsed time.
 """
+from concurrent.futures import Future
 import copy
 import tempfile
 import threading
@@ -13,6 +14,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from Resources import OfflineRender as engine
+from Resources.RenderMemory import MIB, WORKER_BASE_BYTES
 
 
 class WorkerProgressReporterTests(unittest.TestCase):
@@ -238,6 +240,84 @@ class WorkerActivityTests(unittest.TestCase):
         self.assertEqual(Path(job.module_outputs['a']).read_bytes(), b'previous audio')
         # Case-insensitive/aliased output paths must still refuse parallel stitching.
         self.assertFalse(engine._distinct_outputs([job.output_path, job.output_path.upper()]))
+
+    def test_cancel_after_encoding_keeps_existing_outputs(self):
+        folder = Path(self.temp.name)
+        master, stem = folder / 'master.wav', folder / 'tap.wav'
+        for output in (master, stem):
+            output.write_bytes(b'previous audio')
+        job = engine.RenderJob('cancel', 'Cancel fixture', str(master), self.snapshot(),
+                               module_outputs={'a': str(stem)})
+        manager = engine.OfflineRenderManager(engine.RenderSettings(sr=16000, num_threads=2, accel_mode='chunks'))
+        staged = []
+
+        def submit(command, spec, cancel_event, **kwargs):
+            result = {'peak_db': -20.0, 'duration': 8.0, 'frames': 128000}
+            if command == 'stitch':
+                self.assertTrue(spec['defer_replace'])
+                temporary = Path(spec['output_path']).with_suffix('.tmp')
+                temporary.write_bytes(b'new audio')
+                staged.append(temporary)
+                result['staged_path'] = str(temporary)
+                if len(staged) == 2:
+                    cancel_event.set()
+            future = Future()
+            future.set_result(result)
+            return future
+
+        with patch.object(engine._WorkerPool, 'submit_task', side_effect=submit), \
+             patch('Resources.RenderMemory.render_memory_budget', return_value=2 * 1024 * MIB):
+            summary = manager.run_blocking([job])
+        self.assertTrue(summary.cancelled)
+        self.assertEqual(job.status, 'Cancelled')
+        self.assertEqual(master.read_bytes(), b'previous audio')
+        self.assertEqual(stem.read_bytes(), b'previous audio')
+        self.assertEqual(len(staged), 2)
+        self.assertFalse(any(path.exists() for path in staged))
+
+    def test_preparation_workers_respect_cpu_and_memory_admission(self):
+        for mode, threads, job_count, headroom, expected in (
+            ('single', 1, 1, 2 * 1024 * MIB, 1),
+            ('single', 6, 1, 2 * 1024 * MIB, 4),
+            ('single', 6, 1, WORKER_BASE_BYTES, 2),
+            ('single', 6, 2, 2 * 1024 * MIB, 1),
+            ('chunks', 6, 1, 2 * 1024 * MIB, 1),
+            ('branches', 6, 1, 2 * 1024 * MIB, 1),
+        ):
+            with self.subTest(mode=mode, threads=threads, job_count=job_count, headroom=headroom):
+                folder = Path(self.temp.name)
+                manager = engine.OfflineRenderManager(engine.RenderSettings(num_threads=threads, accel_mode=mode))
+                jobs = [engine.RenderJob(str(i), 'Budget fixture', str(folder / f'{i}.wav'),
+                                         self.snapshot(branches=mode == 'branches')) for i in range(job_count)]
+                render_specs = []
+
+                def submit(command, spec, *args, **kwargs):
+                    if command == 'render':
+                        render_specs.append(spec)
+                    result = Future()
+                    result.set_result({'peak_db': -20.0, 'duration': 8.0, 'frames': 128000})
+                    return result
+
+                with patch('Resources.RenderMemory.os.cpu_count', return_value=8), \
+                     patch('Resources.RenderMemory.estimate_snapshot_memory', return_value=WORKER_BASE_BYTES), \
+                     patch('Resources.RenderMemory.render_memory_budget', return_value=WORKER_BASE_BYTES + headroom), \
+                     patch.object(engine._WorkerPool, 'submit_task', side_effect=submit):
+                    summary = manager.run_blocking(jobs)
+                self.assertEqual(summary.completed, job_count, [job.error for job in jobs])
+                self.assertEqual({spec['preparation_workers'] for spec in render_specs}, {expected})
+                self.assertEqual({spec['memory_estimate_bytes'] for spec in render_specs},
+                                 {expected * WORKER_BASE_BYTES})
+
+    def test_file_groups_serialize_destinations_that_alias_a_source(self):
+        folder = Path(self.temp.name)
+        source = folder / 'source.wav'
+        source.touch()
+        alias = folder / 'alias.wav'
+        alias.hardlink_to(source)
+        writer = folder / 'other.wav'
+        self.assertFalse(engine._distinct_outputs([source, alias]))
+        self.assertTrue(engine._disjoint_path_groups([(source, source), (writer, writer)]))
+        self.assertFalse(engine._disjoint_path_groups([(source, writer), (alias, folder / 'new.wav')]))
 
     def test_mix_phase_reports_active_worker(self):
         control, _, job, events, done, _ = self.start_controlled('branches', 'mix_branches')

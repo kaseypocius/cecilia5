@@ -848,8 +848,19 @@ class Clocker(wx.Panel):
         dc.DrawLabel(self.time, wx.Rect(0, 0, w, h), wx.ALIGN_CENTER)
 
     def setTime(self, m, s, c):
-        self.time = '%02d:%02d:%02d' % (m, s, c)
-        CeciliaLib.callAfter(self.Refresh)
+        formatted = '%02d:%02d:%02d' % (m, s, c)
+        if formatted == self.time:
+            return
+        self.time = formatted
+        if not getattr(self, "_refreshPending", False):
+            self._refreshPending = True
+            CeciliaLib.callAfter(self._flushRefresh)
+
+    def _flushRefresh(self):
+        self._refreshPending = False
+        if not self or self.IsBeingDeleted():
+            return
+        self.Refresh(False)
 
 #---------------------------
 # EntryUnit

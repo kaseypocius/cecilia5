@@ -2,12 +2,24 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 import numpy as np
 from Resources.AudioFileIO import AudioReader, AudioWriter
-from Resources.RenderMemory import estimate_snapshot_memory, worker_limit, MIB
+from Resources.RenderMemory import estimate_snapshot_memory, preparation_workers, preparation_worker_scope, worker_limit, MIB
 
 
 class RenderMemoryTests(unittest.TestCase):
+    def test_preparation_scope_restores_worker_limit_after_an_error(self):
+        with patch.object(os, 'cpu_count', return_value=8):
+            self.assertEqual(preparation_workers(), 8)
+            with preparation_worker_scope(4):
+                self.assertEqual(preparation_workers(), 4)
+                with self.assertRaisesRegex(RuntimeError, 'bad input'), preparation_worker_scope(1):
+                    self.assertEqual(preparation_workers(), 1)
+                    raise RuntimeError('bad input')
+                self.assertEqual(preparation_workers(), 4)
+            self.assertEqual(preparation_workers(), 8)
+
     def test_counts_mono_filein_replication_and_offsets(self):
         with tempfile.TemporaryDirectory() as folder:
             path=str(Path(folder)/'mono.wav')

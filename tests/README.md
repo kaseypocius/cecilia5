@@ -1,5 +1,48 @@
 # Cecilia 5 Test Suites
 
+## Bit-exact parallel processing
+
+The PCM tests force ordered stitching with the same chunk cuts and compare
+every decoded sample with parallel stitching for float WAV and 24-bit FLAC.
+Separate tests compare one-worker and multi-worker encoding and normalization.
+Coordinator tests cover shared CPU and memory admission, aliased paths, and
+cancellation after encoding but before publishing the master and module stem.
+[PCM comparisons](test_offline_pcm_exports.py) · [Coordinator tests](test_offline_worker_activity.py)
+
+The corpus tests compare manifest bytes, table samples, and warped ranks.
+Resynthesis tests compare the bytes of every frequency, amplitude, and residual
+noise value. A separate 96 kHz check matched the analysis of a 28-second
+recording at a 65,536-sample FFT with one and two workers across all 166 frames
+and 16 tracks. The native suite exercises the offline worker and the manual
+pyo backend used for live module checks.
+[Corpus construction tests](test_mosaique.py) · [Corpus playback and memory tests](test_mosaique_source_and_memory.py) · [Analysis tests](test_core_dsp_utilities.py)
+
+December 10, 2026 medians on macOS arm64, with serial and parallel runs on
+the same fixtures and the first run of each mode excluded. Every comparison
+matched byte for byte.
+
+| Measured operation | Serial | Parallel |
+| --- | ---: | ---: |
+| Stitch and encode the master and three 12-second, 8-channel, 96 kHz FLAC stems | 697 ms | 185 ms |
+| Warp 250,000 XYZ points | 79.1 ms | 34.2 ms |
+| Build an onset-sliced corpus from eight 30-second stereo WAV files | 756 ms | 431 ms |
+| Analyze 30 seconds at 48 kHz with 16 sinusoidal tracks and an 8,192-sample FFT | 298 ms | 258 ms |
+
+The parallel XYZ sort used 30.5 MiB of traced peak allocations, compared with
+42.0 MiB when each thread also converted its own ranks and 26.7 MiB for serial
+preparation. Speedups depended on the workload. A corpus of eight stereo noise
+files at 120 ms per slice took 383 ms serially and 587 ms with four workers.
+Sinusoidal analysis with a 2,048-sample FFT took 622 ms serially and 628 ms
+with two workers.
+
+```sh
+CECILIA_DSP_TESTS=1 PYTHONFAULTHANDLER=1 cecillia/bin/python -B -m unittest discover -s tests -v
+```
+
+Full discovery finished with **313 passed and 70 skipped** across 383 tests.
+The skips covered 68 opt-in GUI tests, one opt-in UDP loopback test, and one
+Windows-only test.
+
 ## Bit-exact CPU regressions
 
 The fixed-dry SpectralDelay tests compare float32 sample bits against the full

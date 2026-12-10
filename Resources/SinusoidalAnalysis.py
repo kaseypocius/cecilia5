@@ -3,11 +3,11 @@
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-import os
 
 import numpy as np
 
 from .AudioFileIO import AudioReader, mono_centered_frames
+from .RenderMemory import preparation_workers
 
 
 MAX_ANALYSIS_FRAMES = 2048
@@ -161,7 +161,7 @@ def analyze_recording(path, offset, seconds, size, tracks, output_rate, *, frame
         previous = np.ones(tracks)
         active = occupied = np.zeros(tracks, dtype=bool)
 
-        cpu_count = os.cpu_count() or 1
+        cpu_count = preparation_workers()
         if count >= _CHUNK_FRAMES * 2 and cpu_count > 1:
             max_peaks = tracks * 3
             workers = min(MAX_SINUSOIDAL_WORKERS, cpu_count)

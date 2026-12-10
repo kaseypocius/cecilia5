@@ -1,5 +1,19 @@
 # Changes #
 
+## Parallel preparation and export — December 10, 2026
+
+Mosaïque runs independent corpus analysis and XYZ rank sorts in parallel.
+Rank conversion uses scratch space for one axis at a time. Wavetable and corpus
+decoders can prepare independent files or pages concurrently, and Resynthesis
+can run FFT and residual calculations alongside ordered track assignment.
+
+Offline Render Studio uses the configured worker and RAM budgets for input
+preparation, file encoding, peak scans, and normalization. The master and
+independent module stems can stitch concurrently after a chunked render.
+Cancelling before staged outputs are published preserves the previous files.
+[Render behavior](OFFLINE_RENDER.md#parallel-preparation-and-export) ·
+[Measurements and sample comparisons](tests/README.md#bit-exact-parallel-processing)
+
 ## Bit-exact CPU optimizations — December 9, 2026
 
 Fully dry SpectralDelay bounces use the original alignment delay and envelope.

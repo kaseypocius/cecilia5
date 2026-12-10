@@ -42,25 +42,35 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import numpy as np
 
+from .RenderMemory import preparation_workers, preparation_worker_scope
+
 EVENT_PREFIX = "\x02CEC_OFFLINE:"
 
 
+def _disjoint_path_groups(groups):
+    """Check for aliases between jobs, including their input and output paths."""
+    seen = set()
+    for paths in groups:
+        keys = set()
+        for path in paths:
+            if not path:
+                return False
+            keys.add(unicodedata.normalize('NFC', os.path.realpath(path)).casefold())
+            try:
+                info = os.stat(path)
+            except FileNotFoundError:
+                continue
+            except OSError:
+                return False
+            keys.add((info.st_dev, info.st_ino))
+        if seen & keys:
+            return False
+        seen.update(keys)
+    return True
+
+
 def _distinct_outputs(paths):
-    """Check whether output paths are non-empty and mutually distinct (case-insensitive safe)."""
-    paths = list(paths)
-    if any(not path for path in paths):
-        return False
-    # Also serialize paths that could alias on a case-insensitive volume.
-    keys = {unicodedata.normalize('NFC', os.path.realpath(path)).casefold() for path in paths}
-    return len(keys) == len(paths)
-
-
-def _distinct_new_outputs(paths):
-    """Check whether outputs can be written concurrently without aliases."""
-    paths = list(paths)
-    if any(not path or os.path.lexists(path) for path in paths):
-        return False
-    return _distinct_outputs(paths)
+    return _disjoint_path_groups((path,) for path in paths)
 
 # Exact parameter specifications matching Resources/Plugins.py:
 # plugin_name -> list of (knob_name_template, mini, maxi, init, log)
@@ -1029,7 +1039,8 @@ class _WorkerProgressReporter:
         self.audio_phase = audio_phase
         self._offset_phase = "mixing" if audio_phase == "mixing" else "preparing"
         self._offset_detail = "Replaying branch warmup" if audio_phase == "mixing" else "Replaying to start offset"
-        self.last_rms: List[float] = [0.0] * self.nchnls
+        self._raw_rms = ()
+        self._last_rms: List[float] = [0.0] * self.nchnls
         self.max_peak_amp = 0.0
         self._phase = None
         self._last_phase_emit = 0.0
@@ -1096,15 +1107,30 @@ class _WorkerProgressReporter:
                                                       / (self.total_time - self.replay_seconds))
                 self.emit_fn(event)
 
+    @property
+    def last_rms(self) -> List[float]:
+        raw = self._raw_rms
+        if raw:
+            self._last_rms = [float(a) if a > 0.0 else 0.0 for a in raw[:self.nchnls]]
+            self._raw_rms = ()
+        return self._last_rms
+
+    @last_rms.setter
+    def last_rms(self, vals: List[float]):
+        self._raw_rms = ()
+        self._last_rms = vals
+
     def setRms(self, *args):
         if not args:
             return
-        vals = [max(0.0, float(a)) if not math.isnan(a) else 0.0 for a in args[:self.nchnls]]
-        if vals:
-            self.last_rms = vals
-            local_max = max(vals)
-            if local_max > self.max_peak_amp:
-                self.max_peak_amp = local_max
+        self._raw_rms = args
+        peak = self.max_peak_amp
+        n = self.nchnls
+        for a in args[:n]:
+            # NaN > peak is False in IEEE 754, avoiding per-sample math.isnan overhead.
+            if a > peak:
+                peak = float(a)
+        self.max_peak_amp = peak
 
 
 def _check_func_points(func: List[Any], total_time: float) -> List[Tuple[float, float]]:
@@ -1731,17 +1757,9 @@ class _HeadlessRenderWorker:
 
         stem_peaks = {}
         master_raw_peak = None
-        seen_trim_paths = set()
-        trim_disjoint = True
-        for job_item in trim_jobs:
-            pair = {os.path.abspath(job_item[1]), os.path.abspath(job_item[7])}
-            if seen_trim_paths & pair:
-                trim_disjoint = False
-                break
-            seen_trim_paths |= pair
-
-        cpu_count = os.cpu_count() or 1
-        if len(trim_jobs) >= 2 and trim_disjoint and cpu_count > 1:
+        cpu_count = preparation_workers()
+        if (len(trim_jobs) >= 2 and cpu_count > 1
+                and _disjoint_path_groups((item[1], item[7]) for item in trim_jobs)):
             workers = min(len(trim_jobs), 4, cpu_count)
             trim_fracs = [0.0] * len(trim_jobs)
             frac_lock = threading.Lock()
@@ -2262,7 +2280,8 @@ def worker_main(argv: Optional[List[str]] = None) -> int:
         res = None
         try:
             if cmd == "render":
-                res = worker.render_snapshot(msg["spec"])
+                with preparation_worker_scope(msg["spec"].get("preparation_workers", 1)):
+                    res = worker.render_snapshot(msg["spec"])
                 emit(res)
             elif cmd == "stitch":
                 res = worker.stitch_time_chunks(msg["spec"])
@@ -2699,8 +2718,9 @@ class OfflineRenderManager:
         return done_q.get()
 
     def cancel(self):
-        self.cancel_event.set()
-        pool = self._pool
+        with self._lock:
+            self.cancel_event.set()
+            pool = self._pool
         if pool is not None:
             pool.cancel_all()
 
@@ -2798,7 +2818,8 @@ class OfflineRenderManager:
         t_start = time.perf_counter()
         from .MosaiqueMemory import has_corpus_modules
         from .RenderMemory import (render_memory_budget, estimate_snapshot_memory,
-                                   worker_limit, batch_worker_limit, process_rss, MemoryReservations, WORKER_BASE_BYTES)
+                                   worker_limit, batch_worker_limit, process_rss, MemoryReservations, WORKER_BASE_BYTES,
+                                   audio_info_cache_scope)
         total_jobs = len(jobs)
         pool = None
         checking_inputs = True
@@ -2966,12 +2987,21 @@ class OfflineRenderManager:
             job.status = f"Preparing ({strategy})" if strategy != "single" else "Preparing audio"
             notify_job(job_idx)
 
+            headroom = max(0, memory_budget - memory_estimates[job_idx])
+            helper_workers = min(preflight_workers, 1 + headroom // WORKER_BASE_BYTES)
+            concurrent_jobs = total_jobs > 1 and num_threads > 1
+            concurrent_renders = concurrent_jobs or (strategy != "single" and num_threads > 1)
+            render_helpers = 1 if concurrent_renders else helper_workers
+
             def submit_render(spec, fractions, index=0, part="", ceiling=0.98):
                 # Chunk and branch workers compile the same active graph.
                 # Reuse its estimate so they do not all scan the corpus index
-                # in the coordinator before acquiring their reservations.
-                spec["memory_estimate_bytes"] = memory_estimates[job_idx]
+                # in the coordinator before acquiring their reservations. Only
+                # an isolated render can reserve headroom for extra helpers.
+                spec["memory_estimate_bytes"] = (memory_estimates[job_idx]
+                                                 + (render_helpers - 1) * WORKER_BASE_BYTES)
                 spec["memory_budget_bytes"] = memory_budget
+                spec["preparation_workers"] = render_helpers
                 return pool.submit_task(
                     "render", spec, self.cancel_event,
                     on_progress=lambda widx, ev: handle_render_progress(
@@ -3189,10 +3219,15 @@ class OfflineRenderManager:
                                 pending[mid] = submit_stitch(spec)
                             for mid, future in pending.items():
                                 results[mid] = future.result()
-                            for mid, spec in stitches:
-                                staged = results[mid].pop("staged_path", None)
-                                if staged and os.path.exists(staged):
-                                    os.replace(staged, spec["output_path"])
+                            staged_paths = {mid: results[mid]["staged_path"] for mid, _ in stitches}
+                            if not all(os.path.isfile(path) for path in staged_paths.values()):
+                                raise RuntimeError("Incomplete staged audio output.")
+                            with self._lock:
+                                if self.cancel_event.is_set():
+                                    raise InterruptedError("Render cancelled.")
+                                for mid, spec in stitches:
+                                    os.replace(staged_paths[mid], spec["output_path"])
+                                    del results[mid]["staged_path"]
                         except Exception:
                             for future in pending.values():
                                 future.cancel()
@@ -3290,15 +3325,16 @@ class OfflineRenderManager:
                     def _run_norm(task):
                         kind, key, npath, label, kp = task
                         try:
-                            return kind, key, normalize_output(npath, label, known_peak=kp)
+                            return kind, key, normalize_output(npath, label, known_peak=kp if distinct_paths else None)
                         except Exception:
                             return kind, key, None
 
-                    if len(norm_tasks) >= 2 and (os.cpu_count() or 1) > 1:
-                        workers = min(len(norm_tasks), 4, os.cpu_count() or 1)
-                        with concurrent.futures.ThreadPoolExecutor(max_workers=workers,
+                    distinct_paths = _distinct_outputs(task[2] for task in norm_tasks)
+                    norm_workers = 1 if concurrent_jobs else min(len(norm_tasks), helper_workers)
+                    if norm_workers > 1 and distinct_paths:
+                        with concurrent.futures.ThreadPoolExecutor(max_workers=norm_workers,
                                                                    thread_name_prefix="Cecilia normalize") as npool:
-                            norm_results = [f.result() for f in [npool.submit(_run_norm, t) for t in norm_tasks]]
+                            norm_results = list(npool.map(_run_norm, norm_tasks))
                     else:
                         norm_results = [_run_norm(t) for t in norm_tasks]
 
@@ -3355,6 +3391,8 @@ class OfflineRenderManager:
 
         hb_thread = None
         try:
+            requested_threads = max(1, int(self.settings.num_threads))
+            preflight_workers = min(requested_threads, 4, preparation_workers())
             memory_budget = render_memory_budget()
             emit_overall()
             if self.on_progress:
@@ -3363,7 +3401,7 @@ class OfflineRenderManager:
             rss_monitoring_available = process_rss(os.getpid()) is not None
             cached_corpora = {}
             audio_info_cache = {}
-            if len(jobs) >= 8 and (os.cpu_count() or 1) > 1:
+            if len(jobs) >= 8 and preflight_workers > 1:
                 probe_paths = []
                 seen_probe = set()
                 for job in jobs:
@@ -3386,15 +3424,14 @@ class OfflineRenderManager:
                                 out[p] = None
                         return out
 
-                    p_workers = min(4, len(probe_paths), os.cpu_count() or 1)
+                    p_workers = min(len(probe_paths), preflight_workers)
                     chunks = [probe_paths[i::p_workers] for i in range(p_workers)]
                     with concurrent.futures.ThreadPoolExecutor(
                         max_workers=p_workers, thread_name_prefix="Cecilia precheck probe"
                     ) as ppool:
                         for chunk_res in ppool.map(_probe_batch, chunks):
                             audio_info_cache.update(chunk_res)
-            from .RenderMemory import audio_info_cache_scope
-            with audio_info_cache_scope(audio_info_cache):
+            with preparation_worker_scope(preflight_workers), audio_info_cache_scope(audio_info_cache):
                 try:
                     for index, job in enumerate(jobs):
                         if self.cancel_event.is_set():
@@ -3429,7 +3466,6 @@ class OfflineRenderManager:
                     audio_info_cache.clear()
             independent = all(self._choose_single_strategy(job, total_jobs) == "single" for job in jobs)
             limit_function = batch_worker_limit if independent and total_jobs > 1 else worker_limit
-            requested_threads = max(1, int(self.settings.num_threads))
             runnable = [estimate for idx, estimate in enumerate(memory_estimates) if idx not in memory_errors]
             num_threads = limit_function(runnable, requested_threads, memory_budget)
             usable_threads = min(requested_threads, max(1, total_jobs)) if independent else requested_threads
