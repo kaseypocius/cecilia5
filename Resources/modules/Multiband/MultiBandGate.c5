@@ -52,9 +52,16 @@ class Module(BaseModule):
     def __init__(self):
         BaseModule.__init__(self)
         self.snd = self.addSampler("snd")
+        drywet_fixed = self._offline_fixed_values("drywet")
+        if drywet_fixed == (0,):
+            self.FBfade = self.split = None
+            self.out = Delay(self.snd, 0.005, maxdelay=0.005, mul=self.env)
+            return
         freqs = self.splitter.get(True)
-        self.FBfade = SigTo(value=1, time=.01, init=1)
-        self.split = FourBand(input=self.snd, freq1=freqs[0], freq2=freqs[1], freq3=freqs[2], mul=self.FBfade)
+        offline = os.environ.get("CECILIA_OFFLINE_WORKER") == "1"
+        self.FBfade = None if offline else SigTo(value=1, time=.01, init=1)
+        self.split = FourBand(input=self.snd, freq1=freqs[0], freq2=freqs[1], freq3=freqs[2],
+                              mul=1 if self.FBfade is None else self.FBfade)
         self.threshs = self.duplicate([self.thresh1,self.thresh2,self.thresh3,self.thresh4], len(self.snd))
         self.mul1 = DBToA(self.gain1)
         self.mul2 = DBToA(self.gain2)
@@ -63,16 +70,23 @@ class Module(BaseModule):
         self.muls = self.duplicate([self.mul1,self.mul2,self.mul3,self.mul4], len(self.snd))
         self.gate = Gate(input=self.split, thresh=self.threshs, risetime=self.gaterise, falltime=self.gatefall, lookahead=5.00,
                             outputAmp=False, mul=self.muls).mix(self.nchnls)
-        self.out = Interp(Delay(self.snd, 0.005, maxdelay=0.005), self.gate, self.drywet, mul=self.env)
+        if drywet_fixed == (1,):
+            self.out = Sig(self.gate, mul=self.env)
+        else:
+            self.out = Interp(Delay(self.snd, 0.005, maxdelay=0.005), self.gate, self.drywet, mul=self.env)
 
     def splitter_up(self, value):
-        self.FBfade.value = 0
-        time.sleep(.02)
+        if self.split is None:
+            return
+        if self.FBfade is not None:
+            self.FBfade.value = 0
+            time.sleep(.02)
         self.split.freq1 = value[0]
         self.split.freq2 = value[1]
         self.split.freq3 = value[2]
-        time.sleep(.02)
-        self.FBfade.value = 1
+        if self.FBfade is not None:
+            time.sleep(.02)
+            self.FBfade.value = 1
         
 Interface = [   csampler(name="snd"), 
                 cgraph(name="env", label="Overall Amplitude", func=[(0,1),(1,1)], col="blue"),

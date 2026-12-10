@@ -64,6 +64,13 @@ class Module(MosaiqueSource.SliceSources, BaseModule):
         if corpus is None:
             raise ValueError("Build or select a Mosaïque corpus in Corpus JSON.")
         entry, = self.fixed_slices(corpus, 1)
+        need_tonal = (self._offline_fixed_values("partiallevel") != (0,)
+                      and self._offline_fixed_values("sinetones") != (0,))
+        need_noise = self._offline_fixed_values("noiselevel") != (0,)
+        if not need_tonal and not need_noise:
+            self.tables = []
+            self.out = Sig([0.0] * self.nchnls)
+            return
         path, offset = entry.path, entry.start_frame / entry.sample_rate
         frame_limit = entry.frame_count
         analysis = SinusoidalAnalysis.analyze_recording(
@@ -72,40 +79,43 @@ class Module(MosaiqueSource.SliceSources, BaseModule):
             progress=lambda fraction: self.reportPreparation("Analyzing partials and noise", fraction))
         self.reportPreparation("Building resynthesis tables")
         self.tables = []
-        partial_index = self._index(analysis, self.partialrate, self.partialposition)
-        noise_index = self._index(analysis, self.noiserate, self.noiseposition)
 
-        frequencies = self._read_tracks(analysis.frequencies, partial_index)
-        levels = self._read_tracks(analysis.amplitudes, partial_index)
-        order = np.argsort(-analysis.amplitudes, axis=0, kind="stable")
-        ranks = np.argsort(order, axis=0)
-        priority = self._read_tracks(ranks, partial_index, interp=1)
-        audible = Port(Clip(self.sinetones - priority, min=0, max=1), risetime=0.008, falltime=0.008)
-        levels = Sig(levels, mul=audible)
-        sinusoids = []
-        limit = 0.48 * self.sr
-        for ratio in self.polyphony_spread:
-            pitch = Sig(frequencies, mul=ratio * self.partialpitch)
-            fade = Clip((limit - pitch) / (0.04 * self.sr), min=0, max=1)
-            sinusoids.append(Sine(Clip(pitch, min=1, max=limit), mul=levels * fade))
-        tonal = Mix(sinusoids, voices=1, mul=self.partiallevel * self.polyphony_scaling)
+        layers = []
+        if need_tonal:
+            partial_index = self._index(analysis, self.partialrate, self.partialposition)
+            frequencies = self._read_tracks(analysis.frequencies, partial_index)
+            levels = self._read_tracks(analysis.amplitudes, partial_index)
+            order = np.argsort(-analysis.amplitudes, axis=0, kind="stable")
+            ranks = np.argsort(order, axis=0)
+            priority = self._read_tracks(ranks, partial_index, interp=1)
+            audible = Port(Clip(self.sinetones - priority, min=0, max=1), risetime=0.008, falltime=0.008)
+            levels = Sig(levels, mul=audible)
+            sinusoids = []
+            limit = 0.48 * self.sr
+            for ratio in self.polyphony_spread:
+                pitch = Sig(frequencies, mul=ratio * self.partialpitch)
+                fade = Clip((limit - pitch) / (0.04 * self.sr), min=0, max=1)
+                sinusoids.append(Sine(Clip(pitch, min=1, max=limit), mul=levels * fade))
+            layers.append(Mix(sinusoids, voices=1, mul=self.partiallevel * self.polyphony_scaling))
 
-        noise_levels = self._read_tracks(analysis.noise_rms, noise_index)
-        noise_bands = []
-        edges = analysis.band_edges.tolist()
-        for i, (low, high) in enumerate(zip(edges, edges[1:])):
-            # Approximate each unity-peak Butterworth band's equivalent noise
-            # bandwidth to convert the measured RMS to gain on white noise.
-            gain = sqrt(3 * self.sr / (pi * (high - low)))
-            white = Noise()
-            if low == 0:
-                band = ButLP(white, freq=high, mul=noise_levels[i] * gain)
-            else:
-                center = sqrt(low * high)
-                band = ButBP(white, freq=center, q=center / (high - low), mul=noise_levels[i] * gain)
-            noise_bands.append(band)
-        residual = Mix(noise_bands, voices=1, mul=self.noiselevel)
-        mono = Mix([tonal, residual], voices=1, mul=0.85 * self.env)
+        if need_noise:
+            noise_index = self._index(analysis, self.noiserate, self.noiseposition)
+            noise_levels = self._read_tracks(analysis.noise_rms, noise_index)
+            noise_bands = []
+            edges = analysis.band_edges.tolist()
+            for i, (low, high) in enumerate(zip(edges, edges[1:])):
+                # Approximate each unity-peak Butterworth band's equivalent noise
+                # bandwidth to convert the measured RMS to gain on white noise.
+                gain = sqrt(3 * self.sr / (pi * (high - low)))
+                white = Noise()
+                if low == 0:
+                    band = ButLP(white, freq=high, mul=noise_levels[i] * gain)
+                else:
+                    center = sqrt(low * high)
+                    band = ButBP(white, freq=center, q=center / (high - low), mul=noise_levels[i] * gain)
+                noise_bands.append(band)
+            layers.append(Mix(noise_bands, voices=1, mul=self.noiselevel))
+        mono = Mix(layers, voices=1, mul=0.85 * self.env)
         self.out = Sig([mono] * self.nchnls)
 
     def _index(self, analysis, rate, position):

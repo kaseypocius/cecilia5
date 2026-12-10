@@ -31,21 +31,29 @@ class Grain:
 class GrainFilter:
     def __init__(self, input, freq, q, type):
         self._active = type > 0
+        if not self._active and os.environ.get("CECILIA_OFFLINE_WORKER") == "1":
+            self.filter = None
+            self.output = input
+            return
         self.filter = Biquad(input, freq, q, self.clipTypeToFilter(type))
         if not self._active:
             self.filter.stop()
         self.output = Interp(input, self.filter, interp=self.clipTypeToInterp(type))
 
     def stop(self):
-        self.filter.stop()
-        self.output.stop()
+        if self.filter is not None:
+            self.filter.stop()
+            self.output.stop()
 
     def play(self):
-        if self._active:
-            self.filter.play()
-        self.output.play()
+        if self.filter is not None:
+            if self._active:
+                self.filter.play()
+            self.output.play()
 
     def setType(self, x):
+        if self.filter is None:
+            return
         self._active = x > 0
         self.filter.type = self.clipTypeToFilter(x)
         if self._active:

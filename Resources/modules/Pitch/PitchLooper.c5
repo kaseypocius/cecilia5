@@ -52,43 +52,49 @@ class Module(BaseModule):
     def __init__(self):
         BaseModule.__init__(self)
         self.snd = self.addFilein("snd")
-        self.factor1 = CentsToTranspo(self.transpo1)
-        self.factor2 = CentsToTranspo(self.transpo2)
-        self.factor3 = CentsToTranspo(self.transpo3)
-        self.factor4 = CentsToTranspo(self.transpo4)
-        self.factor5 = CentsToTranspo(self.transpo5)
-        self.phasor1 = Phasor(self.snd.getRate()*self.factor1)
-        self.phasor2 = Phasor(self.snd.getRate()*self.factor2)
-        self.phasor3 = Phasor(self.snd.getRate()*self.factor3)
-        self.phasor4 = Phasor(self.snd.getRate()*self.factor4)
-        self.phasor5 = Phasor(self.snd.getRate()*self.factor5)
-        self.mul1 = DBToA(self.gain1, mul=self.onoffv1_value)
-        self.mul2 = DBToA(self.gain2, mul=self.onoffv2_value)
-        self.mul3 = DBToA(self.gain3, mul=self.onoffv3_value)
-        self.mul4 = DBToA(self.gain4, mul=self.onoffv4_value)
-        self.mul5 = DBToA(self.gain5, mul=self.onoffv5_value)
-        self.voice1 = Pointer(self.snd, self.phasor1, mul=self.mul1*0.2)
-        self.voice2 = Pointer(self.snd, self.phasor2, mul=self.mul2*0.2)
-        self.voice3 = Pointer(self.snd, self.phasor3, mul=self.mul3*0.2)
-        self.voice4 = Pointer(self.snd, self.phasor4, mul=self.mul4*0.2)
-        self.voice5 = Pointer(self.snd, self.phasor5, mul=self.mul5*0.2)
-        self.mixxx = self.voice1+self.voice2+self.voice3+self.voice4+self.voice5
-        self.out = (self.mixxx*self.env).mix(self.nchnls)
+        offline = self._is_offline()
+        active_voices = []
+        for idx in range(1, 6):
+            on = getattr(self, "onoffv%d_value" % idx)
+            if offline and not on:
+                setattr(self, "mul%d" % idx, None)
+                continue
+            factor = CentsToTranspo(getattr(self, "transpo%d" % idx))
+            phasor = Phasor(self.snd.getRate() * factor)
+            mul = DBToA(getattr(self, "gain%d" % idx), mul=on)
+            voice = Pointer(self.snd, phasor, mul=mul * 0.2)
+            setattr(self, "factor%d" % idx, factor)
+            setattr(self, "phasor%d" % idx, phasor)
+            setattr(self, "mul%d" % idx, mul)
+            setattr(self, "voice%d" % idx, voice)
+            active_voices.append(voice)
+        if not active_voices:
+            self.out = Sig([0.0] * self.nchnls)
+        else:
+            self.mixxx = active_voices[0]
+            for voice in active_voices[1:]:
+                self.mixxx = self.mixxx + voice
+            self.out = (self.mixxx * self.env).mix(self.nchnls)
 
     def onoffv1(self, value):
-        self.mul1.mul = value
+        if self.mul1 is not None:
+            self.mul1.mul = value
     
     def onoffv2(self, value):
-        self.mul2.mul = value
+        if self.mul2 is not None:
+            self.mul2.mul = value
     
     def onoffv3(self, value):
-        self.mul3.mul = value
+        if self.mul3 is not None:
+            self.mul3.mul = value
     
     def onoffv4(self, value):
-        self.mul4.mul = value
+        if self.mul4 is not None:
+            self.mul4.mul = value
     
     def onoffv5(self, value):
-        self.mul5.mul = value
+        if self.mul5 is not None:
+            self.mul5.mul = value
             
 Interface = [   cfilein(name="snd"), 
                 cgraph(name="env", label="Overall Amplitude", func=[(0,1),(1,1)], col="blue"),

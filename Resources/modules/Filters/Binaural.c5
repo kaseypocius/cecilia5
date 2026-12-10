@@ -51,15 +51,22 @@ class Module(BaseModule):
         self.isMonofied = False
 
         self.reportPreparation("Loading binaural filters")
-        self.filterMono = Binaural(self.snd.mix(), azimuth=self.azimuth, elevation=self.elevation,
-                                   azispan=self.azispan, elespan=self.elespan, mul=0.7)
-        self.mixedFilterMono = Mix(self.filterMono, voices=self.nchnls*2, mul=0.7)
-
         offset = 360.0 / self.nchnls
         self.scaledAzimuth = Sig(self.azimuth, add=[offset * i - 45. for i in range(self.nchnls)])
         self.azimuthMulti = Wrap(self.scaledAzimuth, min=-180, max=180)
         self.filterMulti = Binaural(self.snd, azimuth=self.azimuthMulti, elevation=self.elevation,
                                     azispan=self.azispan, elespan=self.elespan, mul=0.7)
+
+        if os.environ.get("CECILIA_OFFLINE_WORKER") == "1" and not self.monofy_value:
+            self.filterMono = None
+            self.mixedFilterMono = None
+            self.interp = None
+            self.out = Mix(self.filterMulti, voices=self.nchnls, mul=self.env)
+            return
+
+        self.filterMono = Binaural(self.snd.mix(), azimuth=self.azimuth, elevation=self.elevation,
+                                   azispan=self.azispan, elespan=self.elespan, mul=0.7)
+        self.mixedFilterMono = Mix(self.filterMono, voices=self.nchnls*2, mul=0.7)
 
         self.interp = Interp(self.mixedFilterMono, self.filterMulti, interp=1)
         self.out = Mix(self.interp, voices=self.nchnls, mul=self.env)
@@ -68,6 +75,8 @@ class Module(BaseModule):
 
     def monofy(self, value):
         self.isMonofied = value
+        if self.interp is None:
+            return
         if value:
             self.filterMono.play()
             self.mixedFilterMono.play()
@@ -79,6 +88,8 @@ class Module(BaseModule):
             self.interp.set("interp", 1, 0.01, self.stopped)
 
     def stopped(self):
+        if self.interp is None:
+            return
         if self.isMonofied:
             self.scaledAzimuth.stop()
             self.azimuthMulti.stop()

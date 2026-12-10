@@ -61,13 +61,32 @@ class Module(BaseModule):
         self.ply = [i*self.lfofmrange for i in self.pitrnds]
         self.index = Phasor(freq=self.pitrnds)
         self.pointer = Pointer(self.snd, self.index)
-        self.index2 = Phasor(freq=self.pitrnds)
-        self.pointer2 = Pointer(self.snd, self.index2)
-        self.out = Interp(self.pointer2.mix(self.nchnls), self.pointer.mix(self.nchnls), self.drywet, mul=self.polyphony_scaling*0.5*self.env)
+        drywet_fixed = self._offline_fixed_values("drywet")
+        if drywet_fixed == (1,):
+            self.index2 = None
+            self.pointer2 = None
+            self.out = Sig(self.pointer.mix(self.nchnls), mul=self.polyphony_scaling*0.5*self.env)
+        elif drywet_fixed == (0,):
+            self.index2 = Phasor(freq=self.pitrnds)
+            self.pointer2 = Pointer(self.snd, self.index2)
+            self.index.stop()
+            self.pointer.stop()
+            self.out = Sig(self.pointer2.mix(self.nchnls), mul=self.polyphony_scaling*0.5*self.env)
+        else:
+            self.index2 = Phasor(freq=self.pitrnds)
+            self.pointer2 = Pointer(self.snd, self.index2)
+            self.out = Interp(self.pointer2.mix(self.nchnls), self.pointer.mix(self.nchnls), self.drywet, mul=self.polyphony_scaling*0.5*self.env)
 
         #INIT
         self.onoffam(self.onoffam_value)
         self.onofffm(self.onofffm_value)
+        if os.environ.get("CECILIA_OFFLINE_WORKER") == "1":
+            if drywet_fixed == (0,) or not self.onoffam_value:
+                self.lfoam.stop()
+                self.lfoamrange.stop()
+            if drywet_fixed == (0,) or not self.onofffm_value:
+                self.lfofm.stop()
+                self.lfofmrange.stop()
         
     def ampwave(self, index, value):
         if index == 0:

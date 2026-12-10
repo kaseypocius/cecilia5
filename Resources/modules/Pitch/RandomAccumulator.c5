@@ -78,11 +78,15 @@ class Module(BaseModule):
 
         self.tf = TrigFunc(self.trig, self.setFeed)
 
-        self.olapgain = SigTo(self.overlapped_index, time=0.05)
         self.play1 = Osc(self.table, freq=1.0/duration)
-        self.play2 = Osc(self.table, freq=1.0/duration, phase=0.5, mul=self.olapgain)
-
-        self.out = (self.play1 + self.play2) * self.env
+        if os.environ.get("CECILIA_OFFLINE_WORKER") == "1" and self.overlapped_index == 0:
+            self.olapgain = None
+            self.play2 = None
+            self.out = self.play1 * self.env
+        else:
+            self.olapgain = SigTo(self.overlapped_index, time=0.05)
+            self.play2 = Osc(self.table, freq=1.0/duration, phase=0.5, mul=self.olapgain)
+            self.out = (self.play1 + self.play2) * self.env
 
     def setFeed(self):
         self.table.feedback = self.feed.get()
@@ -91,7 +95,8 @@ class Module(BaseModule):
         self.snd_filt.type = index
 
     def overlapped(self, index, value):
-        self.olapgain.value = index
+        if self.olapgain is not None:
+            self.olapgain.value = index
 
 Interface = [
     csampler(name="snd"),

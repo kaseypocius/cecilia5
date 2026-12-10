@@ -34,6 +34,10 @@ class Module(BaseModule):
     def __init__(self):
         BaseModule.__init__(self)
         self.snd = self.addSampler("snd")
+        if self._offline_fixed_values("drywet") == (0,):
+            self.verb = None
+            self.out = Mix(Sig(self.snd, mul=self.env), voices=self.nchnls)
+            return
         partition = max(int(self.fftsize_value) // 2, self.server.getBufferSize())
         self.reportPreparation("Building convolution filters")
         impulse_path, _ = self.getFileinSource("impulse")

@@ -323,7 +323,7 @@ def normalize_audio_file(
     sr: Optional[int] = None,
     fileformat: Optional[int] = None,
     sampletype: Optional[int] = None,
-    *, progress=None,
+    *, progress=None, known_peak: Optional[float] = None,
 ) -> float:
     """Normalize peak amplitude of an audio file to `target_db`.
 
@@ -333,7 +333,10 @@ def normalize_audio_file(
 
     if not os.path.isfile(path):
         return -90.0
-    peak = audio_peak(path, progress=partial(progress, "Measuring peak") if progress else None)
+    if known_peak is not None:
+        peak = float(known_peak)
+    else:
+        peak = audio_peak(path, progress=partial(progress, "Measuring peak") if progress else None)
     if peak <= 1e-9:
         return -90.0
     gain = 10.0 ** (target_db / 20.0) / peak
@@ -1143,6 +1146,7 @@ class _HeadlessRenderWorker:
         # Silence GUI dialogs / deferred wx callbacks inside headless worker
         CeciliaLib.callAfter = lambda *a, **kw: None
         self._last_error: Optional[str] = None
+        self._corpus_cache = None  # (path, mtime_ns, size, Corpus)
 
         def _capture_err(title, msg):
             self._last_error = f"{title}: {msg}"
@@ -1480,8 +1484,38 @@ class _HeadlessRenderWorker:
             routed_sources = {source for source, destination in chain.connections if destination in active_ids}
             signals = {}
             self.srv_shell._corpus_scratch_dir = scratch_dir
+            manifest_paths = {
+                p for inst in instances
+                if (p := inst.state.get("userInputs", {}).get("manifest", {}).get("path"))
+            }
+            worker_indexes = None
+            if self._corpus_cache is not None:
+                c_path, c_mtime, c_size, c_obj = self._corpus_cache
+                if c_path in manifest_paths:
+                    try:
+                        st = os.stat(c_path)
+                        if (st.st_mtime_ns, st.st_size) == (c_mtime, c_size):
+                            worker_indexes = {c_path: c_obj}
+                        else:
+                            self._corpus_cache = None
+                    except OSError:
+                        self._corpus_cache = None
+                else:
+                    self._corpus_cache = None
+                    gc.collect()
             self.srv_shell._check_corpus_memory(instances, offline=True, budget=spec.get("memory_budget_bytes"),
-                                                report=reporter.prepare)
+                                                report=reporter.prepare, cached_indexes=worker_indexes)
+            if len(manifest_paths) == 1:
+                for inst in instances:
+                    prepared = inst.state.get("_prepared_corpus")
+                    if prepared is not None:
+                        c_path, c_obj = prepared
+                        try:
+                            st = os.stat(c_path)
+                            self._corpus_cache = (c_path, st.st_mtime_ns, st.st_size, c_obj)
+                        except OSError:
+                            pass
+                        break
             self.srv_shell._plan_spectral_analysis(instances, reporter.prepare)
             analysis = self.srv_shell.analysis_warmup
             # Build the fade before its consumers. Creating it after an output
@@ -1696,6 +1730,7 @@ class _HeadlessRenderWorker:
             ))
 
         stem_peaks = {}
+        master_raw_peak = None
         seen_trim_paths = set()
         trim_disjoint = True
         for job_item in trim_jobs:
@@ -1731,7 +1766,9 @@ class _HeadlessRenderWorker:
                 futures = [pool.submit(_run_trim, idx, item) for idx, item in enumerate(trim_jobs)]
                 for future in futures:
                     mid_key, peak_val = future.result()
-                    if mid_key is not None:
+                    if mid_key is None:
+                        master_raw_peak = peak_val
+                    else:
                         stem_peaks[mid_key] = peak_val
         else:
             for item in trim_jobs:
@@ -1740,24 +1777,28 @@ class _HeadlessRenderWorker:
                     src_p, sr, nchnls, nframes, ffmt, stype, discard_frames=discard,
                     force_reencode=reenc, output_path=dst_p, keep_source=keep,
                     progress=partial(reporter.stage, "finalizing", detail))
-                if mid_key is not None:
+                if mid_key is None:
+                    master_raw_peak = peak_val
+                else:
                     stem_peaks[mid_key] = peak_val
 
         if has_raw_export:
-            if master_output:
-                self._trim_audio_file(output_path, sr, nchnls,
-                                      expected_frames + warmup_frames,
-                                      fileformat, sampletype, force_reencode=encode_public,
-                                      output_path=public_output_path,
-                                      progress=partial(reporter.stage, "finalizing",
-                                                       f"Encoding master as {format_label}" if encode_public
-                                                       else "Writing rendered audio"))
             public_format = AUDIO_FILE_FORMATS.get(spec["export_audio_file_type"], 0)
             public_sampletype = clamp_sampletype_for_format(public_format, spec["export_samp_size"])
-            self._trim_audio_file(output_path, sr, nchnls, expected_frames, public_format,
-                                  public_sampletype, discard_frames=warmup_frames,
-                                  force_reencode=True, output_path=spec["raw_export_path"], keep_source=True,
-                                  progress=partial(reporter.stage, "finalizing", "Writing branch stem"))
+            if master_output:
+                # Single-pass read writing both the warmup-preserving intermediate
+                # and the trimmed branch stem simultaneously.
+                self._trim_and_export_branch(
+                    output_path, sr, expected_frames, warmup_frames,
+                    fileformat, sampletype, public_output_path,
+                    public_format, public_sampletype, spec["raw_export_path"],
+                    progress=partial(reporter.stage, "finalizing", "Writing branch stem"),
+                )
+            else:
+                self._trim_audio_file(output_path, sr, nchnls, expected_frames, public_format,
+                                      public_sampletype, discard_frames=warmup_frames,
+                                      force_reencode=True, output_path=spec["raw_export_path"], keep_source=True,
+                                      progress=partial(reporter.stage, "finalizing", "Writing branch stem"))
 
         output_path = public_output_path
         module_outputs = public_module_outputs
@@ -1802,6 +1843,7 @@ class _HeadlessRenderWorker:
                 "frames": mframes,
                 "duration": mdur,
                 "peak_db": m_peak,
+                "raw_peak_amp": inline_peak if inline_peak is not None else scanned_peaks.get(mid),
             }
 
         info = sndinfo(output_path) if master_output else None
@@ -1822,12 +1864,57 @@ class _HeadlessRenderWorker:
             "frames": frames,
             "duration": actual_dur,
             "peak_db": master_peak,
+            "raw_peak_amp": master_raw_peak,
             "elapsed": round(elapsed, 4),
             "master_output": master_output,
             "module_results": module_results,
             "warmup_frames": warmup_frames,
             "analysis_warmup_frames": round(analysis*sr),
         }
+
+    def _trim_and_export_branch(self, path, sr, expected_frames, warmup_frames,
+                                master_format, master_sampletype, master_destination,
+                                stem_format, stem_sampletype, stem_destination, progress=None):
+        from .AudioFileIO import AudioReader, AudioWriter, encoding_temp_prefix
+
+        total_master = expected_frames + warmup_frames
+        with AudioReader(path) as source:
+            info = source.info
+            if info.frames < total_master:
+                raise RuntimeError(f"Incomplete render: {path} (expected {total_master} frames)")
+            if progress is not None:
+                progress(0.0)
+            m_fd, m_tmp = tempfile.mkstemp(prefix=encoding_temp_prefix(master_destination), suffix=".tmp",
+                                           dir=os.path.dirname(os.path.abspath(master_destination)))
+            os.close(m_fd)
+            s_fd, s_tmp = tempfile.mkstemp(prefix=encoding_temp_prefix(stem_destination), suffix=".tmp",
+                                           dir=os.path.dirname(os.path.abspath(stem_destination)))
+            os.close(s_fd)
+            try:
+                with AudioWriter(m_tmp, sr, info.channels, total_master, master_format, master_sampletype) as m_out, \
+                     AudioWriter(s_tmp, sr, info.channels, expected_frames, stem_format, stem_sampletype) as s_out:
+                    pos = 0
+                    for block in source.blocks(0, total_master, reuse_buffer=True):
+                        n = len(block)
+                        m_out.write(block)
+                        end = pos + n
+                        if end > warmup_frames:
+                            lo = max(0, warmup_frames - pos)
+                            s_out.write(block[lo:])
+                        pos = end
+                        if progress is not None:
+                            progress(pos / total_master)
+                os.replace(m_tmp, master_destination)
+                os.replace(s_tmp, stem_destination)
+            finally:
+                for tmp in (m_tmp, s_tmp):
+                    if os.path.exists(tmp):
+                        try:
+                            os.remove(tmp)
+                        except OSError:
+                            pass
+        if os.path.abspath(master_destination) != os.path.abspath(path) and os.path.exists(path):
+            os.remove(path)
 
     def _trim_audio_file(self, path, sr, nchnls, frames, fileformat, sampletype,
                          discard_frames=0, force_reencode=False, output_path=None, keep_source=False, progress=None):
@@ -1972,6 +2059,7 @@ class _HeadlessRenderWorker:
             "frames": total_frames,
             "duration": total_frames / float(sr),
             "peak_db": round(amp_to_db(peak_amp), 2),
+            "raw_peak_amp": peak_amp,
             "elapsed": round(elapsed, 4),
         }
         if defer_replace:
@@ -3132,6 +3220,7 @@ class OfflineRenderManager:
                             "frames": m_res.get("frames", total_frames),
                             "duration": m_res.get("duration", total_dur),
                             "peak_db": m_res.get("peak_db", -90.0),
+                            "raw_peak_amp": m_res.get("raw_peak_amp"),
                         }
                     job.stem_paths = list(job.module_outputs.values())
 
@@ -3156,8 +3245,17 @@ class OfflineRenderManager:
                     from .constants import AUDIO_FILE_FORMATS
                     fmt_code = AUDIO_FILE_FORMATS.get(self.settings.audio_file_type, 0)
                     st_code = clamp_sampletype_for_format(fmt_code, int(self.settings.samp_size))
+                    float_lossless = (
+                        st_code in (3, 4)
+                        and self.settings.audio_file_type.lower() in {"wav", "wave", "aif", "aiff", "aifc", "au", "caf"}
+                    )
 
-                    def normalize_output(path, label):
+                    def _exact_known_peak(raw_val):
+                        if not float_lossless or raw_val is None:
+                            return None
+                        return float(np.float32(raw_val)) if st_code == 3 else float(raw_val)
+
+                    def normalize_output(path, label, known_peak=None):
                         def report(detail, fraction):
                             with state_lock:
                                 normalization_steps[job_idx] = (f"{detail} ({label})", fraction)
@@ -3165,32 +3263,34 @@ class OfflineRenderManager:
                                 emit_overall()
 
                         return normalize_audio_file(path, target_db=target_db, sr=sr, fileformat=fmt_code,
-                                                    sampletype=st_code, progress=report)
+                                                    sampletype=st_code, progress=report, known_peak=known_peak)
 
                     norm_tasks = []
                     seen_norm = set()
                     if job.master_output and job.output_path and os.path.isfile(job.output_path):
                         ap = os.path.abspath(job.output_path)
                         seen_norm.add(ap)
-                        norm_tasks.append(("master", None, job.output_path, "master"))
+                        norm_tasks.append(("master", None, job.output_path, "master",
+                                           _exact_known_peak(res.get("raw_peak_amp"))))
                     for mid, mod_info in (job.module_results or {}).items():
                         mpath = mod_info.get("path")
                         if mpath and os.path.isfile(mpath):
                             ap = os.path.abspath(mpath)
                             if ap not in seen_norm:
                                 seen_norm.add(ap)
-                                norm_tasks.append(("module", mid, mpath, "module stem"))
+                                norm_tasks.append(("module", mid, mpath, "module stem",
+                                                   _exact_known_peak(mod_info.get("raw_peak_amp"))))
                     for sp in (job.stem_paths or []):
                         if sp and os.path.isfile(sp):
                             ap = os.path.abspath(sp)
                             if ap not in seen_norm:
                                 seen_norm.add(ap)
-                                norm_tasks.append(("branch", sp, sp, "branch stem"))
+                                norm_tasks.append(("branch", sp, sp, "branch stem", None))
 
                     def _run_norm(task):
-                        kind, key, npath, label = task
+                        kind, key, npath, label, kp = task
                         try:
-                            return kind, key, normalize_output(npath, label)
+                            return kind, key, normalize_output(npath, label, known_peak=kp)
                         except Exception:
                             return kind, key, None
 

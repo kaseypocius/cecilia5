@@ -294,6 +294,52 @@ class OfflineEngineTests(unittest.TestCase):
             self.assertEqual(isolated, first)
             self.assertIsNot(isolated['modules'][0]['settings']['userGraph'], graph)
 
+    def test_wavetable_active_harmonic_bands(self):
+        from Resources import Wavetable
+
+        bands = Wavetable.HARMONIC_BANDS
+        self.assertEqual(Wavetable._active_harmonic_bands(bands, 44100.0, (110.0, 110.0)), (128,))
+        self.assertEqual(Wavetable._active_harmonic_bands(bands, 44100.0, (440.0, 440.0)), (32,))
+        self.assertEqual(Wavetable._active_harmonic_bands(bands, 44100.0, (20.0, 20.0)), (384,))
+        self.assertEqual(Wavetable._active_harmonic_bands(bands, 44100.0, (110.0, 1000.0)), (8, 32, 128))
+        self.assertEqual(Wavetable._active_harmonic_bands(bands, 44100.0, None), bands)
+
+    def test_normalize_known_peak_matches_full_scan(self):
+        from Resources.OfflineRender import _save_multichannel_audio, normalize_audio_file
+
+        with tempfile.TemporaryDirectory() as folder:
+            sr = 44100
+            t = np.arange(sr // 4, dtype=np.float32) / sr
+            sig = np.stack([0.25 * np.sin(2 * np.pi * 220 * t), -0.4 * np.cos(2 * np.pi * 330 * t)], axis=0)
+            p_scan = os.path.join(folder, "scan.wav")
+            p_known = os.path.join(folder, "known.wav")
+            _save_multichannel_audio(sig, p_scan, sr, 0, 3)
+            _save_multichannel_audio(sig, p_known, sr, 0, 3)
+            normalize_audio_file(p_scan, target_db=-0.1, known_peak=None)
+            normalize_audio_file(p_known, target_db=-0.1, known_peak=float(np.max(np.abs(sig))))
+            self.assertEqual(Path(p_scan).read_bytes(), Path(p_known).read_bytes())
+
+    def test_trim_and_export_branch_matches_separate_passes(self):
+        from Resources.OfflineRender import _HeadlessRenderWorker, _save_multichannel_audio
+
+        with tempfile.TemporaryDirectory() as folder:
+            sr = 44100
+            t = np.arange(sr // 2, dtype=np.float32) / sr
+            sig = np.stack([0.3 * np.sin(2 * np.pi * 220 * t), -0.35 * np.cos(2 * np.pi * 330 * t)], axis=0)
+            worker = _HeadlessRenderWorker.__new__(_HeadlessRenderWorker)
+            m_sep = os.path.join(folder, "m_sep.wav")
+            s_sep = os.path.join(folder, "s_sep.wav")
+            m_fused = os.path.join(folder, "m_fused.wav")
+            s_fused = os.path.join(folder, "s_fused.wav")
+            _save_multichannel_audio(sig, m_sep, sr, 0, 3)
+            _save_multichannel_audio(sig, m_fused, sr, 0, 3)
+            worker._trim_audio_file(m_sep, sr, 2, 10000 + 512, 0, 3, discard_frames=0)
+            worker._trim_audio_file(m_sep, sr, 2, 10000, 0, 0, discard_frames=512,
+                                    force_reencode=True, output_path=s_sep, keep_source=True)
+            worker._trim_and_export_branch(m_fused, sr, 10000, 512, 0, 3, m_fused, 0, 0, s_fused)
+            self.assertEqual(Path(m_sep).read_bytes(), Path(m_fused).read_bytes())
+            self.assertEqual(Path(s_sep).read_bytes(), Path(s_fused).read_bytes())
+
 
 if __name__ == "__main__":
     unittest.main()

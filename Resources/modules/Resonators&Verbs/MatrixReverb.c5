@@ -417,6 +417,10 @@ class Module(BaseModule):
     def __init__(self):
         BaseModule.__init__(self)
         self.snd = self.addSampler("snd")
+        if self._offline_fixed_values("balance") == (0,):
+            self.verb = None
+            self.out = Mix(self.snd.mix(2), voices=self.nchnls, mul=self.env)
+            return
         echoesRange = self.echoesrange.get(True)
         matrixRange = self.matrixrange.get(True)
         self.reportPreparation("Building reverb delay network")

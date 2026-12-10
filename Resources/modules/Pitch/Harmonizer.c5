@@ -44,29 +44,48 @@ class Module(BaseModule):
         self.ws1 = self._harmonizerWindow(self.winsize_value)
         self.ws2 = self._harmonizerWindow(self.winsize2_value)
         self.avg_winsize = (self.ws1 + self.ws2) * 0.5
+        drywet_fixed = self._offline_fixed_values("drywet")
+        mix_fixed = self._offline_fixed_values("mix")
         del_cap = self.avg_winsize + 4.0 / self.sr if os.environ.get('CECILIA_OFFLINE_WORKER') == '1' else 1.0
-        self.snd_del = Delay(self.snd, self.avg_winsize, maxdelay=del_cap)
-        self.harm1 = Harmonizer(input=self.snd, transpo=self.transp1, feedback=self.fb, winsize=self._harmonizerWindow(self.winsize_value), mul=.5)
-        self.harm2 = Harmonizer(input=self.snd, transpo=self.transp2, feedback=self.fb, winsize=self._harmonizerWindow(self.winsize2_value), mul=.5)
-        self.harms = self.harm1 + (self.harm2 - self.harm1) * self.mix
+        self.snd_del = None if drywet_fixed == (1,) else Delay(self.snd, self.avg_winsize, maxdelay=del_cap)
+        if drywet_fixed == (0,):
+            self.harm1 = self.harm2 = None
+            self.out = Sig(self.snd_del, mul=self.env)
+            return
+        self.harm1 = (None if mix_fixed == (1,) else
+                      Harmonizer(input=self.snd, transpo=self.transp1, feedback=self.fb, winsize=self.ws1, mul=.5))
+        self.harm2 = (None if mix_fixed == (0,) else
+                      Harmonizer(input=self.snd, transpo=self.transp2, feedback=self.fb, winsize=self.ws2, mul=.5))
+        if mix_fixed == (0,):
+            self.harms = self.harm1
+        elif mix_fixed == (1,):
+            self.harms = self.harm2
+        else:
+            self.harms = self.harm1 + (self.harm2 - self.harm1) * self.mix
         self.dcb = DCBlock(self.harms)
-        self.out = Interp(self.snd_del, self.dcb, self.drywet, mul=self.env)    
+        if drywet_fixed == (1,):
+            self.out = Sig(self.dcb, mul=self.env)
+        else:
+            self.out = Interp(self.snd_del, self.dcb, self.drywet, mul=self.env)
 
     def winsize(self, index, value):
-        self.harm1.winsize = self._harmonizerWindow(value)
         self.ws1 = self._harmonizerWindow(value)
+        if self.harm1 is not None:
+            self.harm1.winsize = self.ws1
         self.avg_winsize = (self.ws1 + self.ws2) * 0.5
-        self.snd_del.delay = self.avg_winsize
+        if self.snd_del is not None:
+            self.snd_del.delay = self.avg_winsize
 
     def winsize2(self, index, value):
         if index == 9:
-            self.harm2.winsize = self._harmonizerWindow(float(self.winsize_value)+0.01)
             self.ws2 = self._harmonizerWindow(float(self.winsize_value)+0.01)
         else:
-            self.harm2.winsize = self._harmonizerWindow(value)
             self.ws2 = self._harmonizerWindow(value)
+        if self.harm2 is not None:
+            self.harm2.winsize = self.ws2
         self.avg_winsize = (self.ws1 + self.ws2) * 0.5
-        self.snd_del.delay = self.avg_winsize
+        if self.snd_del is not None:
+            self.snd_del.delay = self.avg_winsize
 
 Interface = [   csampler(name="snd"), 
                 cgraph(name="env", label="Overall Amplitude", func=[(0,1),(1,1)], col="blue1"),

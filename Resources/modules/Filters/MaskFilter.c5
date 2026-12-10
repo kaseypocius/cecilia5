@@ -40,49 +40,72 @@ class Module(BaseModule):
     def __init__(self):
         BaseModule.__init__(self)
         self.snd = self.addSampler("snd")
-        self.lp = Biquadx(input=self.snd, freq=self.fultrange[1], q=1, type=0, stages=int(self.filtnum_value), mul=1)
-        self.hp = Biquadx(input=self.lp, freq=self.fultrange[0], q=1, type=1, stages=int(self.filtnum_value), mul=0.5*self.env)
-        self.lp2 = Biquadx(input=self.snd, freq=self.filtrangeCAC[1], q=1, type=0, stages=int(self.filtnum_value), mul=1)
-        self.hp2 = Biquadx(input=self.lp2, freq=self.filtrangeCAC[0], q=1, type=1, stages=int(self.filtnum_value), mul=0.5*self.env)
+        mix_fixed = self._offline_fixed_values("mix")
+        need1 = mix_fixed != (1,)
+        need2 = mix_fixed != (0,)
+        stages = int(self.filtnum_value)
+        if need1:
+            self.lp = Biquadx(input=self.snd, freq=self.fultrange[1], q=1, type=0, stages=stages, mul=1)
+            self.hp = Biquadx(input=self.lp, freq=self.fultrange[0], q=1, type=1, stages=stages, mul=0.5*self.env)
+        else:
+            self.lp = self.hp = None
+        if need2:
+            self.lp2 = Biquadx(input=self.snd, freq=self.filtrangeCAC[1], q=1, type=0, stages=stages, mul=1)
+            self.hp2 = Biquadx(input=self.lp2, freq=self.filtrangeCAC[0], q=1, type=1, stages=stages, mul=0.5*self.env)
+        else:
+            self.lp2 = self.hp2 = None
 
 #BALANCE                
         self.osc = Sine(10000,mul=.1)
-        self.balanced1 = Balance(self.hp, self.osc, freq=10)
-        self.balanced2 = Balance(self.hp2, self.osc, freq=10)
-        self.out1 = Interp(self.hp, self.balanced1)
-        self.out2 = Interp(self.hp2, self.balanced2)
-        self.out = Interp(self.out1, self.out2, self.mix, mul=0.5)
+        self.balanced1 = Balance(self.hp, self.osc, freq=10) if need1 else None
+        self.balanced2 = Balance(self.hp2, self.osc, freq=10) if need2 else None
+        self.out1 = Interp(self.hp, self.balanced1) if need1 else None
+        self.out2 = Interp(self.hp2, self.balanced2) if need2 else None
+        if need1 and need2:
+            self.out = Interp(self.out1, self.out2, self.mix, mul=0.5)
+        else:
+            self.out = Sig(self.out1 if need1 else self.out2, mul=0.5)
 
 #INIT
         self.balance(self.balance_index, self.balance_value)
 
     def filtnum(self, index, value):
-        self.lp.stages = int(value)
-        self.hp.stages = int(value)
-        self.lp2.stages = int(value)
-        self.hp2.stages = int(value)
+        stages = int(value)
+        for flt in (self.lp, self.hp, self.lp2, self.hp2):
+            if flt is not None:
+                flt.stages = stages
 
     def balance(self,index,value):
         if index == 0:
-            self.out1.interp = 0
-            self.out2.interp = 0
+            if self.out1 is not None:
+                self.out1.interp = 0
+            if self.out2 is not None:
+                self.out2.interp = 0
             self.osc.stop()
-            self.balanced1.stop()
-            self.balanced2.stop()
-        elif index ==1:
+            if self.balanced1 is not None:
+                self.balanced1.stop()
+            if self.balanced2 is not None:
+                self.balanced2.stop()
+        elif index == 1:
             self.osc.play()
-            self.balanced1.input2 = self.osc
-            self.balanced2.input2 = self.osc
-            self.balanced1.play()
-            self.balanced2.play()
-            self.out1.interp = 1
-            self.out2.interp = 1
+            if self.balanced1 is not None:
+                self.balanced1.input2 = self.osc
+                self.balanced1.play()
+                self.out1.interp = 1
+            if self.balanced2 is not None:
+                self.balanced2.input2 = self.osc
+                self.balanced2.play()
+                self.out2.interp = 1
         elif index == 2:
             self.osc.stop()
-            self.balanced1.input2 = self.snd
-            self.balanced2.input2 = self.snd
-            self.balanced1.play()
-            self.balanced2.play()
+            if self.balanced1 is not None:
+                self.balanced1.input2 = self.snd
+                self.balanced1.play()
+                self.out1.interp = 1
+            if self.balanced2 is not None:
+                self.balanced2.input2 = self.snd
+                self.balanced2.play()
+                self.out2.interp = 1
             self.out1.interp = 1
             self.out2.interp = 1
 

@@ -857,9 +857,13 @@ class BaseModule:
             self._metro = Metro(.06).play(dur=self.totalTime, delay=analysis)
             self._updater = TrigFunc(self._metro, self._updateWidgets).play(dur=self.totalTime, delay=analysis)
 
+    def _is_offline(self):
+        """Return True inside a headless offline render worker."""
+        return os.environ.get('CECILIA_OFFLINE_WORKER') == '1'
+
     def _offline_fixed_values(self, *names):
         """Return fixed slider values in a headless offline render, or None if live/automated."""
-        if os.environ.get('CECILIA_OFFLINE_WORKER') != '1':
+        if not self._is_offline():
             return None
         sliders = {slider.getName(): slider for slider in CeciliaLib.getVar('userSliders')}
         values = []
@@ -1662,7 +1666,7 @@ class CeciliaChaosModPlugin(CeciliaPlugin):
             self.out.interp = 1
 
 class AudioServer():
-    def _check_corpus_memory(self, instances, *, offline=False, budget=None, report=None):
+    def _check_corpus_memory(self, instances, *, offline=False, budget=None, report=None, cached_indexes=None):
         """Check the active graph before constructing corpus tables or history."""
         from .MosaiqueMemory import processor_name
         from .RenderMemory import (WORKER_BASE_BYTES, estimate_snapshot_memory,
@@ -1695,7 +1699,7 @@ class AudioServer():
         active = {instance.id for instance in instances}
         snapshot = {'modules': modules, 'connections': [(a, b) for a, b in connections if a in active and b in active],
                     'output': {'totalTime': CeciliaLib.getVar('totalTime'), 'bufferSize': self.server.getBufferSize()}}
-        indexes = {}
+        indexes = dict(cached_indexes) if cached_indexes else {}
         estimate = estimate_snapshot_memory(snapshot, CeciliaLib.getVar('nchnls'), CeciliaLib.getVar('sr'),
                                             corpus_budget=available, corpus_indexes=indexes,
                                             offline=offline) - WORKER_BASE_BYTES

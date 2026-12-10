@@ -67,14 +67,24 @@ class Module(BaseModule):
         self.mul5 = DBToA(self.gain5, mul=self.onoffv5_value)
         offline = os.environ.get('CECILIA_OFFLINE_WORKER') == '1'
         ws = self._harmonizerWindow(self.winsize_value)
-        self.harm1 = Harmonizer(input=self.snd, transpo=self.transp1, feedback=self.fb, winsize=ws, mul=self.mul1*0.3) if (not offline or self.onoffv1_value) else Sig(0)
-        self.harm2 = Harmonizer(input=self.snd, transpo=self.transp2, feedback=self.fb, winsize=ws, mul=self.mul2*0.3) if (not offline or self.onoffv2_value) else Sig(0)
-        self.harm3 = Harmonizer(input=self.snd, transpo=self.transp3, feedback=self.fb, winsize=ws, mul=self.mul3*0.3) if (not offline or self.onoffv3_value) else Sig(0)
-        self.harm4 = Harmonizer(input=self.snd, transpo=self.transp4, feedback=self.fb, winsize=ws, mul=self.mul4*0.3) if (not offline or self.onoffv4_value) else Sig(0)
-        self.harm5 = Harmonizer(input=self.snd, transpo=self.transp5, feedback=self.fb, winsize=ws, mul=self.mul5*0.3) if (not offline or self.onoffv5_value) else Sig(0)
-        self.harms = self.harm1+self.harm2+self.harm3+self.harm4+self.harm5
-        self.drydel = Delay(self.snd, delay=ws*0.5, maxdelay=ws*0.5 + 4.0 / self.sr if offline else 0.5)
-        self.deg = Interp(self.drydel, self.harms, self.drywet, mul=self.env)
+        drywet_fixed = self._offline_fixed_values("drywet")
+        if drywet_fixed == (0,):
+            self.harm1 = self.harm2 = self.harm3 = self.harm4 = self.harm5 = None
+            self.drydel = Delay(self.snd, delay=ws*0.5, maxdelay=ws*0.5 + 4.0 / self.sr)
+            self.deg = Sig(self.drydel, mul=self.env)
+        else:
+            self.harm1 = Harmonizer(input=self.snd, transpo=self.transp1, feedback=self.fb, winsize=ws, mul=self.mul1*0.3) if (not offline or self.onoffv1_value) else Sig(0)
+            self.harm2 = Harmonizer(input=self.snd, transpo=self.transp2, feedback=self.fb, winsize=ws, mul=self.mul2*0.3) if (not offline or self.onoffv2_value) else Sig(0)
+            self.harm3 = Harmonizer(input=self.snd, transpo=self.transp3, feedback=self.fb, winsize=ws, mul=self.mul3*0.3) if (not offline or self.onoffv3_value) else Sig(0)
+            self.harm4 = Harmonizer(input=self.snd, transpo=self.transp4, feedback=self.fb, winsize=ws, mul=self.mul4*0.3) if (not offline or self.onoffv4_value) else Sig(0)
+            self.harm5 = Harmonizer(input=self.snd, transpo=self.transp5, feedback=self.fb, winsize=ws, mul=self.mul5*0.3) if (not offline or self.onoffv5_value) else Sig(0)
+            self.harms = self.harm1+self.harm2+self.harm3+self.harm4+self.harm5
+            if drywet_fixed == (1,):
+                self.drydel = None
+                self.deg = Sig(self.harms, mul=self.env)
+            else:
+                self.drydel = Delay(self.snd, delay=ws*0.5, maxdelay=ws*0.5 + 4.0 / self.sr if offline else 0.5)
+                self.deg = Interp(self.drydel, self.harms, self.drywet, mul=self.env)
 
         self.osc = Sine(10000,mul=.1)
         self.balanced = Balance(self.deg, self.osc, freq=10)
@@ -87,12 +97,12 @@ class Module(BaseModule):
        self._apply_balance_mode(index)
         
     def winsize(self, index, value):
-        self.harm1.winsize = self._harmonizerWindow(value)
-        self.harm2.winsize = self._harmonizerWindow(value)
-        self.harm3.winsize = self._harmonizerWindow(value)
-        self.harm4.winsize = self._harmonizerWindow(value)
-        self.harm5.winsize = self._harmonizerWindow(value)
-        self.drydel.delay = self._harmonizerWindow(value)*0.5
+        ws = self._harmonizerWindow(value)
+        for harm in (self.harm1, self.harm2, self.harm3, self.harm4, self.harm5):
+            if harm is not None and hasattr(harm, "winsize"):
+                harm.winsize = ws
+        if self.drydel is not None:
+            self.drydel.delay = ws*0.5
 
     def onoffv1(self, value):
         self.mul1.mul = value

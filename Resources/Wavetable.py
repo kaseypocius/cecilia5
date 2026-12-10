@@ -165,10 +165,25 @@ def load_wavetable(module):
     return np.concatenate(banks)
 
 
+def _active_harmonic_bands(bands, sample_rate, freq_range):
+    """Return the subset of harmonic bands with non-zero blend weight over freq_range."""
+    if freq_range is None or len(bands) <= 1:
+        return bands
+    min_f, max_f = freq_range
+    active = [bands[0]]
+    for count in bands[1:]:
+        limit = 0.46 * sample_rate / count
+        if max_f < 0.749 * limit:
+            active = [count]
+        elif min_f <= 1.001 * limit:
+            active.append(count)
+    return tuple(active)
+
+
 class WavetableBank:
     """One set of band-limited matrices shared by all oscillators and voices."""
 
-    def __init__(self, harmonics, sample_rate, *, progress=None, peak=None):
+    def __init__(self, harmonics, sample_rate, *, progress=None, peak=None, freq_range=None):
         # Use the precision selected by Cecilia's audio server.
         from .audio import NewMatrix
 
@@ -182,6 +197,7 @@ class WavetableBank:
         if len(harmonics) == 1:
             harmonics = np.repeat(harmonics, 2, axis=0)
 
+        active_bands = _active_harmonic_bands(bands, sample_rate, freq_range)
         self.sample_rate = sample_rate
         self.rows = len(harmonics)
         self.width = TABLE_SIZE + 1
@@ -189,61 +205,72 @@ class WavetableBank:
         if progress is not None:
             progress(0.0)
         cpu_count = os.cpu_count() or 1
-        use_pool = self.rows >= 64 and len(bands) > 1 and cpu_count > 1
+        use_pool = self.rows >= 64 and len(active_bands) > 1 and cpu_count > 1
 
-        def _band_waves(count):
-            return np.fft.irfft(harmonics[:, :count + 1], n=TABLE_SIZE, axis=1)
+        def _band_periodic(count, scale):
+            waves = np.fft.irfft(harmonics[:, :count + 1], n=TABLE_SIZE, axis=1)
+            return _periodic_array(waves, scale)
 
         if peak is None:
             # Compute the highest band once to find the peak without an extra
-            # full-bank irfft pass, then populate the remaining lower bands.
-            top_waves = _band_waves(bands[-1])
+            # full-bank irfft pass, then populate only the active bands.
+            top_waves = np.fft.irfft(harmonics[:, :bands[-1] + 1], n=TABLE_SIZE, axis=1)
             raw_peak = float(np.max(np.abs(top_waves)))
             self.peak = raw_peak
             scale = max(raw_peak, np.finfo(float).tiny)
-            lower_bands = bands[:-1]
+            need_top = bands[-1] in active_bands
+            lower_bands = tuple(c for c in active_bands if c != bands[-1])
+            if not need_top:
+                del top_waves
+                top_matrix = None
+                done = 0
+            else:
+                done = 1
+            total_steps = len(active_bands)
             if use_pool and lower_bands:
                 workers = min(MAX_WAVETABLE_WORKERS, len(lower_bands), cpu_count)
                 with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="Cecilia wavetable") as pool:
-                    futures = [(count, pool.submit(_band_waves, count)) for count in lower_bands]
-                    top_matrix = (bands[-1], NewMatrix(self.width, self.rows, _periodic_rows(top_waves, scale)))
-                    del top_waves
-                    done = 1
-                    if progress is not None:
-                        progress(done / len(bands))
+                    futures = [(count, pool.submit(_band_periodic, count, scale)) for count in lower_bands]
+                    if need_top:
+                        top_matrix = (bands[-1], NewMatrix(self.width, self.rows, _periodic_array(top_waves, scale).tolist()))
+                        del top_waves
+                        if progress is not None:
+                            progress(done / total_steps)
                     for count, future in futures:
-                        self.matrices.append((count, NewMatrix(self.width, self.rows, _periodic_rows(future.result(), scale))))
+                        self.matrices.append((count, NewMatrix(self.width, self.rows, future.result().tolist())))
                         done += 1
                         if progress is not None:
-                            progress(done / len(bands))
+                            progress(done / total_steps)
             else:
-                top_matrix = (bands[-1], NewMatrix(self.width, self.rows, _periodic_rows(top_waves, scale)))
-                del top_waves
-                done = 1
-                if progress is not None:
-                    progress(done / len(bands))
+                if need_top:
+                    top_matrix = (bands[-1], NewMatrix(self.width, self.rows, _periodic_array(top_waves, scale).tolist()))
+                    del top_waves
+                    if progress is not None:
+                        progress(done / total_steps)
                 for count in lower_bands:
-                    self.matrices.append((count, NewMatrix(self.width, self.rows, _periodic_rows(_band_waves(count), scale))))
+                    self.matrices.append((count, NewMatrix(self.width, self.rows, _band_periodic(count, scale).tolist())))
                     done += 1
                     if progress is not None:
-                        progress(done / len(bands))
-            self.matrices.append(top_matrix)
+                        progress(done / total_steps)
+            if top_matrix is not None:
+                self.matrices.append(top_matrix)
         else:
             self.peak = float(peak)
             scale = max(self.peak, np.finfo(float).tiny)
+            total_steps = len(active_bands)
             if use_pool:
-                workers = min(MAX_WAVETABLE_WORKERS, len(bands), cpu_count)
+                workers = min(MAX_WAVETABLE_WORKERS, len(active_bands), cpu_count)
                 with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="Cecilia wavetable") as pool:
-                    futures = [(count, pool.submit(_band_waves, count)) for count in bands]
+                    futures = [(count, pool.submit(_band_periodic, count, scale)) for count in active_bands]
                     for count, future in futures:
-                        self.matrices.append((count, NewMatrix(self.width, self.rows, _periodic_rows(future.result(), scale))))
+                        self.matrices.append((count, NewMatrix(self.width, self.rows, future.result().tolist())))
                         if progress is not None:
-                            progress(len(self.matrices) / len(bands))
+                            progress(len(self.matrices) / total_steps)
             else:
-                for count in bands:
-                    self.matrices.append((count, NewMatrix(self.width, self.rows, _periodic_rows(_band_waves(count), scale))))
+                for count in active_bands:
+                    self.matrices.append((count, NewMatrix(self.width, self.rows, _band_periodic(count, scale).tolist())))
                     if progress is not None:
-                        progress(len(self.matrices) / len(bands))
+                        progress(len(self.matrices) / total_steps)
 
     def read(self, phase, position, frequency):
         from .audio import Sig
@@ -281,12 +308,16 @@ def _bank_peak(harmonics):
     return max(peak, np.finfo(float).tiny)
 
 
-def _periodic_rows(waves, peak):
+def _periodic_array(waves, peak):
     # Preserve each row's phase wrap independently of the next row.
     periodic = np.empty((waves.shape[0], waves.shape[1] + 1))
     np.divide(waves, peak, out=periodic[:, :-1])
     periodic[:, -1] = periodic[:, 0]
-    return periodic.tolist()
+    return periodic
+
+
+def _periodic_rows(waves, peak):
+    return _periodic_array(waves, peak).tolist()
 
 
 def corpus_cycles(corpus, frame_size):

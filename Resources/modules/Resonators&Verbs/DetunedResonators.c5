@@ -67,14 +67,37 @@ class Module(BaseModule):
         BaseModule.__init__(self)
         self.snd = self.addSampler("snd")
         chnls = self.voice_channels = len(self.snd)
-        num = 8 * chnls
-        self.defamp = Sig([0.005 for i in range(num)])
-        self.ra = Randi(min=1-self.rndamp, max=1+self.rndamp, freq=self.rndspeed*[random.uniform(.95,1.05) for i in range(num)])
-        self.rf = Randi(min=1-self.rnddelamp, max=1+self.rnddelamp, freq=self.rnddelspeed*[random.uniform(.95,1.05) for i in range(num)])
+        offline = self._is_offline()
+        fixed_dw = self._offline_fixed_values("drywet")
+        self.defamp = None
+        if fixed_dw == (0,):
+            self.out = self.snd * self.env
+            return
+        no_ra = self._offline_fixed_values("rndamp") == (0,)
+        no_rf = self._offline_fixed_values("rnddelamp") == (0,)
+        voice_sliders = [self.voice1, self.voice2, self.voice3, self.voice4,
+                         self.voice5, self.voice6, self.voice7, self.voice8]
+        voice_on = [self.onoffv1_value, self.onoffv2_value, self.onoffv3_value, self.onoffv4_value,
+                    self.onoffv5_value, self.onoffv6_value, self.onoffv7_value, self.onoffv8_value]
+        if offline and no_ra and no_rf:
+            active_idx = [i for i, on in enumerate(voice_on) if on]
+        else:
+            active_idx = list(range(8))
+        if not active_idx:
+            if fixed_dw == (1,):
+                self.out = Sig([0.0] * chnls)
+            else:
+                self.out = Interp(self.snd, Sig([0.0] * chnls), self.drywet, mul=self.env)
+            return
+        num = len(active_idx) * chnls
         self.off_transpo = CentsToTranspo(self.offset)
-        self.frs = self.duplicate([self.voice1, self.voice2, self.voice3, self.voice4, self.voice5, self.voice6, self.voice7, self.voice8], chnls)
+        self.frs = self.duplicate([voice_sliders[i] for i in active_idx], chnls)
         self.freqs = MToF(self.frs, mul=self.off_transpo)
-        self.all_freqs = self.freqs*self.rf
+        if no_rf:
+            self.all_freqs = self.freqs
+        else:
+            self.rf = Randi(min=1-self.rnddelamp, max=1+self.rnddelamp, freq=self.rnddelspeed*[random.uniform(.95,1.05) for i in range(num)])
+            self.all_freqs = self.freqs * self.rf
         # Avoid float32 circular reads rounding to the buffer's end index.
         import math
         guard = 2.0 ** (math.frexp(self.sr)[1] - 23)
@@ -90,13 +113,25 @@ class Module(BaseModule):
             offset_cents, rnddelamp, *notes = fixed
             scale = (2.0 ** (offset_cents / 1200.0)) * max(0.0, 1.0 - rnddelamp) * 0.98
             ceiling = self.sr * 0.45
-            voice_mins = [max(1.0, min(ceiling, 440.0 * (2.0 ** ((note - 69.0) / 12.0)) * scale))
-                          for note in notes]
+            voice_mins = [max(1.0, min(ceiling, 440.0 * (2.0 ** ((notes[i] - 69.0) / 12.0)) * scale))
+                          for i in active_idx]
             minfreq = self.duplicate(voice_mins, chnls)
         else:
             minfreq = 1
-        self.wgs = AllpassWG(input=self.snd*0.05, freq=self.safe_freqs, feed=self.fb, detune=self.detune, minfreq=minfreq, mul=self.ra*self.defamp)
-        self.out = Interp(self.snd, self.wgs.mix(chnls), self.drywet, mul=self.env)
+        if offline and no_ra and no_rf:
+            wg_mul = 1
+        else:
+            self.defamp = Sig([0.005 for i in range(num)])
+            if no_ra:
+                wg_mul = self.defamp
+            else:
+                self.ra = Randi(min=1-self.rndamp, max=1+self.rndamp, freq=self.rndspeed*[random.uniform(.95,1.05) for i in range(num)])
+                wg_mul = self.ra * self.defamp
+        self.wgs = AllpassWG(input=self.snd*0.05, freq=self.safe_freqs, feed=self.fb, detune=self.detune, minfreq=minfreq, mul=wg_mul)
+        if fixed_dw == (1,):
+            self.out = self.wgs.mix(chnls) * self.env
+        else:
+            self.out = Interp(self.snd, self.wgs.mix(chnls), self.drywet, mul=self.env)
         
         #INIT
         self.onoffv1(self.onoffv1_value)
@@ -109,6 +144,8 @@ class Module(BaseModule):
         self.onoffv8(self.onoffv8_value)
 
     def onoff(self, i, value):
+        if self.defamp is None:
+            return
         l = self.defamp.value
         start = i * self.voice_channels
         l[start:start+self.voice_channels] = [value] * self.voice_channels

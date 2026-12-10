@@ -49,16 +49,47 @@ class Module(BaseModule):
         start = self.snddur*(self.index.get()*0.01)
         start2 = self.snddur*(self.index2.get()*0.01)
 
-        self.reportPreparation("Loading convolution excerpts")
-        # TableMorph reads the first stream of each source table.
-        self.sndtable = SndTable(self.impulse_path, chnl=0, start=start, stop=start+self.sizeInSec)
-        self.sndtable2 = SndTable(self.impulse_path, chnl=0, start=start2, stop=start2+self.sizeInSec)
-        self.mtable = NewTable(self.sizeInSec, 1)
-
-        self.morphing= TableMorph(self.morph, self.mtable, [self.sndtable, self.sndtable2])
-        self.reportPreparation("Building convolution filters")
-        self.convo = Convolve(self.snd, self.mtable, size=int(self.size_value), mul=0.25)
-        self.deg = Interp(self.snd, self.convo, self.drywet, mul=self.env)
+        drywet_fixed = self._offline_fixed_values("drywet")
+        if drywet_fixed == (0,):
+            self.sndtable = self.sndtable2 = self.mtable = self.morphing = self.convo = None
+            self.deg = Sig(self.snd, mul=self.env)
+        else:
+            self.reportPreparation("Loading convolution excerpts")
+            morph_fixed = self._offline_fixed_values("morph")
+            # TableMorph reads the first stream of each source table.
+            if morph_fixed is not None and morph_fixed[0] <= 0.0:
+                self.sndtable = SndTable(self.impulse_path, chnl=0, start=start, stop=start+self.sizeInSec)
+                self.sndtable2 = None
+                self.mtable = self.sndtable
+                self.morphing = None
+            elif morph_fixed is not None and morph_fixed[0] >= 1.0:
+                self.sndtable = None
+                self.sndtable2 = SndTable(self.impulse_path, chnl=0, start=start2, stop=start2+self.sizeInSec)
+                self.mtable = self.sndtable2
+                self.morphing = None
+            elif morph_fixed is not None:
+                import numpy as np
+                m = float(morph_fixed[0])
+                self.sndtable = SndTable(self.impulse_path, chnl=0, start=start, stop=start+self.sizeInSec)
+                self.sndtable2 = SndTable(self.impulse_path, chnl=0, start=start2, stop=start2+self.sizeInSec)
+                self.mtable = NewTable(self.sizeInSec, 1)
+                a1 = np.asarray(self.sndtable._base_objs[0].getTableStream())
+                a2 = np.asarray(self.sndtable2._base_objs[0].getTableStream())
+                dst = np.asarray(self.mtable._base_objs[0].getTableStream())
+                n = min(len(dst), len(a1), len(a2))
+                dst[:n] = a1[:n] * (1.0 - m) + a2[:n] * m
+                self.morphing = None
+            else:
+                self.sndtable = SndTable(self.impulse_path, chnl=0, start=start, stop=start+self.sizeInSec)
+                self.sndtable2 = SndTable(self.impulse_path, chnl=0, start=start2, stop=start2+self.sizeInSec)
+                self.mtable = NewTable(self.sizeInSec, 1)
+                self.morphing = TableMorph(self.morph, self.mtable, [self.sndtable, self.sndtable2])
+            self.reportPreparation("Building convolution filters")
+            self.convo = Convolve(self.snd, self.mtable, size=int(self.size_value), mul=0.25)
+            if drywet_fixed == (1,):
+                self.deg = Sig(self.convo, mul=self.env)
+            else:
+                self.deg = Interp(self.snd, self.convo, self.drywet, mul=self.env)
 
         self.osc = Sine(10000,mul=.1)
         self.balanced = Balance(self.deg, self.osc, freq=10)
@@ -68,12 +99,14 @@ class Module(BaseModule):
         self.balance(self.balance_index, self.balance_value)
 
     def index_up(self, value):
-        start = self.snddur*(value*0.01)
-        self.sndtable.setSound(self.impulse_path, start=start, stop=start+self.sizeInSec)
+        if self.sndtable is not None:
+            start = self.snddur*(value*0.01)
+            self.sndtable.setSound(self.impulse_path, start=start, stop=start+self.sizeInSec)
 
     def index2_up(self, value):
-        start2 = self.snddur*(value*0.01)
-        self.sndtable2.setSound(self.impulse_path, start=start2, stop=start2+self.sizeInSec)
+        if self.sndtable2 is not None:
+            start2 = self.snddur*(value*0.01)
+            self.sndtable2.setSound(self.impulse_path, start=start2, stop=start2+self.sizeInSec)
         
     def balance(self,index,value):
        self._apply_balance_mode(index)

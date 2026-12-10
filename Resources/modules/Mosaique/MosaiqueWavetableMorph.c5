@@ -50,8 +50,17 @@ class Module(MosaiqueSource.SliceSources, BaseModule):
         super().__init__()
         frequencies = Clip(Sig([self.frequency * ratio for ratio in self.polyphony_spread]),
                            min=1, max=0.46 * self.sr)
-        scan = Sine(self.scanrate, mul=self.scandepth)
-        position = Clip(self.position + scan, min=0, max=1)
+        if self._offline_fixed_values("scandepth") == (0,):
+            position = Clip(self.position, min=0, max=1)
+        else:
+            scan = Sine(self.scanrate, mul=self.scandepth)
+            position = Clip(self.position + scan, min=0, max=1)
+
+        freq_fixed = self._offline_fixed_values("frequency")
+        freq_range = None
+        if freq_fixed is not None:
+            p_vals = [min(max(freq_fixed[0] * ratio, 1.0), 0.46 * self.sr) for ratio in self.polyphony_spread]
+            freq_range = (min(p_vals), max(p_vals))
 
         corpus = self.open_corpus()
         if corpus is not None:
@@ -59,10 +68,11 @@ class Module(MosaiqueSource.SliceSources, BaseModule):
             signal = self.corpus_bank.read(Phasor(frequencies), position, frequencies)
         elif (harmonics := Wavetable.load_wavetable(self)) is not None:
             bank = Wavetable.WavetableBank(
-                harmonics, self.sr, progress=lambda fraction: self.reportPreparation("Building wavetable bank", fraction))
+                harmonics, self.sr, freq_range=freq_range,
+                progress=lambda fraction: self.reportPreparation("Building wavetable bank", fraction))
             signal = bank.read(Phasor(frequencies), position, frequencies)
         else:
-            signal = self.builtin_bank(frequencies, position)
+            signal = self.builtin_bank(frequencies, position, freq_range=freq_range)
 
         mono = Mix(signal, voices=1, mul=0.20 * self.polyphony_scaling * self.env)
         self.out = Sig([mono] * self.nchnls)
@@ -73,17 +83,22 @@ class Module(MosaiqueSource.SliceSources, BaseModule):
         blend = Clip((limit - frequencies) / (0.25 * limit), min=0, max=1)
         return Interp(signal, band, blend)
 
-    def builtin_bank(self, frequencies, position):
+    def builtin_bank(self, frequencies, position, *, freq_range=None):
         frames = Wavetable.BUILTIN_PARTIALS
         position = position * (len(frames) - 1)
+        active = Wavetable._active_harmonic_bands((1, 6, 24), self.sr, freq_range)
 
-        signal = Sine(frequencies)
+        signal = None
+        if 1 in active:
+            signal = Sine(frequencies)
         for count in (6, 24):
+            if count not in active:
+                continue
             tables = [HarmTable(frame[:count], size=2048) for frame in frames]
             oscillators = [Osc(table, freq=frequencies, interp=4) for table in tables]
             band = Selector(oscillators, voice=position)
             band.setMode(1)
-            signal = self.blend_band(signal, band, frequencies, count)
+            signal = band if signal is None else self.blend_band(signal, band, frequencies, count)
         return signal
 
 Interface = [

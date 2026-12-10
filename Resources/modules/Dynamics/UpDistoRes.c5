@@ -53,24 +53,32 @@ class Module(BaseModule):
     def __init__(self):
         BaseModule.__init__(self)
         self.snd = self.addSampler("snd")
-        self.snd_filt = Biquadx(self.snd, freq=self.prefiltf, q=self.prefiltq, 
-                                type=self.prefilttype_index, stages=2)
-        self.input = Sig(self.snd_filt, mul=DBToA(self.pregain))
-        self.drive = Sqrt(self.drv * 0.1 + 0.9)
+        drywet_fixed = self._offline_fixed_values("drywet")
+        if drywet_fixed == (0,):
+            self.snd_filt = None
+            self.deg = Sig(self.snd, mul=self.env)
+        else:
+            self.snd_filt = Biquadx(self.snd, freq=self.prefiltf, q=self.prefiltq, 
+                                    type=self.prefilttype_index, stages=2)
+            self.input = Sig(self.snd_filt, mul=DBToA(self.pregain))
+            self.drive = Sqrt(self.drv * 0.1 + 0.9)
 
-        upfactor = int(self.factor_value)
-        filtermode = int(self.fmode_value)
+            upfactor = int(self.factor_value)
+            filtermode = int(self.fmode_value)
 
-        server = self.input.getServer()
-        server.beginResamplingBlock(upfactor)
-        self.inputup = Resample(self.input, mode=filtermode)
-        self.drvup = Resample(self.drive, mode=1)
-        self.disto = Disto(self.inputup, drive=self.drvup, mul=0.5)
-        server.endResamplingBlock()
-        self.sigdown = Resample(self.disto, mode=filtermode)
+            server = self.input.getServer()
+            server.beginResamplingBlock(upfactor)
+            self.inputup = Resample(self.input, mode=filtermode)
+            self.drvup = Resample(self.drive, mode=1)
+            self.disto = Disto(self.inputup, drive=self.drvup, mul=0.5)
+            server.endResamplingBlock()
+            self.sigdown = Resample(self.disto, mode=filtermode)
 
-        self.distof = MoogLP(self.sigdown, freq=self.cut, res=self.res)
-        self.deg = Interp(self.snd, self.distof, self.drywet, mul=self.env)
+            self.distof = MoogLP(self.sigdown, freq=self.cut, res=self.res)
+            if drywet_fixed == (1,):
+                self.deg = Sig(self.distof, mul=self.env)
+            else:
+                self.deg = Interp(self.snd, self.distof, self.drywet, mul=self.env)
 
         self.osc = Sine(10000, mul=.1)
         self.balanced = Balance(self.deg, self.osc, freq=10)
@@ -80,7 +88,8 @@ class Module(BaseModule):
         self.balance(self.balance_index, self.balance_value)
 
     def prefilttype(self, index, value):
-        self.snd_filt.type = index
+        if self.snd_filt is not None:
+            self.snd_filt.type = index
 
     def balance(self,index,value):
        self._apply_balance_mode(index)
