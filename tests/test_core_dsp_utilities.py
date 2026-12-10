@@ -259,6 +259,35 @@ class SinusoidalAnalysisTests(unittest.TestCase):
             self.assertEqual(float(np.max(np.abs(par.noise_rms - seq.noise_rms))), 0.0)
             self.assertEqual(par.duration, seq.duration)
 
+    def test_audio_file_io_zero_alloc_pcm_and_peak_are_byte_exact(self):
+        from Resources.AudioFileIO import AudioReader, AudioWriter, audio_peak
+
+        sr = 44100
+        rng = np.random.default_rng(55)
+        data = np.clip(rng.standard_normal((sr // 2, 2)) * 0.45, -1.2, 1.2)
+        with tempfile.TemporaryDirectory(prefix="cec_audio_io_") as tmp:
+            for stype, bits in ((0, 16), (1, 24), (2, 32)):
+                out = Path(tmp) / f"pcm_{bits}.wav"
+                with AudioWriter(out, sr, 2, len(data), 0, stype) as writer:
+                    for pos in range(0, len(data), 4096):
+                        writer.write(data[pos:pos + 4096])
+                scale = 2 ** (bits - 1)
+                ref = np.clip(np.rint(data * scale), -scale, scale - 1).astype("<i4")
+                if bits == 16:
+                    expected = ref.astype("<i2").tobytes()
+                elif bits == 24:
+                    expected = ref.view(np.uint8).reshape(-1, 4)[:, :3].tobytes()
+                else:
+                    expected = ref.tobytes()
+                self.assertEqual(out.read_bytes()[44:], expected)
+            f32 = Path(tmp) / "f32.wav"
+            with AudioWriter(f32, sr, 2, len(data), 0, 3) as writer:
+                writer.write(data)
+            self.assertAlmostEqual(audio_peak(f32), float(np.max(np.abs(data.astype(np.float32)))), places=6)
+            with AudioReader(f32) as reader:
+                chunks = [blk.copy() for blk in reader.blocks(reuse_buffer=True)]
+            self.assertEqual(float(np.max(np.abs(np.vstack(chunks) - data.astype(np.float32)))), 0.0)
+
 
 class DrunkGeneratorTests(unittest.TestCase):
     def setUp(self):

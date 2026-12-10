@@ -348,8 +348,9 @@ def normalize_audio_file(
                              sampletype if sampletype is not None else 3, **kwargs) as destination:
                 if progress is not None:
                     progress("Applying gain", 0.0)
-                for block in source.blocks():
-                    destination.write(block * gain)
+                for block in source.blocks(reuse_buffer=True):
+                    block *= gain
+                    destination.write(block)
                     if progress is not None:
                         progress("Applying gain", destination.written / info.frames)
         os.replace(temporary, path)
@@ -1642,10 +1643,40 @@ class _HeadlessRenderWorker:
                 pass
 
         # pyo records complete DSP buffers, including a padded final buffer.
-        # Trim every destination before reporting metadata or stitching chunks.
+        # Trim every destination before reporting metadata or stitching chunks,
+        # unless this is a float32 chunk intermediate that stitch_time_chunks
+        # will read directly at its exact frame window.
         expected_frames = max(1, int(round(render_time * sr)))
         format_label = file_type.upper()
         has_raw_export = bool(raw_output and spec.get("raw_export_path"))
+        if spec.get("skip_trim") and not encode_public and not raw_output:
+            if master_output:
+                m_info = recorded_info or sndinfo(output_path)
+                if not m_info or m_info[0] < expected_frames:
+                    raise RuntimeError(f"Incomplete render: {output_path} (expected {expected_frames} frames)")
+            stem_discards = {}
+            for mid, path in module_outputs.items():
+                tap_info = sndinfo(path)
+                tap_discard = max(0, tap_info[0] - recorded_frames) if tap_info else warmup_frames
+                if not tap_info or tap_info[0] < expected_frames + tap_discard:
+                    raise RuntimeError(f"Incomplete render: {path} (expected {expected_frames + tap_discard} frames)")
+                stem_discards[mid] = tap_discard
+            elapsed = time.perf_counter() - t0
+            return {
+                "type": "done",
+                "job_id": job_id,
+                "output_path": output_path if master_output else next(iter(module_outputs.values()), ""),
+                "frames": expected_frames,
+                "duration": expected_frames / float(sr),
+                "peak_db": round(amp_to_db(reporter.max_peak_amp), 2) if master_output else -90.0,
+                "elapsed": round(elapsed, 4),
+                "master_output": master_output,
+                "module_results": {},
+                "stem_discards": stem_discards,
+                "warmup_frames": warmup_frames,
+                "analysis_warmup_frames": round(analysis * sr),
+            }
+
         trim_jobs = []
         if master_output and not has_raw_export:
             # Raw branch intermediates retain warmup so master effects, fades
@@ -1817,7 +1848,7 @@ class _HeadlessRenderWorker:
             peak_amp = 0.0
             try:
                 with AudioWriter(temporary, sr, info.channels, frames, fileformat, sampletype) as target:
-                    for block in source.blocks(discard_frames, frames):
+                    for block in source.blocks(discard_frames, frames, reuse_buffer=True):
                         if block.size:
                             blk_peak = max(abs(float(block.min())), abs(float(block.max())))
                             if blk_peak > peak_amp:
@@ -1998,9 +2029,11 @@ class _HeadlessRenderWorker:
                 writer = stack.enter_context(AudioWriter(temp_mixed_wav, sr, nchnls, length))
                 ch_indices = np.arange(nchnls)
                 block_frames = max(1, BLOCK_SAMPLES // nchnls)
+                mixed_buf = np.empty((block_frames, nchnls), dtype=np.float64)
                 for start in range(0, length, block_frames):
                     count = min(length-start, block_frames)
-                    mixed = np.zeros((count, nchnls), dtype=np.float64)
+                    mixed = mixed_buf[:count]
+                    mixed.fill(0.0)
                     for reader in readers:
                         available = min(count, max(0, reader.info.frames-start))
                         if available:
@@ -2382,6 +2415,7 @@ class _WorkerPool:
         self._active_handles = set()
         self._handles_lock = threading.Lock()
         self._memory_lock = threading.Lock()
+        self._memory_cache = (0.0, 0, ())
         self._next_idx = 0
         self._shutting_down = False
 
@@ -2397,6 +2431,12 @@ class _WorkerPool:
             with self._handles_lock:
                 handles = list(self._all_handles)
                 active = set(self._active_handles)
+            now = time.monotonic()
+            state_key = (len(handles), len(active))
+            cached_ts, cached_total, cached_key = self._memory_cache
+            if (cached_key == state_key and now - cached_ts < 0.08
+                    and cached_total <= self.memory_limit_bytes):
+                return cached_total
             residents = {}
             for handle in handles:
                 proc = getattr(handle, '_proc', None)
@@ -2406,7 +2446,9 @@ class _WorkerPool:
                         residents[handle] = resident
             total = sum(residents.values())
             if total <= self.memory_limit_bytes:
+                self._memory_cache = (now, total, state_key)
                 return total
+            self._memory_cache = (0.0, 0, ())
             candidates = [handle for handle in residents if handle in active]
             victim = max(candidates, key=residents.get, default=None)
             return total if caller is victim else 0
@@ -3003,6 +3045,7 @@ class OfflineRenderManager:
                             "seed_offset": 1,
                             "scratch_dir": tmp_dir,
                             "master_output": job.master_output,
+                            "skip_trim": True,
                             "module_outputs": {
                                 mid: os.path.join(tmp_dir, f"chunk_{k:03d}_{mid}.wav")
                                 for mid in job.module_outputs
@@ -3011,8 +3054,7 @@ class OfflineRenderManager:
                         fut = submit_render(cspec, sub_fracs, k, f"Chunk {k + 1}/{max_k}", ceiling=0.92)
                         chunk_futures.append(fut)
 
-                    for fut in chunk_futures:
-                        fut.result()
+                    chunk_results = [fut.result() for fut in chunk_futures]
 
                     job.status = "Stitching chunks"
                     notify_job(job_idx)
@@ -3032,8 +3074,12 @@ class OfflineRenderManager:
                                                     progress_detail="Stitching master", output_path=job.output_path)))
 
                     for mid, final_stem_path in job.module_outputs.items():
-                        chunks = [dict(cm, path=os.path.join(tmp_dir, f"chunk_{k:03d}_{mid}.wav"))
-                                  for k, cm in enumerate(chunk_meta)]
+                        chunks = [
+                            dict(cm, path=os.path.join(tmp_dir, f"chunk_{k:03d}_{mid}.wav"),
+                                 discard_frames=int(cm["discard_frames"]) + int(
+                                     (chunk_results[k] or {}).get("stem_discards", {}).get(mid, 0)))
+                            for k, cm in enumerate(chunk_meta)
+                        ]
                         stitches.append((mid, dict(stitch_options, job_id=f"{job.job_id}_{mid}", chunks=chunks,
                                                    progress_detail="Stitching module stem", output_path=final_stem_path)))
 

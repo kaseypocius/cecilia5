@@ -51,44 +51,72 @@ class Module(BaseModule):
         wintype = self.wtype_index
         self.oneOverSr = 1.0 / self.sr
 
-        self.delsrc = Delay(self.snd, delay=size*self.oneOverSr,
-                            maxdelay=self._offline_fft_delay_cap(size))
+        mix_fixed = self._offline_fixed_values("mix")
+        dry_only = mix_fixed == (0,)
+        wet_only = mix_fixed == (1,)
+        self.delsrc = (None if wet_only else
+                       Delay(self.snd, delay=size*self.oneOverSr,
+                             maxdelay=self._offline_fft_delay_cap(size)))
+        if dry_only:
+            self.fin = None
+            self.fout = None
+            self.fade = None
+            self.out = Sig(self.delsrc * 0.7, mul=self.env)
+            return
 
         self.reportPreparation(f"Setting up {size:,}-sample FFT")
         self.fin = PVAnal(self.snd, size=size, overlaps=olaps, wintype=wintype)
         self.fout = PVAddSynth(self.fin, pitch=self.transpo, num=int(self.num.get()), 
                             first=int(self.first.get()), inc=int(self.inc.get()))
-        self.fade = SigTo(value=1, time=.05, init=1)
-        self.out = Interp(self.delsrc*0.7, self.fout, self.mix, mul=self.fade*self.env)
+        if wet_only:
+            self.fade = None
+            self.out = Sig(self.fout, mul=self.env)
+        else:
+            self.fade = SigTo(value=1, time=.05, init=1)
+            self.out = Interp(self.delsrc*0.7, self.fout, self.mix, mul=self.fade*self.env)
 
     def fftsize(self, index, value):
+        if self.fin is None:
+            return
         newsize = int(value)
-        self.fade.value = 0
-        time.sleep(.05)
-        self.delsrc.delay = newsize*self.oneOverSr
+        if self.fade is not None:
+            self.fade.value = 0
+            time.sleep(.05)
+        if self.delsrc is not None:
+            self.delsrc.delay = newsize*self.oneOverSr
         self.fin.size = newsize
-        time.sleep(.05)
-        self.fade.value = 1
+        if self.fade is not None:
+            time.sleep(.05)
+            self.fade.value = 1
 
     def overlaps(self, index, value):
+        if self.fin is None:
+            return
         olaps = int(value)
-        self.fade.value = 0
-        time.sleep(.05)
+        if self.fade is not None:
+            self.fade.value = 0
+            time.sleep(.05)
         self.fin.overlaps = olaps
-        time.sleep(.05)
-        self.fade.value = 1
+        if self.fade is not None:
+            time.sleep(.05)
+            self.fade.value = 1
 
     def wtype(self, index, value):
+        if self.fin is None:
+            return
         self.fin.wintype = index
 
     def num_up(self, value):
-        self.fout.num = int(value)
+        if self.fout is not None:
+            self.fout.num = int(value)
 
     def first_up(self, value):
-        self.fout.first = int(value)
+        if self.fout is not None:
+            self.fout.first = int(value)
 
     def inc_up(self, value):
-        self.fout.inc = int(value)
+        if self.fout is not None:
+            self.fout.inc = int(value)
 
 Interface = [   csampler(name="snd"), 
                 cgraph(name="env", label="Overall Amplitude", func=[(0,1),(1,1)], col="blue"),

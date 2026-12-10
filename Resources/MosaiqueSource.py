@@ -92,6 +92,8 @@ def prepare_warp_for_playback(corpus, axes):
     offline = os.environ.get("CECILIA_OFFLINE_WORKER") == "1"
     if any(axes) or not offline:
         corpus.prepare_warp(parallel=not offline)
+    if not offline:
+        corpus.prepare_spatial_index(axes)
 
 
 def prepared_corpus(state, path):
@@ -134,18 +136,26 @@ class SliceSelection:
         count = max(minimum_neighbors, round(module._sliders["neighbors"].widget.getValue()))
         self.matches = initial_matches(corpus, CeciliaLib.moduleOwner().state, count)
         self.selected = self._pair(self.matches, 0)
-        if (module.matchsource_value == "Live Max" and not corpus.native
-                and os.environ.get("CECILIA_OFFLINE_WORKER") != "1"):
+        offline = os.environ.get("CECILIA_OFFLINE_WORKER") == "1"
+        if module.matchsource_value == "Live Max" and not corpus.native and not offline:
             ports = MosaiqueBridge.validate_ports(module.bridgeports_value)
             try:
                 self.bridge = MosaiqueBridge.BridgeClient(*ports)
             except OSError as error:
                 print(f"Mosaïque bridge unavailable ({error}). Using Local Corpus.")
 
-        self.clock = Metro(time=1 / module.matchrate).stop()
-        self.trigger = TrigFunc(self.clock, self._advance)
-        delay = getattr(CeciliaLib.getVar("audioServer"), "analysis_warmup", 0.0)
-        self.clock.play(delay=delay)
+        fixed_query = offline and (
+            self.held or (self.mode == 0 and module._offline_fixed_values("x", "y", "z", "neighbors") is not None)
+        )
+        self._static_offline = fixed_query
+        if fixed_query:
+            self.clock = None
+            self.trigger = None
+        else:
+            self.clock = Metro(time=1 / module.matchrate).stop()
+            self.trigger = TrigFunc(self.clock, self._advance)
+            delay = getattr(CeciliaLib.getVar("audioServer"), "analysis_warmup", 0.0)
+            self.clock.play(delay=delay)
 
     @staticmethod
     def _pair(matches, index):
@@ -199,6 +209,9 @@ class SliceSelection:
         from .audio import Interp, SigTo
 
         value = describe(self.selected)
+        if self._static_offline:
+            signal, _ = reader(value)
+            return signal
         signals, select = zip(reader(value), reader(value))
         fade = SigTo(0, time=.012, init=0)
         lane = 0
@@ -216,8 +229,10 @@ class SliceSelection:
         return Interp(signals[0], signals[1], fade)
 
     def close(self):
-        self.clock.stop()
-        self.trigger.stop()
+        if self.clock is not None:
+            self.clock.stop()
+        if self.trigger is not None:
+            self.trigger.stop()
         self.bindings.clear()
         if self.bridge is not None:
             self.bridge.close()

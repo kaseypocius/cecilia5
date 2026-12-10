@@ -20,7 +20,7 @@ def _fill_bank_file(views, channels, block_frames, source_path, segments, pos, o
         channel_map = np.arange(channels) % input_channels
         for start, count, guard in segments:
             pos += guard
-            for block in source.blocks(start, count, max_block_frames=block_frames):
+            for block in source.blocks(start, count, max_block_frames=block_frames, reuse_buffer=True):
                 n = len(block)
                 if channels == 1 and input_channels > 1:
                     views[0][pos:pos + n] = block.mean(axis=1)
@@ -43,7 +43,7 @@ def _fill_audio_views(views, source_path, start, count, channels, on_progress=No
     block_frames = max(1, BLOCK_SAMPLES // max(1, channels))
     pos = 0
     with AudioReader(source_path) as source:
-        for block in source.blocks(start, count, max_block_frames=block_frames):
+        for block in source.blocks(start, count, max_block_frames=block_frames, reuse_buffer=True):
             n = len(block)
             for ch in range(channels):
                 views[ch][pos:pos + n] = block[:, ch]
@@ -164,7 +164,7 @@ def load_audio_table(table_type, path, *, start=0, frames=None, progress=None, d
         views = [np.asarray(base.getTableStream()) for base in table._base_objs]
         block_frames = max(1, BLOCK_SAMPLES // max(1, channels))
         pos = 0
-        for block in source.blocks(start, count, max_block_frames=block_frames):
+        for block in source.blocks(start, count, max_block_frames=block_frames, reuse_buffer=True):
             n = len(block)
             for ch in range(channels):
                 views[ch][pos:pos + n] = block[:, ch]
@@ -177,9 +177,10 @@ def load_audio_table(table_type, path, *, start=0, frames=None, progress=None, d
     return table
 
 
-def load_concat_tables(table_type, corpus, banks, *, progress=None):
+def load_concat_tables(table_type, corpus, banks, *, progress=None, only_paths=None):
     """Preallocate concat DataTables on the main thread and decode multi-file corpora in parallel."""
-    files = corpus.audio_files
+    files = ({p: info for p, info in corpus.audio_files.items() if p in only_paths}
+             if only_paths is not None else corpus.audio_files)
     if progress is not None:
         progress("Loading corpus recordings", 0.0)
     tables = {}
@@ -234,10 +235,12 @@ def load_concat_tables(table_type, corpus, banks, *, progress=None):
     return tables
 
 
-def concat_banks(corpus):
+def concat_banks(corpus, *, only_paths=None):
     """Use the source table directly when packing would make it larger."""
     grouped = defaultdict(list)
     for entry in corpus.slices:
+        if only_paths is not None and entry.path not in only_paths:
+            continue
         grouped[entry.path].append(entry)
     banks = {}
     for path, entries in grouped.items():

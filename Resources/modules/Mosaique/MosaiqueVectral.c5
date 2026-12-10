@@ -70,8 +70,16 @@ class Module(MosaiqueSource.SpectralInputs, BaseModule):
         wintype = self.wtype_index
         self.oneOverSr = 1.0 / self.sr
 
-        self.delsrc = Delay(self.snd, delay=size*self.oneOverSr,
-                            maxdelay=self._offline_fft_delay_cap(size))
+        mix_fixed = self._offline_fixed_values("mix")
+        dry_only = mix_fixed == (0,)
+        wet_only = mix_fixed == (1,)
+        self.delsrc = (None if wet_only else
+                       Delay(self.snd, delay=size*self.oneOverSr,
+                             maxdelay=self._offline_fft_delay_cap(size)))
+        if dry_only:
+            self.fin = self.gate = self.vect = self.fout = self.fade = None
+            self.out = self.delsrc * self.env
+            return
 
         self.reportPreparation(f"Setting up {size:,}-sample FFT")
         self.fin = PVAnal(self.snd, size=size, overlaps=olaps, wintype=wintype)
@@ -79,29 +87,44 @@ class Module(MosaiqueSource.SpectralInputs, BaseModule):
         self.vect = PVVerb(self.gate, self.downfac, self.damp)
         self.fout = PVSynth(self.vect, wintype=wintype, mul=self.env)
 
-        self.fade = SigTo(value=1, time=.05, init=1)
-        self.out = Interp(self.delsrc*self.env, self.fout, self.mix, mul=self.fade)
+        if wet_only:
+            self.fade = None
+            self.out = self.fout
+        else:
+            self.fade = SigTo(value=1, time=.05, init=1)
+            self.out = Interp(self.delsrc*self.env, self.fout, self.mix, mul=self.fade)
 
     @MosaiqueSource.guard_fft_resize
     def fftsize(self, index, value):
+        if self.fin is None:
+            return
         newsize = int(value)
-        self.fade.value = 0
-        time.sleep(.05)
-        self.delsrc.delay = newsize*self.oneOverSr
+        if self.fade is not None:
+            self.fade.value = 0
+            time.sleep(.05)
+        if self.delsrc is not None:
+            self.delsrc.delay = newsize*self.oneOverSr
         self.fin.size = newsize
-        time.sleep(.05)
-        self.fade.value = 1
+        if self.fade is not None:
+            time.sleep(.05)
+            self.fade.value = 1
 
     @MosaiqueSource.guard_fft_resize
     def overlaps(self, index, value):
+        if self.fin is None:
+            return
         olaps = int(value)
-        self.fade.value = 0
-        time.sleep(.05)
+        if self.fade is not None:
+            self.fade.value = 0
+            time.sleep(.05)
         self.fin.overlaps = olaps
-        time.sleep(.05)
-        self.fade.value = 1
+        if self.fade is not None:
+            time.sleep(.05)
+            self.fade.value = 1
 
     def wtype(self, index, value):
+        if self.fin is None:
+            return
         self.fin.wintype = index
         self.fout.wintype = index
 

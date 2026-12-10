@@ -48,9 +48,17 @@ class Module(BaseModule):
         olaps = int(self.overlaps_value)
         wintype = self.wtype_index
         self.oneOverSr = 1.0 / self.sr
-        
-        self.delsrc = Delay(self.snd1, delay=size*self.oneOverSr,
-                            maxdelay=self._offline_fft_delay_cap(size))
+
+        mix_fixed = self._offline_fixed_values("mix")
+        dry_only = mix_fixed == (0,)
+        wet_only = mix_fixed == (1,)
+        self.delsrc = (None if wet_only else
+                       Delay(self.snd1, delay=size*self.oneOverSr,
+                             maxdelay=self._offline_fft_delay_cap(size)))
+        if dry_only:
+            self.fin1 = self.fin2 = self.cross = self.fout = self.fade = None
+            self.out = self.delsrc * self.env * 0.5
+            return
 
         self.reportPreparation(f"Setting up {size:,}-sample FFT")
         self.fin1 = PVAnal(self.snd1, size=size, overlaps=olaps, wintype=wintype)
@@ -59,37 +67,52 @@ class Module(BaseModule):
         self.cross = PVMult(self.fin1, self.fin2)
         self.fout = PVSynth(self.cross, wintype=wintype, mul=4)
 
-        self.fade = SigTo(value=1, time=.03, init=1)
-        self.out = Interp(self.delsrc*self.env*0.5, self.fout*self.env, self.mix, mul=self.fade)
+        if wet_only:
+            self.fade = None
+            self.out = self.fout * self.env
+        else:
+            self.fade = SigTo(value=1, time=.03, init=1)
+            self.out = Interp(self.delsrc*self.env*0.5, self.fout*self.env, self.mix, mul=self.fade)
 
     def prefilttype(self, index, value):
         self.snd2_filt.type = index
 
     def fftsize(self, index, value):
+        if self.fin1 is None:
+            return
         newsize = int(value)
-        self.fade.value = 0
-        time.sleep(.05)
-        self.delsrc.delay = newsize*self.oneOverSr
+        if self.fade is not None:
+            self.fade.value = 0
+            time.sleep(.05)
+        if self.delsrc is not None:
+            self.delsrc.delay = newsize*self.oneOverSr
         # The cross-processor needs both analyses to use the same window.
         self.cross.stop()
         self.fin1.size = newsize
         self.fin2.size = newsize
         self.cross.play()
-        time.sleep(.05)
-        self.fade.value = 1
+        if self.fade is not None:
+            time.sleep(.05)
+            self.fade.value = 1
 
     def overlaps(self, index, value):
+        if self.fin1 is None:
+            return
         olaps = int(value)
-        self.fade.value = 0
-        time.sleep(.05)
+        if self.fade is not None:
+            self.fade.value = 0
+            time.sleep(.05)
         self.cross.stop()
         self.fin1.overlaps = olaps
         self.fin2.overlaps = olaps
         self.cross.play()
-        time.sleep(.05)
-        self.fade.value = 1
+        if self.fade is not None:
+            time.sleep(.05)
+            self.fade.value = 1
 
     def wtype(self, index, value):
+        if self.fin1 is None:
+            return
         self.fin1.wintype = index
         self.fin2.wintype = index
         self.fout.wintype = index

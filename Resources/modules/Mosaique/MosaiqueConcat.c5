@@ -83,9 +83,18 @@ class Module(BaseModule):
             raise ValueError("Build or select a Mosaïque corpus in Corpus JSON.")
         self.reportPreparation("Reading corpus index")
         self.corpus = MosaiqueSource.prepared_corpus(CeciliaLib.moduleOwner().state, path)
-        self.banks = MosaiqueGranular.concat_banks(self.corpus)
+        self.warp_axes = [bool(self.warpx_value), bool(self.warpy_value), bool(self.warpz_value)]
+        MosaiqueSource.prepare_warp_for_playback(self.corpus, self.warp_axes)
+        fixed_query = self._offline_fixed_values("x", "y", "z", "neighbors")
+        only_paths = None
+        if fixed_query is not None:
+            fx, fy, fz, fn = fixed_query
+            reachable = self.corpus.nearest((fx, fy, fz), max(1, round(fn)), warp_axes=tuple(self.warp_axes))
+            if reachable:
+                only_paths = {entry.path for entry, _ in reachable}
+        self.banks = MosaiqueGranular.concat_banks(self.corpus, only_paths=only_paths)
         self.tables = MosaiqueGranular.load_concat_tables(
-            DataTable, self.corpus, self.banks, progress=self.reportPreparation
+            DataTable, self.corpus, self.banks, progress=self.reportPreparation, only_paths=only_paths
         )
         self.reportPreparation("Setting up slice playback")
         ramp = LinTable()
@@ -95,8 +104,6 @@ class Module(BaseModule):
         normalization = Clip(overlapping, min=1, max=len(self.voices))
         self.out = Mix([voice.signal for voice in self.voices], voices=self.nchnls,
                        mul=self.env * self.level / normalization)
-        self.warp_axes = [bool(self.warpx_value), bool(self.warpy_value), bool(self.warpz_value)]
-        MosaiqueSource.prepare_warp_for_playback(self.corpus, self.warp_axes)
         self.local_query = None
         self.local_candidates = ()
         self.bridge = None

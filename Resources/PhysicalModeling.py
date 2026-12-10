@@ -1,6 +1,7 @@
 """Shared physical models for the synthesis and audio-input modules."""
 
-from math import tau
+from functools import lru_cache
+from math import cos, tau
 
 import numpy as np
 
@@ -24,15 +25,24 @@ RING_EXCITATION = {"Point": 0.9, "Mallet": 3.1, "Double Strike": 1.6}
 STRING_MINIMUM = 15
 
 
-def string_modes(excitation, pitch, damping, pick, stiffness, sympathetic, channels, mul=1):
+def string_modes(excitation, pitch, damping, pick, stiffness, sympathetic, channels, mul=1, *,
+                 stiffness_fixed=None, sympathetic_fixed=None):
     from .audio import AllpassWG, ButHP, Delay, Exp, Interp, Mix, Sig, Waveguide
 
     reflected = Delay(excitation, delay=pick / pitch, maxdelay=0.5 / STRING_MINIMUM)
     pluck = Sig(excitation, add=-reflected)
-    string = Waveguide(pluck, freq=pitch, dur=damping, minfreq=STRING_MINIMUM)
-    feedback = Exp(Sig(-4.60517 / (pitch * damping)))
-    stiff = AllpassWG(pluck, freq=pitch, feed=feedback, detune=0.65, minfreq=STRING_MINIMUM)
-    main = Interp(string, stiff, stiffness)
+    if stiffness_fixed == 0:
+        main = Waveguide(pluck, freq=pitch, dur=damping, minfreq=STRING_MINIMUM)
+    elif stiffness_fixed == 1:
+        feedback = Exp(Sig(-4.60517 / (pitch * damping)))
+        main = AllpassWG(pluck, freq=pitch, feed=feedback, detune=0.65, minfreq=STRING_MINIMUM)
+    else:
+        string = Waveguide(pluck, freq=pitch, dur=damping, minfreq=STRING_MINIMUM)
+        feedback = Exp(Sig(-4.60517 / (pitch * damping)))
+        stiff = AllpassWG(pluck, freq=pitch, feed=feedback, detune=0.65, minfreq=STRING_MINIMUM)
+        main = Interp(string, stiff, stiffness)
+    if sympathetic_fixed == 0:
+        return Mix([main], voices=channels, mul=mul)
     bridge = ButHP(main, freq=pitch, mul=0.25)
     octave = Waveguide(bridge, freq=2.003 * pitch, dur=0.65 * damping,
                        minfreq=2.003 * STRING_MINIMUM, mul=sympathetic)
@@ -55,6 +65,7 @@ def material_modes(excitation, pitch, decay, morph, endpoints, sample_rate, chan
     return Mix(modes, voices=channels, mul=mul)
 
 
+@lru_cache(maxsize=32)
 def ring_modes(stiffness, damping, excitation):
     """Return the damped normal-mode frequencies and spatial force coefficients."""
     node = np.arange(RING_NODES)
@@ -78,18 +89,32 @@ def driven_string(module, signal, frequency):
     pitch = Clip(frequency, min=STRING_MINIMUM, max=0.12 * module.sr)
     excitation = ButLP(signal, freq=Clip(module.brightness, min=100, max=0.45 * module.sr), mul=module.drive)
     trim = Clip(12 / (pitch * module.damping), min=0.015, max=0.65)
-    return string_modes(excitation, pitch, module.damping, module.pick, module.stiffness,
-                        module.sympathetic, len(signal), mul=trim)
+    stiff_fixed = module._offline_fixed_values("stiffness")
+    symp_fixed = module._offline_fixed_values("sympathetic")
+    return string_modes(
+        excitation, pitch, module.damping, module.pick, module.stiffness,
+        module.sympathetic, len(signal), mul=trim,
+        stiffness_fixed=stiff_fixed[0] if stiff_fixed is not None else None,
+        sympathetic_fixed=symp_fixed[0] if symp_fixed is not None else None,
+    )
 
 
 def driven_material(module, signal, frequency):
     from .audio import ButHP, ButLP, Selector, Sig
 
     direct = Sig(signal, mul=module.drive)
-    brushed = ButHP(direct, freq=650)
-    soft = ButLP(direct, freq=1400)
-    excitation = Selector([direct, brushed, soft], voice=module.texture)
-    excitation.setMode(1)
+    tex_fixed = module._offline_fixed_values("texture")
+    if tex_fixed == (0,):
+        excitation = direct
+    elif tex_fixed == (1,):
+        excitation = ButHP(direct, freq=650)
+    elif tex_fixed == (2,):
+        excitation = ButLP(direct, freq=1400)
+    else:
+        brushed = ButHP(direct, freq=650)
+        soft = ButLP(direct, freq=1400)
+        excitation = Selector([direct, brushed, soft], voice=module.texture)
+        excitation.setMode(1)
     return material_modes(excitation, frequency, module.decay, module.material,
                           (module.materiala_value, module.materialb_value), module.sr, len(signal), mul=0.08)
 
@@ -107,14 +132,19 @@ def driven_ring(module, signal, frequency):
     levels /= levels.sum()
     ratios = (omega[1:13] / omega[1]).tolist()
     phases = np.angle(response).tolist()
-    pickup = Sig(Phasor(module.scanrate), add=module.pickup)
+    fixed_scan = module._offline_fixed_values("scanrate", "pickup")
+    static_pickup = fixed_scan[1] if (fixed_scan is not None and fixed_scan[0] == 0) else None
+    pickup = None if static_pickup is not None else Sig(Phasor(module.scanrate), add=module.pickup)
     excitation = Sig(signal, mul=module.drive)
     duration = module.ringtime * (RING_DAMPING["Medium"] / damping)
     limit = 0.48 * module.sr
     modes = []
     for mode, (ratio, level, phase) in enumerate(zip(ratios, levels.tolist(), phases), start=1):
         pitch = frequency * ratio
-        radiated = Cos(Sig(pickup, mul=tau * mode, add=phase), mul=level)
+        if static_pickup is not None:
+            radiated = cos(tau * mode * static_pickup + phase) * level
+        else:
+            radiated = Cos(Sig(pickup, mul=tau * mode, add=phase), mul=level)
         fade = Clip((limit - pitch) / (0.04 * module.sr), min=0, max=1, mul=radiated)
         modes.append(ComplexRes(excitation, freq=Clip(pitch, min=1, max=limit), decay=duration, mul=fade))
     return Mix(modes, voices=len(signal), mul=0.18)
@@ -124,6 +154,8 @@ def process(module, model, *, multiband=False):
     from .audio import Clip, DCBlock, FourBand, Interp, Mix, Sig, Tanh
 
     dry = module.addSampler("snd")
+    if module._offline_fixed_values("mix") == (0,):
+        return Sig(dry, mul=module.env)
     module.reportPreparation("Building multiband resonators" if multiband else "Building resonator bank")
     if not multiband:
         wet = Tanh(DCBlock(model(module, dry, module.frequency)), mul=0.85)

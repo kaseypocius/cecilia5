@@ -60,8 +60,10 @@ class Module(BaseModule):
             if offline:
                 self._update_delay_table(frames)
 
-        self.delsrc = Delay(self.snd, delay=self.size*self.oneOverSr,
-                            maxdelay=(self.size + 4)*self.oneOverSr if offline else MAX_FFT_SIZE*self.oneOverSr)
+        wet_only = self._offline_fixed_values("mix") == (1,)
+        self.delsrc = (None if wet_only else
+                       Delay(self.snd, delay=self.size*self.oneOverSr,
+                             maxdelay=(self.size + 4)*self.oneOverSr if offline else MAX_FFT_SIZE*self.oneOverSr))
         if dry_only:
             self.fin = None
             self.fade = SigTo(value=1, time=.05, init=1)
@@ -83,8 +85,12 @@ class Module(BaseModule):
         self.dls = PVDelay(self.fin, self.dtab, self.feeds, maxdelay=capacity, mode=1)
         self.fout = PVSynth(self.dls, wintype=wintype, mul=self.env)
 
-        self.fade = SigTo(value=1, time=.05, init=1)
-        self.out = Interp(self.delsrc*self.env, self.fout, self.mix, mul=self.fade)
+        if wet_only:
+            self.fade = None
+            self.out = self.fout
+        else:
+            self.fade = SigTo(value=1, time=.05, init=1)
+            self.out = Interp(self.delsrc*self.env, self.fout, self.mix, mul=self.fade)
 
     def _update_delay_table(self, frames):
         if self.tabscl is not None:
@@ -98,26 +104,31 @@ class Module(BaseModule):
         if self.fin is None:
             return
         self.size = int(value)
-        self.fade.value = 0
-        time.sleep(.05)
-        self.delsrc.delay = self.size*self.oneOverSr
+        if self.fade is not None:
+            self.fade.value = 0
+            time.sleep(.05)
+        if self.delsrc is not None:
+            self.delsrc.delay = self.size*self.oneOverSr
         self.fin.size = self.size
         frames = int(self.maxd.get() * self.sr / (self.size / self.olaps))
         self._update_delay_table(frames)
-        time.sleep(.05)
-        self.fade.value = 1
+        if self.fade is not None:
+            time.sleep(.05)
+            self.fade.value = 1
 
     def overlaps(self, index, value):
         if self.fin is None:
             return
         self.olaps = int(value)
-        self.fade.value = 0
-        time.sleep(.05)
+        if self.fade is not None:
+            self.fade.value = 0
+            time.sleep(.05)
         self.fin.overlaps = self.olaps
         frames = int(self.maxd.get() * self.sr / (self.size / self.olaps))
         self._update_delay_table(frames)
-        time.sleep(.05)
-        self.fade.value = 1
+        if self.fade is not None:
+            time.sleep(.05)
+            self.fade.value = 1
 
     def wtype(self, index, value):
         if self.fin is not None:

@@ -94,28 +94,52 @@ class Module(MosaiqueSource.SpectralInputs, BaseModule):
         self.oneOverSr = 1.0 / self.sr
         routing = self.routing_index
 
-        self.delsrc = Delay(self.snd, delay=size*self.oneOverSr,
-                            maxdelay=self._offline_fft_delay_cap(size))
+        offline = os.environ.get("CECILIA_OFFLINE_WORKER") == "1"
+        mix_fixed = self._offline_fixed_values("mix")
+        dry_only = mix_fixed == (0,)
+        wet_only = mix_fixed == (1,)
+        self.delsrc = (None if wet_only else
+                       Delay(self.snd, delay=size*self.oneOverSr,
+                             maxdelay=self._offline_fft_delay_cap(size)))
+        if dry_only:
+            self.fin = self.tr1 = self.tr2 = self.fout = self.fade = None
+            self.out = Sig(self.delsrc * 0.5, mul=self.env)
+            return
 
         self.reportPreparation(f"Setting up {size:,}-sample FFT")
         self.fin = PVAnal(self.snd, size=size, overlaps=olaps, wintype=wintype)
         # pyo compounds spread per bin. Scale it to the same frequency range
         # at larger sizes so the phase doesn't need millions of wraps.
         self.spread_scale = Sig(min(1.0, SPREAD_REFERENCE_SIZE / size))
-        
-        self.tr1 = PVAmpMod(self.fin, basefreq=self.amfreq, spread=self.amspread*self.spread_scale,
-                            shape=self.ampmodshape_index)
-        self.tr2 = PVFreqMod(self.tr1, basefreq=self.fmfreq, spread=self.fmspread*self.spread_scale,
-                             depth=self.fmdepth, shape=self.freqmodshape_index)
 
-        self.fout = PVSynth(self.tr2, wintype=wintype)
+        if offline and routing == 0:
+            self.tr1 = PVAmpMod(self.fin, basefreq=self.amfreq, spread=self.amspread*self.spread_scale,
+                                shape=self.ampmodshape_index)
+            self.tr2 = None
+            self.fout = PVSynth(self.tr1, wintype=wintype)
+        elif offline and routing == 1:
+            self.tr1 = None
+            self.tr2 = PVFreqMod(self.fin, basefreq=self.fmfreq, spread=self.fmspread*self.spread_scale,
+                                 depth=self.fmdepth, shape=self.freqmodshape_index)
+            self.fout = PVSynth(self.tr2, wintype=wintype)
+        else:
+            self.tr1 = PVAmpMod(self.fin, basefreq=self.amfreq, spread=self.amspread*self.spread_scale,
+                                shape=self.ampmodshape_index)
+            self.tr2 = PVFreqMod(self.tr1, basefreq=self.fmfreq, spread=self.fmspread*self.spread_scale,
+                                 depth=self.fmdepth, shape=self.freqmodshape_index)
+            self.fout = PVSynth(self.tr2, wintype=wintype)
+            self.setRouting(routing)
 
-        self.fade = SigTo(value=1, time=.05, init=1)
-        self.out = Interp(self.delsrc*0.5, self.fout*0.4, self.mix, mul=self.fade*self.env)
-
-        self.setRouting(routing)
+        if wet_only:
+            self.fade = None
+            self.out = Sig(self.fout * 0.4, mul=self.env)
+        else:
+            self.fade = SigTo(value=1, time=.05, init=1)
+            self.out = Interp(self.delsrc*0.5, self.fout*0.4, self.mix, mul=self.fade*self.env)
     
     def setRouting(self, x):
+        if self.tr1 is None or self.tr2 is None:
+            return
         if x == 0:
             self.tr1.input = self.fin
             self.fout.input = self.tr1
@@ -137,40 +161,53 @@ class Module(MosaiqueSource.SpectralInputs, BaseModule):
         self.setRouting(index)
 
     def ampmodshape(self, index, value):
-        self.tr1.shape = index
+        if self.tr1 is not None:
+            self.tr1.shape = index
 
     def freqmodshape(self, index, value):
-        self.tr2.shape = index
+        if self.tr2 is not None:
+            self.tr2.shape = index
 
     def reset(self, value):
         if value:
-            if self.tr1.isPlaying():
+            if self.tr1 is not None and self.tr1.isPlaying():
                 self.tr1.reset()
-            if self.tr2.isPlaying():
+            if self.tr2 is not None and self.tr2.isPlaying():
                 self.tr2.reset()
 
     @MosaiqueSource.guard_fft_resize
     def fftsize(self, index, value):
+        if self.fin is None:
+            return
         newsize = int(value)
-        self.fade.value = 0
-        time.sleep(.05)
-        self.delsrc.delay = newsize*self.oneOverSr
+        if self.fade is not None:
+            self.fade.value = 0
+            time.sleep(.05)
+        if self.delsrc is not None:
+            self.delsrc.delay = newsize*self.oneOverSr
         self.spread_scale.value = min(1.0, SPREAD_REFERENCE_SIZE / max(self.fin.size, newsize))
         self.fin.size = newsize
         self.spread_scale.value = min(1.0, SPREAD_REFERENCE_SIZE / newsize)
-        time.sleep(.05)
-        self.fade.value = 1
+        if self.fade is not None:
+            time.sleep(.05)
+            self.fade.value = 1
 
     @MosaiqueSource.guard_fft_resize
     def overlaps(self, index, value):
+        if self.fin is None:
+            return
         olaps = int(value)
-        self.fade.value = 0
-        time.sleep(.05)
+        if self.fade is not None:
+            self.fade.value = 0
+            time.sleep(.05)
         self.fin.overlaps = olaps
-        time.sleep(.05)
-        self.fade.value = 1
+        if self.fade is not None:
+            time.sleep(.05)
+            self.fade.value = 1
 
     def wtype(self, index, value):
+        if self.fin is None:
+            return
         self.fin.wintype = index
         self.fout.wintype = index
 

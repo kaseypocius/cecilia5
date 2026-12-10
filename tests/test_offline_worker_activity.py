@@ -224,14 +224,20 @@ class WorkerActivityTests(unittest.TestCase):
         self.assertTrue(done.wait(3))
         self.assertEqual(job.status, 'Cancelled')
 
-    def test_existing_destination_keeps_stitch_order(self):
+    def test_existing_destination_stitches_concurrently_and_preserves_previous_on_cancel(self):
         control, manager, job, events, done, _ = self.start_controlled('chunks', 'stitch', tap=True, existing=True)
-        self.assertFalse(self.wait_for(lambda: any(
-            w.get('active') and w.get('detail') == 'Stitching module stem'
-            for _, ev in events for w in ev['workers'])))
+
+        def concurrent_stitches():
+            return any({w.get('detail') for w in ev['workers'] if w.get('active')} >=
+                       {'Stitching master', 'Stitching module stem'} for _, ev in events)
+
+        self.assertTrue(self.wait_for(concurrent_stitches))
         manager.cancel()
         self.assertTrue(done.wait(3))
+        self.assertEqual(job.status, 'Cancelled')
         self.assertEqual(Path(job.module_outputs['a']).read_bytes(), b'previous audio')
+        # Case-insensitive/aliased output paths must still refuse parallel stitching.
+        self.assertFalse(engine._distinct_outputs([job.output_path, job.output_path.upper()]))
 
     def test_mix_phase_reports_active_worker(self):
         control, _, job, events, done, _ = self.start_controlled('branches', 'mix_branches')

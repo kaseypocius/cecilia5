@@ -3,7 +3,7 @@
 from bisect import bisect_left
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from heapq import nsmallest
+from heapq import heappush, heapreplace, nsmallest
 import json
 from math import isfinite, sqrt
 from operator import index as integer_index
@@ -19,6 +19,8 @@ MATCH_BLOCK_SIZE = 16384
 PARALLEL_WARP_MIN_SLICES = 65536
 MAX_HEADER_PROBE_WORKERS = 4
 PARALLEL_HEADER_PROBE_MIN_FILES = 64
+SPATIAL_INDEX_MIN_SLICES = 512
+_SPATIAL_LEAF_SIZE = 128
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,6 +55,115 @@ def _uniform_ranks(axis, order=None):
     return warped
 
 
+class _SpatialIndex:
+    """Flat 3D AABB/KD-tree with exact IEEE-754 strict-inequality pruning."""
+
+    __slots__ = ('coords', 'orig_indices', 'nodes')
+
+    def __init__(self, coords):
+        n = len(coords)
+        order = np.arange(n, dtype=np.int32)
+        nodes = []
+
+        def build(lo, hi):
+            node_idx = len(nodes)
+            sub = coords[order[lo:hi]]
+            mins = sub.min(axis=0)
+            maxs = sub.max(axis=0)
+            mn0, mn1, mn2 = float(mins[0]), float(mins[1]), float(mins[2])
+            mx0, mx1, mx2 = float(maxs[0]), float(maxs[1]), float(maxs[2])
+            if hi - lo <= _SPATIAL_LEAF_SIZE:
+                nodes.append((True, lo, hi))
+                return node_idx, mn0, mx0, mn1, mx1, mn2, mx2
+            span0, span1, span2 = mx0 - mn0, mx1 - mn1, mx2 - mn2
+            if span0 >= span1 and span0 >= span2:
+                axis, span = 0, span0
+            elif span1 >= span2:
+                axis, span = 1, span1
+            else:
+                axis, span = 2, span2
+            if span <= 0.0:
+                nodes.append((True, lo, hi))
+                return node_idx, mn0, mx0, mn1, mx1, mn2, mx2
+            mid = (lo + hi) // 2
+            part = np.argpartition(sub[:, axis], mid - lo)
+            order[lo:hi] = order[lo:hi][part]
+            nodes.append(None)
+            l_idx, l_mn0, l_mx0, l_mn1, l_mx1, l_mn2, l_mx2 = build(lo, mid)
+            r_idx, r_mn0, r_mx0, r_mn1, r_mx1, r_mn2, r_mx2 = build(mid, hi)
+            nodes[node_idx] = (
+                False, l_idx, r_idx,
+                l_mn0, l_mx0, l_mn1, l_mx1, l_mn2, l_mx2,
+                r_mn0, r_mx0, r_mn1, r_mx1, r_mn2, r_mx2,
+            )
+            return node_idx, mn0, mx0, mn1, mx1, mn2, mx2
+
+        build(0, n)
+        self.coords = np.ascontiguousarray(coords[order], dtype=np.float64)
+        self.orig_indices = order
+        self.nodes = nodes
+
+    def query(self, point, k):
+        px, py, pz = float(point[0]), float(point[1]), float(point[2])
+        coords = self.coords
+        orig = self.orig_indices
+        nodes = self.nodes
+        best = []
+        stack = [(0.0, 0)]
+        while stack:
+            node_d2, node_idx = stack.pop()
+            if len(best) == k and node_d2 > -best[0][0] * (1.0 + 1e-12):
+                continue
+            node = nodes[node_idx]
+            if node[0]:
+                _, lo, hi = node
+                offsets = coords[lo:hi] - point
+                d2s = np.einsum('ij,ij->i', offsets, offsets)
+                if len(best) == k:
+                    limit = -best[0][0]
+                    cand = np.flatnonzero(d2s <= limit)
+                    if cand.size:
+                        for c in cand.tolist():
+                            key = (-float(d2s[c]), -int(orig[lo + c]))
+                            if key > best[0]:
+                                heapreplace(best, key)
+                else:
+                    d2_list = d2s.tolist()
+                    orig_list = orig[lo:hi].tolist()
+                    for d2_val, oidx in zip(d2_list, orig_list):
+                        key = (-d2_val, -oidx)
+                        if len(best) < k:
+                            heappush(best, key)
+                        elif key > best[0]:
+                            heapreplace(best, key)
+            else:
+                (_, l_idx, r_idx,
+                 l_mn0, l_mx0, l_mn1, l_mx1, l_mn2, l_mx2,
+                 r_mn0, r_mx0, r_mn1, r_mx1, r_mn2, r_mx2) = node
+                dx = l_mn0 - px if px < l_mn0 else (px - l_mx0 if px > l_mx0 else 0.0)
+                dy = l_mn1 - py if py < l_mn1 else (py - l_mx1 if py > l_mx1 else 0.0)
+                dz = l_mn2 - pz if pz < l_mn2 else (pz - l_mx2 if pz > l_mx2 else 0.0)
+                ld2 = dx * dx + dy * dy + dz * dz
+                dx = r_mn0 - px if px < r_mn0 else (px - r_mx0 if px > r_mx0 else 0.0)
+                dy = r_mn1 - py if py < r_mn1 else (py - r_mx1 if py > r_mx1 else 0.0)
+                dz = r_mn2 - pz if pz < r_mn2 else (pz - r_mx2 if pz > r_mx2 else 0.0)
+                rd2 = dx * dx + dy * dy + dz * dz
+                full = len(best) == k
+                prune_lim = -best[0][0] * (1.0 + 1e-12) if full else 0.0
+                if ld2 <= rd2:
+                    if not full or rd2 <= prune_lim:
+                        stack.append((rd2, r_idx))
+                    if not full or ld2 <= prune_lim:
+                        stack.append((ld2, l_idx))
+                else:
+                    if not full or ld2 <= prune_lim:
+                        stack.append((ld2, l_idx))
+                    if not full or rd2 <= prune_lim:
+                        stack.append((rd2, r_idx))
+        best.sort(reverse=True)
+        return [(-neg_d2, -neg_idx) for neg_d2, neg_idx in best]
+
+
 class Corpus:
     """One stable index of playable slices from an exported 3D point cloud."""
 
@@ -72,6 +183,7 @@ class Corpus:
             dtype=np.float64, count=n * 3,
         ).reshape(n, 3)
         self._warped_xyz = None
+        self._spatial_indexes = {}
         self._groups = np.fromiter((item.corpus_id for item in self.slices), dtype=np.int32, count=n)
         self.corpus_ids = tuple(sorted({item.corpus_id for item in self.slices}))
         self.bounds = tuple(tuple(axis.tolist()) for axis in (self._xyz.min(axis=0), self._xyz.max(axis=0)))
@@ -104,6 +216,25 @@ class Corpus:
                 return item
         return None
 
+    def _spatial_index(self, warp_key):
+        index = self._spatial_indexes.get(warp_key)
+        if index is None:
+            if not any(warp_key):
+                coords = self._xyz
+            elif all(warp_key):
+                coords = self.prepare_warp()
+            else:
+                warped = self.prepare_warp()
+                coords = np.where(warp_key, warped, self._xyz)
+            index = _SpatialIndex(coords)
+            self._spatial_indexes[warp_key] = index
+        return index
+
+    def prepare_spatial_index(self, warp_axes=(False, False, False)):
+        if len(self.slices) >= SPATIAL_INDEX_MIN_SLICES:
+            warp_key = (bool(warp_axes[0]), bool(warp_axes[1]), bool(warp_axes[2]))
+            self._spatial_index(warp_key)
+
     def nearest(self, xyz, k=1, corpora=None, *, warp_axes=(False, False, False)):
         """Return nearest matches with optional rank spacing on each XYZ axis."""
         point = np.asarray(xyz, dtype=np.float64)
@@ -120,16 +251,18 @@ class Corpus:
             return ()
         if groups is not None and set(groups) >= set(self.corpus_ids):
             groups = None
-        warped = any(warp_axes)
+        warp_key = (bool(warp_axes[0]), bool(warp_axes[1]), bool(warp_axes[2]))
+        if groups is None and len(self.slices) >= SPATIAL_INDEX_MIN_SLICES and count < len(self.slices):
+            matches = self._spatial_index(warp_key).query(point, count)
+            return tuple((self.slices[index], sqrt(distance)) for distance, index in matches)
+
+        warped = any(warp_key)
+        all_warped = all(warp_key)
         warped_xyz = self.prepare_warp() if warped else None
 
         def candidates():
             for start in range(0, len(self.slices), MATCH_BLOCK_SIZE):
                 stop = min(start + MATCH_BLOCK_SIZE, len(self.slices))
-                offsets = self._xyz[start:stop] - point
-                if warped:
-                    np.subtract(warped_xyz[start:stop], point, out=offsets, where=warp_axes)
-                squared = np.einsum('ij,ij->i', offsets, offsets)
                 indices = None
                 if groups is not None:
                     block_groups = self._groups[start:stop]
@@ -137,7 +270,21 @@ class Corpus:
                     indices = np.flatnonzero(mask)
                     if not len(indices):
                         continue
-                    squared = squared[indices]
+                    rows = start + indices
+                    if all_warped:
+                        offsets = warped_xyz[rows] - point
+                    else:
+                        offsets = self._xyz[rows] - point
+                        if warped:
+                            np.subtract(warped_xyz[rows], point, out=offsets, where=warp_key)
+                else:
+                    if all_warped:
+                        offsets = warped_xyz[start:stop] - point
+                    else:
+                        offsets = self._xyz[start:stop] - point
+                        if warped:
+                            np.subtract(warped_xyz[start:stop], point, out=offsets, where=warp_key)
+                squared = np.einsum('ij,ij->i', offsets, offsets)
                 if count == 1:
                     closest = (int(squared.argmin()),)
                 elif count < len(squared):

@@ -193,6 +193,29 @@ class MosaiqueWarpTests(unittest.TestCase):
                 with self.subTest(point=point, k=k, groups=groups, axes=axes):
                     self.assertEqual(corpus.nearest(point, k, groups, warp_axes=axes), matches)
 
+    def test_spatial_index_matches_brute_force_with_ties_and_warps(self):
+        import numpy as np
+        from Resources import MosaiqueCorpus
+
+        rng = np.random.default_rng(99)
+        xyz = rng.uniform(-1, 1, (1024, 3))
+        xyz[:40] = [0.25, -0.5, 0.1]  # heavy exact-tie cluster
+        entries = [MosaiqueCorpus.Slice(1, i + 1, 'source.wav', i, 1, RATE, 1, tuple(xyz[i].tolist()))
+                   for i in range(len(xyz))]
+        corpus = MosaiqueCorpus.Corpus(entries, {})
+        queries = [
+            ((0.25, -0.5, 0.1), 16, (False, False, False)),
+            ((0.0, 0.0, 0.0), 1, (False, False, False)),
+            ((-0.8, 0.7, -0.3), 8, (True, False, True)),
+            ((0.9, -0.9, 0.9), 12, (True, True, True)),
+        ]
+        for pt, k, axes in queries:
+            with self.subTest(point=pt, k=k, axes=axes):
+                indexed = corpus.nearest(pt, k, warp_axes=axes)
+                with patch.object(MosaiqueCorpus, 'SPATIAL_INDEX_MIN_SLICES', 10**9):
+                    brute = corpus.nearest(pt, k, warp_axes=axes)
+                self.assertEqual(indexed, brute)
+
 
 @unittest.skipUnless(DSP_AVAILABLE, 'Requires native Cecilia audio fixtures')
 class MosaiqueCorpusBuilderTests(unittest.TestCase):

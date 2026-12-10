@@ -102,18 +102,21 @@ class AudioReader:
             raise OSError(f'Could not seek to audio frame {frame}')
         self.position = result
 
-    def read(self, frames):
+    def read(self, frames, *, out=None):
         frames = min(int(frames), self.info.frames - self.position)
         if frames < 0:
             raise ValueError('Invalid audio read range')
-        result = np.empty((frames, self.info.channels), dtype=np.float64)
+        if out is not None:
+            result = out[:frames]
+        else:
+            result = np.empty((frames, self.info.channels), dtype=np.float64)
         count = self.lib.sf_readf_double(self.handle, result.ctypes.data_as(ctypes.POINTER(ctypes.c_double)), frames)
         if count != frames:
             raise OSError(f'Incomplete audio read: expected {frames}, got {count}')
         self.position += count
         return result
 
-    def blocks(self, start=0, frames=None, *, max_block_frames=None):
+    def blocks(self, start=0, frames=None, *, max_block_frames=None, reuse_buffer=False):
         self.seek(start)
         remaining = self.info.frames-start if frames is None else int(frames)
         if remaining < 0 or start+remaining > self.info.frames:
@@ -121,9 +124,11 @@ class AudioReader:
         block_frames = self.block_frames
         if max_block_frames is not None:
             block_frames = min(block_frames, max(1, int(max_block_frames)))
+        buf = (np.empty((min(remaining, block_frames), self.info.channels), dtype=np.float64)
+               if reuse_buffer and remaining > 0 else None)
         while remaining:
             count = min(remaining, block_frames)
-            yield self.read(count)
+            yield self.read(count, out=buf)
             remaining -= count
 
     def close(self):
@@ -153,6 +158,9 @@ class AudioWriter:
         self.scale = 2**(self.bits-1) if self.bits else None
         self.clip_max = 1.0 - 2.0**(1-self.bits) if self.bits else None
         self.wav = None
+        self._pcm_buf = None
+        self._pcm_int = None
+        self._pcm_pack = None
         if (self.format & 0x0fff0000) == 0x010000 and self.bits:
             self.handle = None
             size = self.frames * self.channels * (self.bits // 8)
@@ -174,21 +182,48 @@ class AudioWriter:
         data = np.ascontiguousarray(samples, dtype=np.float64)
         if data.ndim != 2 or data.shape[1] != self.channels:
             raise ValueError('Invalid channel shape or non-finite audio samples')
-        if data.size and not (math.isfinite(float(data.min())) and math.isfinite(float(data.max()))):
-            raise ValueError('Invalid channel shape or non-finite audio samples')
+        if data.size:
+            lo = float(data.min())
+            hi = float(data.max())
+            if not (math.isfinite(lo) and math.isfinite(hi)):
+                raise ValueError('Invalid channel shape or non-finite audio samples')
+        else:
+            lo = hi = 0.0
         if self.wav is not None:
+            n = len(data)
+            if not n:
+                return
             scale = self.scale
-            integers = np.clip(np.rint(data*scale),-scale,scale-1).astype('<i4')
+            if self._pcm_buf is None or len(self._pcm_buf) < n:
+                self._pcm_buf = np.empty((n, self.channels), dtype=np.float64)
+            buf = self._pcm_buf[:n]
+            np.multiply(data, scale, out=buf)
+            np.rint(buf, out=buf)
+            np.clip(buf, -scale, scale - 1, out=buf)
             if self.bits == 16:
-                raw = integers.astype('<i2').tobytes()
+                if self._pcm_int is None or len(self._pcm_int) < n:
+                    self._pcm_int = np.empty((n, self.channels), dtype='<i2')
+                ints = self._pcm_int[:n]
+                np.copyto(ints, buf, casting='unsafe')
+                self.wav.write(memoryview(ints).cast('B'))
             elif self.bits == 24:
-                raw = integers.view(np.uint8).reshape(-1,4)[:,:3].tobytes()
+                if self._pcm_int is None or len(self._pcm_int) < n:
+                    self._pcm_int = np.empty((n, self.channels), dtype='<i4')
+                    self._pcm_pack = np.empty((n * self.channels, 3), dtype=np.uint8)
+                ints = self._pcm_int[:n]
+                np.copyto(ints, buf, casting='unsafe')
+                packed = self._pcm_pack[:n * self.channels]
+                packed[:] = ints.view(np.uint8).reshape(-1, 4)[:, :3]
+                self.wav.write(memoryview(packed).cast('B'))
             else:
-                raw = integers.tobytes()
-            self.wav.write(raw)
-            self.written += len(data)
+                if self._pcm_int is None or len(self._pcm_int) < n:
+                    self._pcm_int = np.empty((n, self.channels), dtype='<i4')
+                ints = self._pcm_int[:n]
+                np.copyto(ints, buf, casting='unsafe')
+                self.wav.write(memoryview(ints).cast('B'))
+            self.written += n
             return
-        if self.bits:
+        if self.bits and data.size and (lo < -1.0 or hi > self.clip_max):
             data = np.clip(data, -1.0, self.clip_max)
         count = self.lib.sf_writef_double(self.handle, data.ctypes.data_as(ctypes.POINTER(ctypes.c_double)), len(data))
         if count != len(data):
@@ -264,10 +299,15 @@ def audio_peak(path, *, progress=None):
     with AudioReader(path) as source:
         if progress is not None:
             progress(0.0)
-        for block in source.blocks():
-            if not np.isfinite(block).all():
-                raise ValueError('Non-finite audio samples')
-            peak = max(peak, float(np.max(np.abs(block))))
+        for block in source.blocks(reuse_buffer=True):
+            if block.size:
+                lo = float(block.min())
+                hi = float(block.max())
+                if not (math.isfinite(lo) and math.isfinite(hi)):
+                    raise ValueError('Non-finite audio samples')
+                blk_peak = -lo if -lo > hi else hi
+                if blk_peak > peak:
+                    peak = blk_peak
             if progress is not None:
                 progress(source.position / source.info.frames)
     return peak
