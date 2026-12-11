@@ -3,11 +3,16 @@
 from collections import defaultdict, deque
 from concurrent.futures import ThreadPoolExecutor
 from itertools import groupby
+import hashlib
+import json
 import math
+import os
+import struct
 
 import numpy as np
 
 from .AudioFileIO import AudioReader, BLOCK_SAMPLES
+from .PrepCache import cached_file, cached_npy, file_signature, get_prep_cache_dir
 from .RenderMemory import preparation_workers
 from .constants import FFT_SIZES, MAX_FFT_SIZE
 
@@ -89,6 +94,29 @@ def _batch_harmonics(cycles, path, *, maximum=HARMONIC_BANDS[-1]):
 
 def read_bank(path, offset, frame_size, *, max_frames=MAX_FRAMES, progress=None):
     """Read the first channel of a file into a bank of harmonic spectra."""
+    if get_prep_cache_dir() is not None:
+        try:
+            sig = file_signature(path)
+        except OSError:
+            sig = None
+        if sig is not None:
+            key = ("wavetable_read_bank_v1", sig, float(offset), str(frame_size), int(max_frames))
+            est_bytes = int(max_frames) * (HARMONIC_BANDS[-1] + 1) * 16 + 4096
+            hit = [True]
+
+            def _compute():
+                hit[0] = False
+                return _read_bank_uncached(path, offset, frame_size, max_frames=max_frames, progress=progress)
+
+            on_wait = (lambda: progress(0.0)) if progress is not None else None
+            result = cached_npy(key, _compute, estimated_bytes=est_bytes, on_wait=on_wait)
+            if hit[0] and progress is not None:
+                progress(1.0)
+            return result
+    return _read_bank_uncached(path, offset, frame_size, max_frames=max_frames, progress=progress)
+
+
+def _read_bank_uncached(path, offset, frame_size, *, max_frames=MAX_FRAMES, progress=None):
     if progress is not None:
         progress(0.0)
     with AudioReader(path) as source:
@@ -448,59 +476,187 @@ class CorpusWavetableBank:
         for row, key in enumerate(ordered):
             self.rows.update((entry, row) for entry in groups[key])
 
-        page_specs = [ordered[i:i + CORPUS_PAGE_ROWS] for i in range(0, total_rows, CORPUS_PAGE_ROWS)]
-        cpu_count = preparation_workers()
-        avg_length = (sum(length for _, _, length in ordered) // total_rows) if total_rows else 0
-        unique_files = len({path for path, _, _ in ordered})
-        if len(page_specs) >= 4 and cpu_count > 1 and (avg_length >= 2048 or unique_files >= 4):
-            workers = min(MAX_WAVETABLE_WORKERS, len(page_specs), cpu_count)
-            max_in_flight = workers * 2
-            pending = deque()
-            spec_iter = iter(page_specs)
-            done_rows = 0
-            with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="Cecilia corpus wavetable") as pool:
-                while len(pending) < max_in_flight:
-                    keys = next(spec_iter, None)
-                    if keys is None:
-                        break
-                    pending.append((len(keys), pool.submit(_compute_corpus_page, keys, harmonic_dtype, sample_dtype)))
-                while pending:
-                    count, future = pending.popleft()
-                    raw_peak, band_arrays = future.result()
-                    next_keys = next(spec_iter, None)
-                    if next_keys is not None:
-                        pending.append((len(next_keys), pool.submit(_compute_corpus_page, next_keys, harmonic_dtype, sample_dtype)))
-                    page = _CorpusWavetablePage._from_arrays(count, module.sr, raw_peak, band_arrays)
-                    self.pages.append(page)
-                    self.page_peaks.append(page.peak)
-                    done_rows += count
-                    module.reportPreparation("Building corpus wavetables", done_rows / total_rows)
+        def _read_exact(fh, dst):
+            mv = memoryview(dst).cast("B")
+            total = len(mv)
+            pos = 0
+            while pos < total:
+                n = fh.readinto(mv[pos:])
+                if not n:
+                    raise EOFError("Truncated corpus wavetable cache entry")
+                pos += n
+
+        def _build_pages(tmp_path):
+            pages = []
+            page_peaks = []
+            meta_pages = []
+            cache_fh = None
+            if tmp_path is not None:
+                try:
+                    cache_fh = open(tmp_path, "wb")
+                except OSError:
+                    cache_fh = None
+
+            def _record_page(page):
+                nonlocal cache_fh
+                pages.append(page)
+                page_peaks.append(page.peak)
+                if cache_fh is not None:
+                    try:
+                        meta_pages.append((page.rows, float(page.peak), [int(cnt) for cnt, _ in page.tables]))
+                        for _, dt in page.tables:
+                            cache_fh.write(memoryview(np.asarray(dt._base_objs[0].getTableStream())).cast("B"))
+                    except OSError:
+                        try:
+                            cache_fh.close()
+                        except OSError:
+                            pass
+                        cache_fh = None
+                        if tmp_path is not None and os.path.exists(tmp_path):
+                            try:
+                                os.remove(tmp_path)
+                            except OSError:
+                                pass
+
+            try:
+                page_specs = [ordered[i:i + CORPUS_PAGE_ROWS] for i in range(0, total_rows, CORPUS_PAGE_ROWS)]
+                cpu_count = preparation_workers()
+                avg_length = (sum(length for _, _, length in ordered) // total_rows) if total_rows else 0
+                unique_files = len({path for path, _, _ in ordered})
+                if len(page_specs) >= 4 and cpu_count > 1 and (avg_length >= 2048 or unique_files >= 4):
+                    workers = min(MAX_WAVETABLE_WORKERS, len(page_specs), cpu_count)
+                    max_in_flight = workers * 2
+                    pending = deque()
+                    spec_iter = iter(page_specs)
+                    done_rows = 0
+                    with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="Cecilia corpus wavetable") as pool:
+                        while len(pending) < max_in_flight:
+                            keys = next(spec_iter, None)
+                            if keys is None:
+                                break
+                            pending.append((len(keys), pool.submit(_compute_corpus_page, keys, harmonic_dtype, sample_dtype)))
+                        while pending:
+                            count, future = pending.popleft()
+                            raw_peak, band_arrays = future.result()
+                            next_keys = next(spec_iter, None)
+                            if next_keys is not None:
+                                pending.append((len(next_keys), pool.submit(_compute_corpus_page, next_keys, harmonic_dtype, sample_dtype)))
+                            page = _CorpusWavetablePage._from_arrays(count, module.sr, raw_peak, band_arrays)
+                            _record_page(page)
+                            done_rows += count
+                            module.reportPreparation("Building corpus wavetables", done_rows / total_rows)
+                else:
+                    page_buf = np.zeros((CORPUS_PAGE_ROWS, HARMONIC_BANDS[-1] + 1), dtype=harmonic_dtype)
+                    page_fill = 0
+
+                    def flush_page():
+                        nonlocal page_fill
+                        if not page_fill:
+                            return
+                        page = _CorpusWavetablePage(page_buf[:page_fill], module.sr)
+                        _record_page(page)
+                        page_fill = 0
+
+                    for path, rows in groupby(enumerate(ordered), key=lambda item: item[1][0]):
+                        with AudioReader(path) as source:
+                            for row, key in rows:
+                                _, start, length = key
+                                spectrum = _cycle_harmonics(_read_cycle(source, start, length), path)
+                                page_buf[page_fill].fill(0)
+                                page_buf[page_fill, :len(spectrum)] = spectrum
+                                page_fill += 1
+                                if page_fill == CORPUS_PAGE_ROWS:
+                                    flush_page()
+                                module.reportPreparation("Building corpus wavetables", (row + 1) / total_rows)
+                    flush_page()
+                    del page_buf
+                if cache_fh is not None:
+                    try:
+                        footer = json.dumps({
+                            "dtype": np.dtype(sample_dtype).str,
+                            "width": TABLE_SIZE + 1,
+                            "pages": meta_pages,
+                        }, separators=(",", ":")).encode("utf-8")
+                        cache_fh.write(footer)
+                        cache_fh.write(struct.pack("<Q", len(footer)))
+                    except OSError:
+                        try:
+                            cache_fh.close()
+                        except OSError:
+                            pass
+                        cache_fh = None
+                        if tmp_path is not None and os.path.exists(tmp_path):
+                            try:
+                                os.remove(tmp_path)
+                            except OSError:
+                                pass
+            finally:
+                if cache_fh is not None:
+                    cache_fh.close()
+            return pages, page_peaks
+
+        def _load_pages(entry_path):
+            from .audio import DataTable
+
+            pages = []
+            page_peaks = []
+            width = TABLE_SIZE + 1
+            expected_dtype = np.dtype(sample_dtype).str
+            with open(entry_path, "rb") as fh:
+                fh.seek(-8, os.SEEK_END)
+                footer_len = struct.unpack("<Q", fh.read(8))[0]
+                fh.seek(-(8 + footer_len), os.SEEK_END)
+                meta = json.loads(fh.read(footer_len).decode("utf-8"))
+                if meta.get("dtype") != expected_dtype or meta.get("width") != width:
+                    raise ValueError("Incompatible corpus wavetable cache entry")
+                fh.seek(0)
+                done_rows = 0
+                for count, raw_peak, band_counts in meta["pages"]:
+                    page = _CorpusWavetablePage.__new__(_CorpusWavetablePage)
+                    page.sample_rate = module.sr
+                    page.rows = int(count)
+                    page.width = width
+                    page.size = page.rows * width
+                    page.peak = float(raw_peak)
+                    page.tables = []
+                    for band_cnt in band_counts:
+                        dt = DataTable(size=page.size)
+                        _read_exact(fh, np.asarray(dt._base_objs[0].getTableStream()))
+                        page.tables.append((int(band_cnt), dt))
+                    pages.append(page)
+                    page_peaks.append(page.peak)
+                    done_rows += page.rows
+                    if total_rows:
+                        module.reportPreparation("Building corpus wavetables", done_rows / total_rows)
+            return pages, page_peaks
+
+        if total_rows and get_prep_cache_dir() is not None:
+            try:
+                unique_sigs = [file_signature(p) for p in sorted({key[0] for key in ordered})]
+                row_hasher = hashlib.sha256()
+                for key in ordered:
+                    row_hasher.update(f"{key[0]}|{key[1]}|{key[2]}\n".encode("utf-8"))
+                cache_key = (
+                    "corpus_wavetable_bank_v1", str(frame_size), int(width_bytes),
+                    list(HARMONIC_BANDS), int(TABLE_SIZE), int(CORPUS_PAGE_ROWS),
+                    unique_sigs, row_hasher.hexdigest(),
+                )
+            except OSError:
+                cache_key = None
+            if cache_key is not None:
+                est_bytes = total_rows * len(HARMONIC_BANDS) * (TABLE_SIZE + 1) * width_bytes + 65536
+                self.pages, self.page_peaks = cached_file(
+                    cache_key, ".cwbank",
+                    load_fn=_load_pages,
+                    compute_and_save_fn=_build_pages,
+                    compute_only_fn=lambda: _build_pages(None),
+                    estimated_bytes=est_bytes,
+                    on_wait=lambda: module.reportPreparation("Waiting for shared corpus wavetables", 0.0),
+                )
+            else:
+                self.pages, self.page_peaks = _build_pages(None)
         else:
-            page_buf = np.zeros((CORPUS_PAGE_ROWS, HARMONIC_BANDS[-1] + 1), dtype=harmonic_dtype)
-            page_fill = 0
-
-            def flush_page():
-                nonlocal page_fill
-                if not page_fill:
-                    return
-                page = _CorpusWavetablePage(page_buf[:page_fill], module.sr)
-                self.pages.append(page)
-                self.page_peaks.append(page.peak)
-                page_fill = 0
-
-            for path, rows in groupby(enumerate(ordered), key=lambda item: item[1][0]):
-                with AudioReader(path) as source:
-                    for row, key in rows:
-                        _, start, length = key
-                        spectrum = _cycle_harmonics(_read_cycle(source, start, length), path)
-                        page_buf[page_fill].fill(0)
-                        page_buf[page_fill, :len(spectrum)] = spectrum
-                        page_fill += 1
-                        if page_fill == CORPUS_PAGE_ROWS:
-                            flush_page()
-                        module.reportPreparation("Building corpus wavetables", (row + 1) / total_rows)
-            flush_page()
-            del page_buf
+            self.pages, self.page_peaks = _build_pages(None)
         global_peak = max(self.page_peaks, default=0.0)
         self.page_gains = [p / global_peak if global_peak > 0.0 else 0.0 for p in self.page_peaks]
         self.selection = module.live_slices(corpus)

@@ -2,13 +2,16 @@
 
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
+import hashlib
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import numpy as np
 
 from .AudioFileIO import AudioReader, AudioWriter, BLOCK_SAMPLES
-from .RenderMemory import preparation_workers
+from .PrepCache import cached_file, file_signature, get_prep_cache_dir
+from .RenderMemory import preparation_workers, sample_width
 
 
 MAX_DECODE_WORKERS = 4
@@ -120,37 +123,96 @@ class CorpusBank:
         """Stream packed slice ranges directly into a native DataTable (1x RAM, zero temp disk I/O)."""
         if progress is not None:
             progress('Packing corpus audio', 0.0)
-        table = table_type(size=self.frames, chnls=self.channels)
-        views = [np.asarray(base.getTableStream()) for base in table._base_objs]
-        block_frames = max(1, BLOCK_SAMPLES // self.channels)
-        file_jobs = []
-        pos = 0
-        for source_path, segments in self._files.items():
-            file_jobs.append((source_path, segments, pos))
-            pos += sum(count + 2 * guard for _, count, guard in segments)
 
-        cpu_count = preparation_workers()
-        if len(file_jobs) >= 2 and cpu_count > 1:
-            workers = min(MAX_DECODE_WORKERS, len(file_jobs), cpu_count)
-            done_frames = 0
-            with ThreadPoolExecutor(max_workers=workers, thread_name_prefix='Cecilia corpus decode') as pool:
-                futures = [
-                    pool.submit(_fill_bank_file, views, self.channels, block_frames, src, segs, offset)
-                    for src, segs, offset in file_jobs
-                ]
-                for future in as_completed(futures):
-                    done_frames += future.result()
-                    if progress is not None and self.frames:
-                        progress('Packing corpus audio', done_frames / self.frames)
-        else:
-            on_prog = (lambda p: progress('Packing corpus audio', p / self.frames)) if (progress is not None and self.frames) else None
-            for src, segs, offset in file_jobs:
-                _fill_bank_file(views, self.channels, block_frames, src, segs, offset, on_progress=on_prog)
-        del views
-        if progress is not None:
-            progress('Packing corpus audio', 1.0)
-            progress(detail)
-        return table
+        def _build_and_save(tmp_path):
+            table = table_type(size=self.frames, chnls=self.channels)
+            views = [np.asarray(base.getTableStream()) for base in table._base_objs]
+            block_frames = max(1, BLOCK_SAMPLES // self.channels)
+            file_jobs = []
+            pos = 0
+            for source_path, segments in self._files.items():
+                file_jobs.append((source_path, segments, pos))
+                pos += sum(count + 2 * guard for _, count, guard in segments)
+
+            cpu_count = preparation_workers()
+            if len(file_jobs) >= 2 and cpu_count > 1:
+                workers = min(MAX_DECODE_WORKERS, len(file_jobs), cpu_count)
+                done_frames = 0
+                with ThreadPoolExecutor(max_workers=workers, thread_name_prefix='Cecilia corpus decode') as pool:
+                    futures = [
+                        pool.submit(_fill_bank_file, views, self.channels, block_frames, src, segs, offset)
+                        for src, segs, offset in file_jobs
+                    ]
+                    for future in as_completed(futures):
+                        done_frames += future.result()
+                        if progress is not None and self.frames:
+                            progress('Packing corpus audio', done_frames / self.frames)
+            else:
+                on_prog = (lambda p: progress('Packing corpus audio', p / self.frames)) if (progress is not None and self.frames) else None
+                for src, segs, offset in file_jobs:
+                    _fill_bank_file(views, self.channels, block_frames, src, segs, offset, on_progress=on_prog)
+            if tmp_path is not None:
+                try:
+                    with open(tmp_path, 'wb') as fh:
+                        for view in views:
+                            fh.write(memoryview(view).cast('B'))
+                except OSError:
+                    if os.path.exists(tmp_path):
+                        try:
+                            os.remove(tmp_path)
+                        except OSError:
+                            pass
+            del views
+            if progress is not None:
+                progress('Packing corpus audio', 1.0)
+                progress(detail)
+            return table
+
+        def _load_cached(entry_path):
+            table = table_type(size=self.frames, chnls=self.channels)
+            views = [np.asarray(base.getTableStream()) for base in table._base_objs]
+            with open(entry_path, 'rb') as fh:
+                for ch_idx, view in enumerate(views):
+                    mv = memoryview(view).cast('B')
+                    total = len(mv)
+                    pos = 0
+                    while pos < total:
+                        n = fh.readinto(mv[pos:])
+                        if not n:
+                            raise EOFError('Truncated corpus bank cache entry')
+                        pos += n
+                    if progress is not None:
+                        progress('Packing corpus audio', (ch_idx + 1) / max(1, len(views)))
+            del views
+            if progress is not None:
+                progress('Packing corpus audio', 1.0)
+                progress(detail)
+            return table
+
+        if self.frames > 0 and len(self._files) >= 2 and get_prep_cache_dir() is not None:
+            try:
+                width = sample_width()
+                hasher = hashlib.sha256()
+                sigs = []
+                for source_path, segments in self._files.items():
+                    sigs.append(file_signature(source_path))
+                    hasher.update(f'{source_path}:{segments}\n'.encode('utf-8'))
+                cache_key = ('corpus_bank_table_v1', int(self.frames), int(self.channels),
+                             int(width), sigs, hasher.hexdigest())
+            except OSError:
+                cache_key = None
+            if cache_key is not None:
+                est_bytes = int(self.frames) * int(self.channels) * int(width)
+                on_wait = (lambda: progress('Waiting for shared corpus audio', 0.0)) if progress is not None else None
+                return cached_file(
+                    cache_key, '.cbank',
+                    load_fn=_load_cached,
+                    compute_and_save_fn=_build_and_save,
+                    compute_only_fn=lambda: _build_and_save(None),
+                    estimated_bytes=est_bytes,
+                    on_wait=on_wait,
+                )
+        return _build_and_save(None)
 
 
 def load_audio_table(table_type, path, *, start=0, frames=None, progress=None, detail='Loading audio table'):

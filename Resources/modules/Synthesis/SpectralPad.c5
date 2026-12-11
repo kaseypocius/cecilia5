@@ -188,19 +188,56 @@ class Module(BaseModule):
         return np.flatnonzero(present) + 1, levels[present]
 
     def _compute_timbre_bands(self, spec, size, reference_bin, pitches, *, progress=None, active_bands=None):
-        profile = self._profile_from_spec(spec, progress=progress)
-        bandwidth = spec[1]
-        spectrum = pad_spectrum(size, reference_bin, *profile, bandwidth)
-        bins = np.arange(spectrum.shape[1])
-        waves = []
-        peak = 1e-12
-        for idx, note in enumerate(pitches):
-            cutoff = 0.46 * self.sr * reference_bin / note
-            taper = np.clip((cutoff - bins) / (0.08 * cutoff), 0, 1)
-            wave = np.fft.irfft(spectrum * taper, n=size, axis=1)
-            peak = max(peak, float(np.max(np.abs(wave))))
-            waves.append(wave if (active_bands is None or idx in active_bands) else None)
-        return waves, peak
+        from Resources.PrepCache import cached_npz, file_signature, get_prep_cache_dir
+
+        def _compute():
+            profile = self._profile_from_spec(spec, progress=progress)
+            bandwidth = spec[1]
+            spectrum = pad_spectrum(size, reference_bin, *profile, bandwidth)
+            bins = np.arange(spectrum.shape[1])
+            waves = []
+            peak = 1e-12
+            for idx, note in enumerate(pitches):
+                cutoff = 0.46 * self.sr * reference_bin / note
+                taper = np.clip((cutoff - bins) / (0.08 * cutoff), 0, 1)
+                wave = np.fft.irfft(spectrum * taper, n=size, axis=1)
+                peak = max(peak, float(np.max(np.abs(wave))))
+                waves.append(wave if (active_bands is None or idx in active_bands) else None)
+            return waves, peak
+
+        if get_prep_cache_dir() is not None:
+            timbre, bandwidth, path, offset, frame_size = spec
+            try:
+                sig = file_signature(path) if path else None
+            except OSError:
+                sig = None
+            if not path or sig is not None:
+                active_list = None if active_bands is None else sorted(active_bands)
+                key = ("spectral_pad_bands_v1", str(timbre), int(bandwidth), sig, float(offset),
+                       None if frame_size is None else str(frame_size), int(size), int(reference_bin),
+                       [float(p) for p in pitches], float(self.sr), active_list)
+                n_active = len(pitches) if active_bands is None else len(active_bands)
+                est_bytes = n_active * 2 * int(size) * 8 + 4096
+
+                def _pack(res):
+                    waves, peak = res
+                    arrays = {"peak": np.array(peak, dtype=np.float64)}
+                    for idx, wave in enumerate(waves):
+                        if wave is not None:
+                            arrays[f"w{idx}"] = wave
+                    return arrays
+
+                def _unpack(archive):
+                    peak = float(archive["peak"])
+                    waves = [archive[f"w{idx}"] if f"w{idx}" in archive else None
+                             for idx in range(len(pitches))]
+                    if progress is not None:
+                        progress(1.0)
+                    return waves, peak
+
+                return cached_npz(key, _compute, pack_fn=_pack, unpack_fn=_unpack,
+                                  estimated_bytes=est_bytes)
+        return _compute()
 
     def _build_timbre_readers(self, waves, peak, size, pitches, pitch, loop_rate, phases):
         scale = 0.9 / peak

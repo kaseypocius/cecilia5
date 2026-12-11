@@ -7,6 +7,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from .AudioFileIO import AudioReader, mono_centered_frames
+from .PrepCache import cached_npz, file_signature, get_prep_cache_dir
 from .RenderMemory import preparation_workers
 
 
@@ -131,6 +132,51 @@ def _analyze_chunk_stage2(spectra, chunk_tasks, size, audible_bands, audible, po
 
 def analyze_recording(path, offset, seconds, size, tracks, output_rate, *, frame_limit=None, progress=None):
     """Analyze a mono mixdown with a uniformly spaced grid at the source rate."""
+    if get_prep_cache_dir() is not None:
+        try:
+            sig = file_signature(path)
+        except OSError:
+            sig = None
+        if sig is not None:
+            est_bytes = (MAX_ANALYSIS_FRAMES * (tracks * 2 + 13) + 14) * 8 + 4096
+            key = ("sinusoidal_recording_v1", sig, float(offset), float(seconds),
+                   int(size), int(tracks), float(output_rate),
+                   None if frame_limit is None else int(frame_limit))
+
+            def _compute():
+                return _analyze_recording_uncached(
+                    path, offset, seconds, size, tracks, output_rate,
+                    frame_limit=frame_limit, progress=progress)
+
+            def _pack(res):
+                return {
+                    "frequencies": res.frequencies,
+                    "amplitudes": res.amplitudes,
+                    "noise_rms": res.noise_rms,
+                    "band_edges": res.band_edges,
+                    "duration": np.array(res.duration, dtype=np.float64),
+                }
+
+            def _unpack(archive):
+                if progress is not None:
+                    progress(1.0)
+                return SinusoidalAnalysis(
+                    archive["frequencies"],
+                    archive["amplitudes"],
+                    archive["noise_rms"],
+                    archive["band_edges"],
+                    float(archive["duration"]),
+                )
+
+            on_wait = (lambda: progress(0.0)) if progress is not None else None
+            return cached_npz(key, _compute, pack_fn=_pack, unpack_fn=_unpack,
+                              estimated_bytes=est_bytes, on_wait=on_wait)
+    return _analyze_recording_uncached(
+        path, offset, seconds, size, tracks, output_rate,
+        frame_limit=frame_limit, progress=progress)
+
+
+def _analyze_recording_uncached(path, offset, seconds, size, tracks, output_rate, *, frame_limit=None, progress=None):
     if progress is not None:
         progress(0.0)
     with AudioReader(path) as source:

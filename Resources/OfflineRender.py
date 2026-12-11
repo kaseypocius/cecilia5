@@ -42,6 +42,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import numpy as np
 
+from .PrepCache import prep_cache_scope
 from .RenderMemory import preparation_workers, preparation_worker_scope
 
 EVENT_PREFIX = "\x02CEC_OFFLINE:"
@@ -2280,7 +2281,9 @@ def worker_main(argv: Optional[List[str]] = None) -> int:
         res = None
         try:
             if cmd == "render":
-                with preparation_worker_scope(msg["spec"].get("preparation_workers", 1)):
+                with preparation_worker_scope(msg["spec"].get("preparation_workers", 1)), \
+                     prep_cache_scope(msg["spec"].get("prep_cache_dir"),
+                                      leader_workers=msg["spec"].get("prep_leader_workers", 1)):
                     res = worker.render_snapshot(msg["spec"])
                 emit(res)
             elif cmd == "stitch":
@@ -2832,6 +2835,7 @@ class OfflineRenderManager:
         normalization_steps = {}
         audio_started = None
         max_peak_db: Optional[float] = None
+        prep_cache_dir: Optional[str] = None
         state_lock = threading.Lock()
 
         def emit_overall():
@@ -2992,6 +2996,11 @@ class OfflineRenderManager:
             concurrent_jobs = total_jobs > 1 and num_threads > 1
             concurrent_renders = concurrent_jobs or (strategy != "single" and num_threads > 1)
             render_helpers = 1 if concurrent_renders else helper_workers
+            nonlocal prep_cache_dir
+            if total_jobs > 1 or strategy != "single":
+                with state_lock:
+                    if prep_cache_dir is None:
+                        prep_cache_dir = self._make_temp_dir()
 
             def submit_render(spec, fractions, index=0, part="", ceiling=0.98):
                 # Chunk and branch workers compile the same active graph.
@@ -3002,6 +3011,9 @@ class OfflineRenderManager:
                                                  + (render_helpers - 1) * WORKER_BASE_BYTES)
                 spec["memory_budget_bytes"] = memory_budget
                 spec["preparation_workers"] = render_helpers
+                if prep_cache_dir is not None:
+                    spec["prep_cache_dir"] = prep_cache_dir
+                    spec["prep_leader_workers"] = min(4, helper_workers)
                 return pool.submit_task(
                     "render", spec, self.cancel_event,
                     on_progress=lambda widx, ev: handle_render_progress(
