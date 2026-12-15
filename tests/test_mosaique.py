@@ -194,8 +194,9 @@ class MosaiqueWarpTests(unittest.TestCase):
                     self.assertEqual(corpus.nearest(point, k, groups, warp_axes=axes), matches)
 
     def test_spatial_index_matches_brute_force_with_ties_and_warps(self):
+        from itertools import product
         import numpy as np
-        from Resources import MosaiqueCorpus
+        from Resources import MosaiqueCorpus, MosaiqueSource
 
         rng = np.random.default_rng(99)
         xyz = rng.uniform(-1, 1, (1024, 3))
@@ -203,18 +204,36 @@ class MosaiqueWarpTests(unittest.TestCase):
         entries = [MosaiqueCorpus.Slice(1, i + 1, 'source.wav', i, 1, RATE, 1, tuple(xyz[i].tolist()))
                    for i in range(len(xyz))]
         corpus = MosaiqueCorpus.Corpus(entries, {})
-        queries = [
-            ((0.25, -0.5, 0.1), 16, (False, False, False)),
-            ((0.0, 0.0, 0.0), 1, (False, False, False)),
-            ((-0.8, 0.7, -0.3), 8, (True, False, True)),
-            ((0.9, -0.9, 0.9), 12, (True, True, True)),
-        ]
-        for pt, k, axes in queries:
-            with self.subTest(point=pt, k=k, axes=axes):
-                indexed = corpus.nearest(pt, k, warp_axes=axes)
-                with patch.object(MosaiqueCorpus, 'SPATIAL_INDEX_MIN_SLICES', 10**9):
-                    brute = corpus.nearest(pt, k, warp_axes=axes)
-                self.assertEqual(indexed, brute)
+        with patch.dict(os.environ, {'CECILIA_OFFLINE_WORKER': '0'}):
+            MosaiqueSource.prepare_warp_for_playback(corpus, (False, True, False))
+        self.assertIsNotNone(corpus._index)
+        queries = [((0.25, -0.5, 0.1), 16), ((0, 0, 0), 1), ((-0.8, 0.7, -0.3), 8),
+                   ((0.9, -0.9, 0.9), 12)]
+        with patch.object(MosaiqueCorpus, '_SpatialIndex', side_effect=AssertionError('live rebuild')), \
+             patch.object(type(corpus._index), 'query', wraps=corpus._index.query) as search:
+            for axes in product((False, True), repeat=3):
+                for pt, k in queries:
+                    with self.subTest(point=pt, k=k, axes=axes):
+                        indexed = corpus.nearest(pt, k, warp_axes=axes)
+                        with patch.object(MosaiqueCorpus, 'SPATIAL_INDEX_MIN_SLICES', 10**9):
+                            brute = corpus.nearest(pt, k, warp_axes=axes)
+                        self.assertEqual(indexed, brute)
+            self.assertEqual(search.call_count, 8 * len(queries))
+
+    def test_offline_search_defers_index_and_keeps_one_tree(self):
+        from Resources import MosaiqueCorpus as mc
+
+        corpus = mc.Corpus([mc.Slice(1, i, 'bank.wav', i, 1, RATE, 1, (i % 13, i / 8, 0))
+                            for i in range(mc.SPATIAL_INDEX_MIN_SLICES)], {})
+        for axes in ((False, False, False), (True, False, False)):
+            previous = corpus._index
+            for _ in range(mc._DIRECT_SEARCHES):
+                direct = corpus.nearest((0.1, 0.4, -1), 4, warp_axes=axes)
+                self.assertIs(corpus._index, previous)
+            self.assertEqual(corpus.nearest((0.1, 0.4, -1), 4, warp_axes=axes), direct)
+            self.assertIsNot(corpus._index, previous)
+            if not any(axes):
+                self.assertIsNone(corpus._warped_xyz)
 
 
 @unittest.skipUnless(DSP_AVAILABLE, 'Requires native Cecilia audio fixtures')

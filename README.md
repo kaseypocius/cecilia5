@@ -73,6 +73,7 @@ along with new synthesis, polyphony, spectral processing and offline-render feat
 - **Multithreading Acceleration Engine**:
   - Headless multiprocessing pool for offline rendering; throughput depends on the module, strategy and hardware.
   - 4 acceleration strategies: **Auto**, **Single-Pass**, **Parallel Branches**, and **Time Chunks** (with full-history replay and overlap crossfade curves).
+  - [Adaptive Auto rendering](OFFLINE_RENDER.md#how-auto-handles-long-bounces) can reuse one recording for all crossfades on large multichannel bounces and sessions with expensive setup.
   - Worker lanes show setup, rendering and export operations as they happen, with estimated time remaining and live meters during the render.
     [Render monitor](OFFLINE_RENDER.md#render-monitor)
   - Block-based export/normalization and RAM-aware worker limits, with an explicit UI note when memory reduces concurrency.

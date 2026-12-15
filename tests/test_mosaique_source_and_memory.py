@@ -504,6 +504,35 @@ class MosaiquePackingAndBudgetTests(unittest.TestCase):
             dt_slice_arr = np.column_stack([b._buf for b in dt_slice._base_objs])
             np.testing.assert_allclose(dt_slice_arr, slice_ref, atol=1e-7)
 
+    def test_batched_corpus_rows_match_scalar_fft_bytes_and_respect_block_limit(self):
+        rng = np.random.default_rng(122)
+        lengths = [2048] * 4 + [511] * 3 + [16384] * 4 + [1, 2, 65536, 65537]
+        with tempfile.TemporaryDirectory() as folder:
+            path = str(Path(folder) / 'bank.wav')
+            keys = []
+            start = 0
+            for length in lengths:
+                keys.append((path, start, length))
+                start += length + (17 if length == 511 else 0)
+            with AudioWriter(path, 48000, 6, start) as target:
+                target.write(rng.normal(0, .1, (start, 6)))
+            for dtype in (np.complex64, np.complex128):
+                with self.subTest(dtype=dtype), AudioReader(path) as source:
+                    expected = np.zeros((len(keys), Wavetable.HARMONIC_BANDS[-1] + 1), dtype=dtype)
+                    for i, (_, first, length) in enumerate(keys):
+                        cycle = Wavetable._read_cycle(source, first, length)
+                        spectrum = Wavetable._cycle_harmonics(cycle, path)
+                        expected[i, :len(spectrum)] = spectrum
+                    actual = np.full_like(expected, np.nan)
+                    with patch.object(source, 'read', wraps=source.read) as reads, \
+                         patch.object(Wavetable, '_batch_harmonics', wraps=Wavetable._batch_harmonics) as batches:
+                        Wavetable._read_corpus_harmonics(source, keys, actual)
+                    self.assertEqual(actual.tobytes(), expected.tobytes())
+                    self.assertEqual([c.args[0].shape for c in batches.call_args_list],
+                                     [(4, 2048), (3, 511), (4, 16384)])
+                    self.assertEqual(reads.call_args_list[0].args[0], 4 * 2048)
+                    self.assertTrue(all(c.args[0] <= source.block_frames for c in reads.call_args_list))
+
     def test_corpus_cycles_deduplicates_and_bounded_fft_matches_full(self):
         with tempfile.TemporaryDirectory(prefix="cec_ccyc_") as tmp:
             folder = Path(tmp)

@@ -2,7 +2,7 @@
 
 from collections import defaultdict, deque
 from concurrent.futures import ThreadPoolExecutor
-from itertools import groupby
+from itertools import groupby, islice
 import hashlib
 import json
 import math
@@ -22,8 +22,7 @@ WAVETABLE_BANK_CHOICES = ["Auto", "Built-in", "A Only", "B Only"]
 MAX_FRAMES = 512
 TABLE_SIZE = 1024
 HARMONIC_BANDS = (1, 8, 32, 128, 384)
-# Keep each native matrix page small (16 rows = 16k Python floats transiently)
-# so pymalloc/libmalloc arenas do not inflate RSS while filling pyo.NewMatrix.
+# Page boundaries determine the gain and the exact table positions used by pyo.
 CORPUS_PAGE_ROWS = 16
 MAX_WAVETABLE_WORKERS = 4
 BUILTIN_PARTIALS = (
@@ -374,17 +373,47 @@ def corpus_bank_bytes(rows, sample_width):
     return native + harmonics + scratch
 
 
+def _read_corpus_harmonics(source, keys, rows):
+    """Fill one file's rows in page order, batching only equal-length cycles."""
+    rows.fill(0)
+    first = 0
+    while first < len(keys):
+        path, start, length = keys[first]
+        # Bound FFT scratch per helper, including very long Single Cycle inputs.
+        limit = min(len(keys), first + max(1, MAX_FFT_SIZE // length))
+        end = first + 1
+        contiguous = True
+        while end < limit and keys[end][2] == length:
+            contiguous &= keys[end][1] == keys[end - 1][1] + length
+            end += 1
+        count = end - first
+        if count == 1:
+            spectrum = _cycle_harmonics(_read_cycle(source, start, length), path)
+            rows[first, :len(spectrum)] = spectrum
+        else:
+            if contiguous and count * length <= source.block_frames:
+                source.seek(start)
+                cycles = source.read(count * length)[:, 0].reshape(count, length)
+            else:
+                cycles = np.empty((count, length), dtype=np.float64)
+                for i in range(first, end):
+                    cycles[i - first] = _read_cycle(source, keys[i][1], length)
+            spectra = _batch_harmonics(cycles, path)
+            rows[first:end, :spectra.shape[1]] = spectra
+            del cycles, spectra
+        first = end
+
+
 def _compute_corpus_page(page_keys, harmonic_dtype, sample_dtype):
     """Read slices and compute normalized periodic band arrays for one corpus page."""
     count = len(page_keys)
-    harmonics = np.zeros((count, HARMONIC_BANDS[-1] + 1), dtype=harmonic_dtype)
+    harmonics = np.empty((count, HARMONIC_BANDS[-1] + 1), dtype=harmonic_dtype)
     idx = 0
     for path, items in groupby(page_keys, key=lambda key: key[0]):
         with AudioReader(path) as source:
-            for _, start, length in items:
-                spectrum = _cycle_harmonics(_read_cycle(source, start, length), path)
-                harmonics[idx, :len(spectrum)] = spectrum
-                idx += 1
+            keys = list(items)
+            _read_corpus_harmonics(source, keys, harmonics[idx:idx + len(keys)])
+            idx += len(keys)
     bands = tuple(sorted({min(band, harmonics.shape[1] - 1) for band in HARMONIC_BANDS}))
     top_waves = np.fft.irfft(harmonics[:, :bands[-1] + 1], n=TABLE_SIZE, axis=1)
     raw_peak = float(np.max(np.abs(top_waves)))
@@ -546,8 +575,9 @@ class CorpusWavetableBank:
                             done_rows += count
                             module.reportPreparation("Building corpus wavetables", done_rows / total_rows)
                 else:
-                    page_buf = np.zeros((CORPUS_PAGE_ROWS, HARMONIC_BANDS[-1] + 1), dtype=harmonic_dtype)
+                    page_buf = np.empty((CORPUS_PAGE_ROWS, HARMONIC_BANDS[-1] + 1), dtype=harmonic_dtype)
                     page_fill = 0
+                    done_rows = 0
 
                     def flush_page():
                         nonlocal page_fill
@@ -557,17 +587,15 @@ class CorpusWavetableBank:
                         _record_page(page)
                         page_fill = 0
 
-                    for path, rows in groupby(enumerate(ordered), key=lambda item: item[1][0]):
+                    for path, rows in groupby(ordered, key=lambda key: key[0]):
                         with AudioReader(path) as source:
-                            for row, key in rows:
-                                _, start, length = key
-                                spectrum = _cycle_harmonics(_read_cycle(source, start, length), path)
-                                page_buf[page_fill].fill(0)
-                                page_buf[page_fill, :len(spectrum)] = spectrum
-                                page_fill += 1
+                            while keys := list(islice(rows, CORPUS_PAGE_ROWS - page_fill)):
+                                _read_corpus_harmonics(source, keys, page_buf[page_fill:page_fill + len(keys)])
+                                page_fill += len(keys)
+                                done_rows += len(keys)
                                 if page_fill == CORPUS_PAGE_ROWS:
                                     flush_page()
-                                module.reportPreparation("Building corpus wavetables", (row + 1) / total_rows)
+                                module.reportPreparation("Building corpus wavetables", done_rows / total_rows)
                     flush_page()
                     del page_buf
                 if cache_fh is not None:

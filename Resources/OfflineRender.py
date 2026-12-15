@@ -165,6 +165,7 @@ PLUGIN_SPECS: Dict[str, List[Tuple[str, float, float, float, bool]]] = {
 
 ACCEL_MODES = ("auto", "single", "branches", "chunks")
 CROSSFADE_SHAPES = ("cosine", "equal_power")
+AUTO_SCRATCH_LIMIT = 64 * 1024**2  # 64 MiB per full-length float intermediate
 
 
 @dataclass
@@ -2017,7 +2018,9 @@ class _HeadlessRenderWorker:
         committed = False
         try:
             with ExitStack() as stack:
-                readers = [stack.enter_context(AudioReader(c["path"])) for c in chunks]
+                # Auto can point every window at the same full-length recording.
+                readers = {path: stack.enter_context(AudioReader(path))
+                           for path in dict.fromkeys(c["path"] for c in chunks)}
                 writer = stack.enter_context(AudioWriter(temporary, sr, nchnls, total_frames,
                                                          fileformat, sampletype))
                 block_frames = max(1, BLOCK_SAMPLES // nchnls)
@@ -2026,11 +2029,12 @@ class _HeadlessRenderWorker:
                     stop = min(total_frames, start + block_frames)
                     accum = accum_buf[:stop - start]
                     accum.fill(0.0)
-                    for idx, (cinfo, reader) in enumerate(zip(chunks, readers)):
+                    for idx, cinfo in enumerate(chunks):
                         a, b = int(cinfo["a_frame"]), int(cinfo["b_frame"])
                         lo, hi = max(start, a), min(stop, b)
                         if lo >= hi:
                             continue
+                        reader = readers[cinfo["path"]]
                         offset = int(cinfo["discard_frames"]) + lo-a
                         available = max(0, min(hi-lo, reader.info.frames-offset))
                         if not available:
@@ -2777,7 +2781,11 @@ class OfflineRenderManager:
                 except OSError:
                     pass
 
-    def _choose_single_strategy(self, job: RenderJob, num_jobs: int) -> str:
+    def _chunk_count(self, duration, workers):
+        crossfade = max(0.01, float(self.settings.crossfade))
+        return max(2, min(workers, int(duration / max(1.5, 2.0 * crossfade + 0.5))))
+
+    def _requested_strategy(self, job: RenderJob, num_jobs: int) -> str:
         """Select execution strategy for a job: 'single', 'branches', or 'chunks'."""
         threads = max(1, self.settings.num_threads)
         mode = self.settings.accel_mode
@@ -2816,6 +2824,46 @@ class OfflineRenderManager:
         if total_dur >= max(self.settings.chunk_min_dur, 4.0):
             return "chunks"
         return "single"
+
+    def _choose_single_strategy(self, job: RenderJob, num_jobs: int) -> str:
+        return self._render_plan(job, num_jobs)[0]
+
+    def _render_plan(self, job, num_jobs, *, workers=None):
+        """Return the DSP strategy and number of windows for the final mix."""
+        strategy = self._requested_strategy(job, num_jobs)
+        threads = max(1, self.settings.num_threads)
+        if workers is None:
+            workers = threads
+        auto = self.settings.accel_mode == "auto"
+        if auto and workers == 1 and not (job.export_stems or self.settings.export_stems):
+            return "single", 1
+        # Disjoint branches have their own mix order and gain staging.
+        if strategy != "chunks":
+            return strategy, 1
+
+        output = job.snapshot["output"]
+        duration = float(job.duration_override or output["totalTime"])
+        windows = self._chunk_count(duration, workers)
+        if not auto:
+            return strategy, windows
+
+        # Every replay processes the prefix from the origin. For k chunks
+        # the discarded prefixes alone sum to (k-1)/2 complete timelines.
+        offset = float(output.get("startOffset") or 0)
+        replay = (windows - 1) * (duration / 2 + offset + max(0.01, self.settings.crossfade) / 2)
+        channels = int(self.settings.nchnls or output["nchnls"])
+        scratch_bytes = round(duration * self.settings.sr) * channels * 4
+        memory_limited = workers < self._chunk_count(duration, threads)
+        if (num_jobs > 1 or job.module_outputs or replay >= duration
+                or scratch_bytes >= AUTO_SCRATCH_LIMIT or memory_limited):
+            return "single", windows
+        for module in job.snapshot.get("modules", ()):
+            path = os.fspath(module.get("module_path", "")).replace("\\", "/")
+            category = os.path.basename(os.path.dirname(path))
+            if category in ("Mosaique", "Spectral", "Synthesis") or os.path.basename(path) in (
+                    "UltimateGrainer.c5", "Convolve.c5", "ConvolutionReverb.c5"):
+                return "single", windows
+        return "chunks", windows
 
     def _run_coordinator(self, jobs: List[RenderJob]):
         t_start = time.perf_counter()
@@ -2953,10 +3001,7 @@ class OfflineRenderManager:
                 return
 
             j_t0 = time.perf_counter()
-            strategy = self._choose_single_strategy(job, total_jobs)
-            if (num_threads == 1 and self.settings.accel_mode == "auto"
-                    and not (job.export_stems or self.settings.export_stems)):
-                strategy = "single"
+            strategy, windows = plans[job_idx]
             total_dur = float(job.duration_override or job.snapshot["output"]["totalTime"])
             nchnls = int(self.settings.nchnls or job.snapshot["output"]["nchnls"])
             sr = int(self.settings.sr)
@@ -3036,7 +3081,7 @@ class OfflineRenderManager:
                 )
 
             try:
-                if strategy == "single":
+                if strategy == "single" and windows == 1:
                     spec = {
                         "job_id": job.job_id,
                         "snapshot": job.snapshot,
@@ -3130,42 +3175,46 @@ class OfflineRenderManager:
                     }
                     res = submit_output("mix_branches", mix_spec, "mixing", "Combining branches").result()
 
-                else:  # strategy == "chunks"
+                else:
+                    # The last full-history render contains every earlier window.
+                    # Auto can reuse it for each span. Keep the same float64
+                    # crossfades before encoding, even for identical inputs,
+                    # since skipping them changes PCM ties and float64 low bits.
+                    one_pass = strategy == "single"
                     xfade_s = max(0.01, float(self.settings.crossfade))
-                    max_k = max(2, min(num_threads, int(total_dur / max(1.5, 2.0 * xfade_s + 0.5))))
                     total_frames = max(1, int(round(total_dur * sr)))
                     half_xfade = int(round(0.5 * xfade_s * sr))
                     xfade_frames = 2 * half_xfade
 
                     tmp_dir = self._make_temp_dir()
                     chunk_meta = []
-                    sub_fracs = [0.0] * max_k
-
-                    chunk_futures = []
-                    c_snap = job.snapshot
-                    for k in range(max_k):
-                        s_k = int(round(k * total_frames / max_k))
-                        e_k = total_frames if k == max_k - 1 else int(round((k + 1) * total_frames / max_k))
+                    sources = [0] * windows if one_pass else range(windows)
+                    for k in range(windows):
+                        s_k = int(round(k * total_frames / windows))
+                        e_k = total_frames if k == windows - 1 else int(round((k + 1) * total_frames / windows))
                         a_k = 0 if k == 0 else max(0, s_k - half_xfade)
-                        b_k = total_frames if k == max_k - 1 else min(total_frames, e_k + half_xfade)
+                        b_k = total_frames if k == windows - 1 else min(total_frames, e_k + half_xfade)
                         # Replay the original timeline to reconstruct arbitrary DSP state.
                         # A bounded preroll cannot preserve feedback, convolution tails,
                         # oscillator phase, automation or stochastic module history.
-                        p_k = a_k
-                        c_path = os.path.join(tmp_dir, f"chunk_{k:03d}.wav")
                         chunk_meta.append({
-                            "path": c_path,
-                            "discard_frames": p_k,
+                            "path": os.path.join(tmp_dir, f"chunk_{sources[k]:03d}.wav"),
+                            "discard_frames": a_k,
                             "a_frame": a_k,
                             "b_frame": b_k,
                         })
+
+                    renders = chunk_meta[-1:] if one_pass else chunk_meta
+                    sub_fracs = [0.0] * len(renders)
+                    chunk_futures = []
+                    for k, span in enumerate(renders):
                         cspec = {
-                            "job_id": f"{job.job_id}_c{k}",
-                            "snapshot": c_snap,
-                            "output_path": c_path,
+                            "job_id": job.job_id if one_pass else f"{job.job_id}_c{k}",
+                            "snapshot": job.snapshot,
+                            "output_path": span["path"],
                             "duration_override": total_dur,
-                            "render_duration": b_k / float(sr),
-                            "discard_frames": p_k,
+                            "render_duration": span["b_frame"] / float(sr),
+                            "discard_frames": 0 if one_pass else span["discard_frames"],
                             "nchnls_override": nchnls,
                             "sr": sr,
                             "buffersize": buffersize,
@@ -3181,12 +3230,14 @@ class OfflineRenderManager:
                                 for mid in job.module_outputs
                             },
                         }
-                        fut = submit_render(cspec, sub_fracs, k, f"Chunk {k + 1}/{max_k}", ceiling=0.92)
+                        part = "" if one_pass else f"Chunk {k + 1}/{windows}"
+                        fut = submit_render(cspec, sub_fracs, k, part, ceiling=0.92)
                         chunk_futures.append(fut)
 
                     chunk_results = [fut.result() for fut in chunk_futures]
 
-                    job.status = "Stitching chunks"
+                    job.status = "Finalizing audio" if one_pass else "Stitching chunks"
+                    action = "Encoding" if one_pass else "Stitching"
                     notify_job(job_idx)
                     stitch_options = {
                         "sr": sr,
@@ -3201,17 +3252,17 @@ class OfflineRenderManager:
                     stitches = []
                     if job.master_output:
                         stitches.append((None, dict(stitch_options, job_id=job.job_id, chunks=chunk_meta,
-                                                    progress_detail="Stitching master", output_path=job.output_path)))
+                                                    progress_detail=f"{action} master", output_path=job.output_path)))
 
                     for mid, final_stem_path in job.module_outputs.items():
                         chunks = [
                             dict(cm, path=os.path.join(tmp_dir, f"chunk_{k:03d}_{mid}.wav"),
                                  discard_frames=int(cm["discard_frames"]) + int(
                                      (chunk_results[k] or {}).get("stem_discards", {}).get(mid, 0)))
-                            for k, cm in enumerate(chunk_meta)
+                            for k, cm in zip(sources, chunk_meta)
                         ]
                         stitches.append((mid, dict(stitch_options, job_id=f"{job.job_id}_{mid}", chunks=chunks,
-                                                   progress_detail="Stitching module stem", output_path=final_stem_path)))
+                                                   progress_detail=f"{action} module stem", output_path=final_stem_path)))
 
                     def submit_stitch(spec):
                         return submit_output("stitch", spec, "stitching", spec["progress_detail"])
@@ -3220,9 +3271,9 @@ class OfflineRenderManager:
                     # parallel stitching is safe even when overwriting previous
                     # renders; all destinations are committed only after every
                     # stitch succeeds.
-                    parallel = (total_jobs < num_threads and num_threads > 1 and len(stitches) > 1
-                                and _distinct_outputs(spec["output_path"] for _, spec in stitches))
-                    if parallel:
+                    stage_together = ((one_pass or total_jobs < num_threads) and len(stitches) > 1
+                                      and _distinct_outputs(spec["output_path"] for _, spec in stitches))
+                    if stage_together:
                         pending = {}
                         results = {}
                         try:
@@ -3476,10 +3527,12 @@ class OfflineRenderManager:
                 finally:
                     cached_corpora.clear()
                     audio_info_cache.clear()
-            independent = all(self._choose_single_strategy(job, total_jobs) == "single" for job in jobs)
-            limit_function = batch_worker_limit if independent and total_jobs > 1 else worker_limit
             runnable = [estimate for idx, estimate in enumerate(memory_estimates) if idx not in memory_errors]
-            num_threads = limit_function(runnable, requested_threads, memory_budget)
+            replay_workers = worker_limit(runnable, requested_threads, memory_budget)
+            plans = [self._render_plan(job, total_jobs, workers=replay_workers) for job in jobs]
+            independent = all(strategy == "single" for strategy, _ in plans)
+            num_threads = (batch_worker_limit(runnable, requested_threads, memory_budget)
+                           if independent and total_jobs > 1 else replay_workers)
             usable_threads = min(requested_threads, max(1, total_jobs)) if independent else requested_threads
             memory_worker_limit = num_threads if num_threads < usable_threads else None
             num_threads = min(num_threads, usable_threads)

@@ -110,10 +110,37 @@ The offline engine uses a persistent worker pool (`_WorkerPool`) that runs headl
 
 | Strategy | Description | Best Suited For |
 | :--- | :--- | :--- |
-| **Auto** | Dynamically chooses between Single, Parallel Branches, or Time Chunks based on job count, graph topology, and render duration. | General production use |
+| **Auto (Adaptive)** | Chooses a strategy using the routing graph, queue, module setup, output size, replay time and available workers. | General production use |
 | **Single** | Renders jobs directly in a single pass per job. When multiple jobs are queued, jobs run across worker threads in parallel. | A single-pass reference for comparing other strategies |
 | **Parallel Branches** | Selects pairwise-disjoint outputs in workers that reconstruct the full graph context, then applies master processing once to their sum. | Disjoint graphs; full-context replay costs additional CPU/storage |
 | **Time Chunks** | Replays each overlapping segment from the session origin, discards its prefix, then stitches the retained audio. | Stateful timelines; extra CPU/storage means acceleration is not guaranteed |
+
+### How Auto handles long bounces
+
+The last time chunk processes the entire timeline to reconstruct the DSP
+state. For a 10-second bounce with five chunks, the five workers process
+about 30 seconds of audio in total, plus the overlaps and any start offset.
+Auto can render the full timeline once and read every overlap from that
+recording. The monitor shows **Rendering** followed by **Finalizing audio**.
+One active DSP lane is expected during this kind of bounce.
+
+For jobs eligible for time chunks, Auto uses one DSP pass when any of the
+following applies.
+
+- The job is part of a queue or saves individual module outputs.
+- The graph includes a Mosaïque, Synthesis or Spectral module, UltimateGrainer,
+  Convolve or ConvolutionReverb.
+- A full-length 32-bit float recording would take at least 64 MiB, or the
+  RAM budget reduces the number of usable chunks.
+- Replaying earlier audio, including the start offset and overlaps, would
+  cost at least one extra timeline.
+
+Auto keeps the original window boundaries and crossfade arithmetic for the
+master and stems. This preserves rounding when converting to integer PCM or
+64-bit float. Independent branches keep their existing mix order. The three
+manual strategies remain available.
+[Render planning and window selection](Resources/OfflineRender.py) ·
+[Sample comparisons and timings](tests/README.md#adaptive-rendering-and-mosaique-preparation)
 
 ### Parallel preparation and export
 

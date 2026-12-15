@@ -123,6 +123,22 @@ class PcmExportTests(unittest.TestCase):
                 for first, second in zip(parallel, serial, strict=True):
                     self.assertEqual(first.tobytes(), second.tobytes())
 
+    def test_auto_single_pass_matches_replay_and_overwrites_master_and_tap(self):
+        snap = self.snapshot(44100*8+17, 'Sine([227, 311, 439, 613], mul=[.16, .25, .43, .51])')
+        snap['output']['startOffset'] = .125
+        for fmt, bit in (('wav', 0), ('wav', 1), ('wav', 2), ('wav', 3), ('wav', 4), ('flac', 1)):
+            with self.subTest(format=fmt, bit=bit):
+                replay = self.render(snap, fmt, bit, mode='chunks')
+                for suffix in ('', '_tap'):
+                    (self.folder / f'{fmt}{bit}auto{suffix}.{fmt}').write_bytes(b'previous')
+                pool = self.engine._WorkerPool
+                with patch.object(pool, 'submit_task', autospec=True, side_effect=pool.submit_task) as submit:
+                    auto = self.render(snap, fmt, bit, mode='auto')
+                self.assertEqual(sum(call.args[1] == 'render' for call in submit.call_args_list), 1)
+                self.assertEqual(len(auto), 2)
+                for actual, expected in zip(auto, replay, strict=True):
+                    self.assertEqual(actual.tobytes(), expected.tobytes())
+
     def test_integer_master_and_taps_encode_from_float(self):
         snap = self.snapshot(44100*2+17)
         reference = self.render(snap, 'wav', 3)

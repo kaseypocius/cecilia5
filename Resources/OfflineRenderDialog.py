@@ -58,7 +58,7 @@ from .OfflineRender import (
 )
 
 ACCEL_LABELS = [
-    ("Auto (Branches / Chunks)", "auto"),
+    ("Auto (Adaptive)", "auto"),
     ("Single Pass (Exact Stateful)", "single"),
     ("Parallel Chain Branches", "branches"),
     ("Time-Chunked (Full History)", "chunks"),
@@ -618,6 +618,10 @@ class OfflineRenderDialog(wx.Frame):
 
         r1.Add(self._lbl(p, "Single-Render Strategy:", bold=True), 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 6)
         self.choice_accel = wx.Choice(p, choices=[lbl for lbl, _ in ACCEL_LABELS])
+        self.choice_accel.SetToolTip(
+            "Auto favors one pass for expensive setup, large outputs and long replays. "
+            "Worker threads can still prepare inputs, encode stems or run queued jobs in parallel."
+        )
         cur_accel = CeciliaLib.getVar("offlineAccelMode") or "auto"
         accel_idx = next((i for i, (_, k) in enumerate(ACCEL_LABELS) if k == cur_accel), 0)
         self.choice_accel.SetSelection(accel_idx)
@@ -1078,9 +1082,15 @@ class OfflineRenderDialog(wx.Frame):
             )
             self.chk_export_stems.Enable(True)
         else:
+            mode = ACCEL_LABELS[max(0, self.choice_accel.GetSelection())][1]
+            detail = {
+                "auto": "Auto can render once and reuse the recording for crossfades.",
+                "chunks": "Each time chunk replays the audio from the start.",
+                "branches": "These outputs share a signal path or have only one branch. Cecilia will use one pass.",
+                "single": "Cecilia will process the timeline once.",
+            }[mode]
             self.single_chain_info.SetLabel(
-                f"Active session: {n_mods} module{'s' if n_mods != 1 else ''}. "
-                "Time chunks preserve full signal history; later chunks repeat earlier processing."
+                f"Active session: {n_mods} module{'s' if n_mods != 1 else ''}. {detail}"
             )
             self.chk_export_stems.SetValue(False)
             self.chk_export_stems.Enable(False)
@@ -1097,6 +1107,7 @@ class OfflineRenderDialog(wx.Frame):
         mode = ACCEL_LABELS[idx][1] if 0 <= idx < len(ACCEL_LABELS) else "auto"
         CeciliaLib.setVar("offlineAccelMode", mode)
         self._update_chunk_controls_enabled()
+        self._refresh_chain_branch_status()
         self._save_offline_prefs()
 
     def _on_preroll_changed(self, _evt):

@@ -1,5 +1,19 @@
 # Changes #
 
+## Adaptive rendering and Mosaïque preparation — December 14, 2026
+
+Offline Render Studio can now reuse a single recording for all time windows
+in Auto mode. This avoids repeated processing of long prefixes while keeping
+the crossfades and the mix order of independent branches. The strategy hint
+explains how the selected mode handles the timeline.
+[Auto rendering](OFFLINE_RENDER.md#how-auto-handles-long-bounces)
+
+Mosaïque wavetable banks prepare equal-length cycles together. Live matching
+uses one index for all eight XYZ warp settings, and occasional offline
+lookups skip the index build.
+[Mosaïque controls](integrations/mosaique/README.md#warp-the-timbre-space) ·
+[Measurements and checks](tests/README.md#adaptive-rendering-and-mosaique-preparation)
+
 ## Parallel preparation and export — December 10, 2026
 
 Mosaïque runs independent corpus analysis and XYZ rank sorts in parallel.

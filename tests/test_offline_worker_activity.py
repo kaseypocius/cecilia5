@@ -365,6 +365,82 @@ class WorkerActivityTests(unittest.TestCase):
         manager.settings.accel_mode='auto'
         self.assertEqual(manager._choose_single_strategy(job,1),'single')
 
+    def test_auto_accounts_for_replay_setup_scratch_and_memory(self):
+        job = engine.RenderJob('auto', 'Auto', 'unused.wav', self.snapshot())
+        manager = engine.OfflineRenderManager(engine.RenderSettings(num_threads=2, sr=96000, nchnls=2))
+        choose = manager._choose_single_strategy
+        self.assertEqual(choose(job, 1), 'chunks')
+        self.assertEqual(choose(job, 2), 'single')
+        self.assertEqual(manager._render_plan(job, 1, workers=1), ('single', 1))
+        job.snapshot['output']['startOffset'] = 5
+        self.assertEqual(choose(job, 1), 'single')
+        job.snapshot['output']['startOffset'] = 0
+        manager.settings.nchnls = 50
+        self.assertEqual(choose(job, 1), 'single')
+        manager.settings.nchnls = 2
+        manager.settings.num_threads = 4
+        self.assertEqual(choose(job, 1), 'single')
+        self.assertEqual(manager._render_plan(job, 1, workers=2), ('single', 2))
+        self.assertEqual(manager._render_plan(job, 1, workers=4), ('single', 4))
+        manager.settings.num_threads = 2
+        for path in ('Mosaique/MosaiqueUltimateGrainer.c5', 'Synthesis/UltimateWavetable.c5',
+                     'Spectral/SpectralDelay.c5', 'Resonators&Verbs/ConvolutionReverb.c5'):
+            job.snapshot['modules'][0]['module_path'] = path
+            self.assertEqual(choose(job, 1), 'single', path)
+        manager.settings.accel_mode = 'chunks'
+        self.assertEqual(choose(job, 1), 'chunks')
+        manager.settings.accel_mode = 'auto'
+        job.snapshot = self.snapshot(branches=True)
+        job.snapshot['modules'][0]['module_path'] = 'Synthesis/SuperSaw.c5'
+        self.assertEqual(choose(job, 1), 'branches')
+        self.assertEqual(choose(job, 2), 'single')
+        job.export_stems = True
+        self.assertEqual(choose(job, 2), 'branches')
+        job.module_outputs = {'a': 'tap.wav'}
+        self.assertEqual(choose(job, 1), 'single')
+
+    def test_auto_cancel_before_publication_preserves_previous_bounce(self):
+        folder = Path(self.temp.name)
+        master, tap = folder / 'master.wav', folder / 'tap.wav'
+        for path in (master, tap):
+            path.write_bytes(b'previous audio')
+        job = engine.RenderJob('auto', 'Auto', str(master), self.snapshot(), module_outputs={'a': str(tap)})
+        manager = engine.OfflineRenderManager(engine.RenderSettings(num_threads=4))
+
+        def submit(command, spec, cancel_event, **kwargs):
+            result = Future()
+            if command == 'render':
+                result.set_result({'duration': 8.0})
+            else:
+                self.assertTrue(spec['defer_replace'])
+                staged = Path(spec['output_path'] + '.tmp')
+                staged.write_bytes(b'new audio')
+                if spec['output_path'] == str(tap):
+                    cancel_event.set()
+                result.set_result({'staged_path': str(staged)})
+            return result
+
+        with patch.object(engine._WorkerPool, 'submit_task', side_effect=submit):
+            manager.run_blocking([job])
+        self.assertEqual(job.status, 'Cancelled')
+        self.assertEqual(master.read_bytes(), b'previous audio')
+        self.assertEqual(tap.read_bytes(), b'previous audio')
+        self.assertEqual(set(folder.iterdir()), {master, tap})
+
+    def test_strategy_hint_follows_the_selected_mode(self):
+        from Resources import OfflineRenderDialog as dialog
+        session = SimpleNamespace(modules=[SimpleNamespace(id='a', path='a.c5')], routing_snapshot=dict)
+        panel = SimpleNamespace(choice_accel=Mock(), single_chain_info=Mock(), chk_export_stems=Mock(),
+                                _update_chunk_controls_enabled=Mock(), _save_offline_prefs=Mock())
+        panel._refresh_chain_branch_status = lambda: dialog.OfflineRenderDialog._refresh_chain_branch_status(panel)
+        with patch.object(dialog.CeciliaLib, 'session', session), patch.object(dialog.CeciliaLib, 'setVar'):
+            for idx, (_, mode) in enumerate(dialog.ACCEL_LABELS):
+                panel.choice_accel.GetSelection.return_value = idx
+                dialog.OfflineRenderDialog._on_accel_changed(panel, None)
+                hint = panel.single_chain_info.SetLabel.call_args.args[0]
+                self.assertEqual('replays' in hint, mode == 'chunks')
+                self.assertEqual('reuse' in hint, mode == 'auto')
+
     def test_ui_coalescing_applies_latest_worker_state(self):
         from Resources.OfflineRenderDialog import OfflineRenderDialog
         panel = SimpleNamespace(_latest_progress=None,_progress_dirty=False,

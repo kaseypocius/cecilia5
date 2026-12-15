@@ -104,13 +104,31 @@ and their settings travel with the session and its offline renders.
 [Quantile transformation](https://scikit-learn.org/stable/modules/generated/sklearn.preprocessing.QuantileTransformer.html)
 [Average ranks for ties](https://docs.scipy.org/doc/scipy/reference/generated/scipy.stats.rankdata.html)
 
-Live-matching modules prepare the axis ranks during playback setup so toggling
-an axis takes effect at the next match. MosaiqueConcat reuses the local match
+Live-matching modules prepare axis ranks before playback. At 1,024 slices
+and above, one search tree covers all eight warp settings. Changing an axis
+takes effect at the next match without rebuilding the tree. Smaller corpora
+and searches restricted to a subset of groups use a direct scan. Offline
+searches start with bounded scans and build the tree on the 17th eligible
+lookup, so selecting one slice on Play skips that setup.
+[Corpus matching](../../Resources/MosaiqueCorpus.py)
+
+MosaiqueConcat reuses the local match
 list while the position, neighbor count, and warp axes stay fixed. Modules
 that select on Play use the saved warp settings when choosing their slices. In
 MosaiqueUltimateGrainer, **Hold Slice** keeps the current match until released.
 Warped matching runs in Cecilia and pauses Live Max queries. Turn off all three
 warps to resume queries in a session connected to Max.
+
+## Preparing corpus wavetables
+
+MosaiqueWavetableMorph and MosaiqueUltimateWavetable process neighboring
+cycles of the same length together within each 16-row page. Contiguous
+cycles can share a file read. FFT batches use at most 65,536 input samples
+per helper. Individual cycles still use the single-cycle reader, including
+its bounded reduction for long inputs. The selected slice, gain per page
+and harmonic bands stay the same.
+[Wavetable preparation](../../Resources/Wavetable.py) ·
+[Measurements](../../tests/README.md#adaptive-rendering-and-mosaique-preparation)
 
 ## Import Mosaïque exports and query Max
 
