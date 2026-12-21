@@ -277,7 +277,10 @@ class OfflineCorrectnessTests(unittest.TestCase):
 class WideReplayTests(unittest.TestCase):
     def test_manual_fade_does_not_lose_first_buffer(self):
         from check_all_modules import snapshot
-        from check_spectral_audio import live_render, load_samples
+        import json
+        import subprocess
+        import sys
+        from check_spectral_audio import load_samples
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
             path = folder / 'constant.c5'
@@ -289,8 +292,18 @@ class WideReplayTests(unittest.TestCase):
             snap = snapshot(path, None)
             snap['modules'][0]['builtin'] = False
             snap['output'].update(totalTime=.1, nchnls=2, gainSlider=0)
-            _, files = live_render(snap, folder, 'live')
-            samples = load_samples(files['master'])
+            # The manual harness installs headless callbacks process-wide.
+            # Keep wx dispatch intact for later session tests.
+            probe = (
+                "import json, sys; from pathlib import Path; "
+                "sys.path.insert(0, 'tests'); from check_spectral_audio import live_render; "
+                "live_render(json.loads(sys.argv[1]), Path(sys.argv[2]), 'live')"
+            )
+            result = subprocess.run([sys.executable, '-B', '-c', probe, json.dumps(snap), tmp],
+                                    cwd=Path(__file__).resolve().parents[1], capture_output=True,
+                                    text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            samples = load_samples(folder / 'live.wav')
             self.assertGreater(samples[239, 0], .49)
             self.assertLess(samples[-1, 0], .01)
 

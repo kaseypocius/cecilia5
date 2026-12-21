@@ -24,6 +24,45 @@ DSP_AVAILABLE = (
 
 
 class PrepCacheUnitTests(unittest.TestCase):
+    @unittest.skipUnless(DSP_AVAILABLE, 'Requires native DSP')
+    def test_native_precision_grain_cache_in_separate_processes(self):
+        from Resources.AudioFileIO import AudioWriter
+        probe = """
+import importlib, sys
+from types import SimpleNamespace
+from pathlib import Path
+from unittest.mock import patch
+import numpy as np
+pyo = importlib.import_module(sys.argv[1])
+from Resources import PrepCache
+from Resources.MosaiqueGranular import CorpusBank
+folder = Path(sys.argv[2])
+server = pyo.Server(audio='manual', duplex=0).boot()
+bank = CorpusBank(None, entries=[SimpleNamespace(path=str(folder / f'{i}.wav'),
+                  start_frame=17, frame_count=399) for i in range(2)], channels=2)
+def read():
+    table = bank.load_data_table(pyo.DataTable)
+    return np.array([np.asarray(base.getTableStream()).copy() for base in table._base_objs])
+reference = read()
+width = reference.dtype.itemsize
+assert width == int(sys.argv[3])
+with patch('Resources.MosaiqueGranular.sample_width', return_value=width), PrepCache.prep_cache_scope(folder):
+    assert read().tobytes() == reference.tobytes()
+    assert read().tobytes() == reference.tobytes()
+server.shutdown()
+"""
+        with tempfile.TemporaryDirectory() as td:
+            for i in range(2):
+                with AudioWriter(str(Path(td)/f'{i}.wav'), 48000, 2, 512) as writer:
+                    writer.write(np.random.default_rng(i).normal(0, .1, (512, 2)))
+            for module, width in [('pyo', 4), ('pyo64', 8)]:
+                if importlib.util.find_spec(module) is None:
+                    self.skipTest(f'{module} unavailable')
+                result = subprocess.run([sys.executable, '-B', '-c', probe, module, td, str(width)],
+                                        cwd=ROOT, capture_output=True, text=True, timeout=30)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(len(list(Path(td).glob('*.cbank'))), 2)
+
     def test_pad_table_pitch_and_rate_keys(self):
         from types import SimpleNamespace
         for path in (MODULES/'Synthesis/SpectralPad.c5', MODULES/'Mosaique/MosaiqueSpectralPad.c5'):
