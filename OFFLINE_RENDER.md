@@ -153,8 +153,13 @@ the independent DSP graphs in parallel.
 
 After chunk rendering, the pool can stitch the master and separate module
 stems at the same time. Each encoder stages its file, then the coordinator
-publishes the outputs once all encoders finish. Cancellation before publication
-preserves existing files. Finalization runs in output order when paths could
+publishes the outputs once all encoders and requested normalization passes
+finish. Cancellation before publication preserves existing files. Staged
+outputs use space on the destination volume. During replacement Cecilia
+keeps rollback copies of existing outputs using hard links where supported.
+If a later replacement fails, Cecilia attempts to restore the previous set.
+Each replacement is atomic but a crash can interrupt the set.
+[Regression fixtures and limits](tests/SONIC_REGRESSIONS.md). Finalization runs in output order when paths could
 refer to the same file. One job can also normalize independent outputs in
 parallel within the CPU and memory allowance. Each output retains its original
 sample order, crossfade and encoder settings.
@@ -171,6 +176,10 @@ Master gain, fades and plugins are applied once after branches are combined.
 Branch workers preserve full graph construction order to reproduce random
 streams, so parallel branch mode may perform more work than a single pass.
 
+For consistent timing, the global fade runs before the signals that use it,
+including master-only exports. A pre-server module tap excludes the server
+startup ramp, so a tap can differ from a unity-gain master at the beginning.
+
 ### Fixed-control CPU savings
 
 When **Dry / Wet** stays at zero for a bounce, SpectralDelay and
@@ -178,7 +187,9 @@ MosaiqueSpectralDelay process the dry signal with its FFT-length alignment
 delay. Mix automation uses the phase vocoder. SpectralPad and
 MosaiqueSpectralPad use direct channel routing when **Rotation** and **Orbit
 Rate** are both fixed at zero. Render workers build the routing signals needed
-by the selected outputs and downstream modules.
+by the selected outputs and downstream modules. Convolve retains its fixed
+dry and first-impulse shortcuts. Other wet renders use native table morphing
+and dry/wet interpolation to preserve the rounding of the automated graph.
 [Bit-exact DSP checks](tests/README.md#bit-exact-cpu-regressions)
 
 ### Wavetable assets and polyphony

@@ -1,5 +1,7 @@
 # Cecilia 5 Test Suites
 
+[Sonic and render regression pass](SONIC_REGRESSIONS.md) covers the five changes after `03405e1`, native comparison fixtures, timings and remaining hardware checks.
+
 ## Bit-exact parallel processing
 
 The PCM tests force ordered stitching with the same chunk cuts and compare
