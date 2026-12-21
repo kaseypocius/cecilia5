@@ -13,6 +13,22 @@ AVAILABLE = os.environ.get('CECILIA_DSP_TESTS') == '1' and all(
 
 @unittest.skipUnless(AVAILABLE, 'Requires CECILIA_DSP_TESTS=1, pyo, wx and numpy')
 class PcmExportTests(unittest.TestCase):
+    def test_normalization_uses_settings_or_explicit_job_target(self):
+        snap = self.snapshot(4417, 'Sig([.1, .2, .3, .4])')
+        for override, target in ((False, -6.), (True, 0.)):
+            with self.subTest(override=override):
+                master, tap = (str(self.folder/name) for name in ('master.wav', 'tap.wav'))
+                job = self.engine.RenderJob('target', 'target', master, snap, module_outputs={'a': tap})
+                if override:
+                    job.normalize = True
+                    job.normalize_target_db = target
+                manager = self.engine.OfflineRenderManager(self.engine.RenderSettings(
+                    sr=44100, nchnls=4, normalize=True, normalize_target_db=-6., samp_size=3))
+                self.assertEqual(manager.run_blocking([job]).completed, 1, job.error)
+                for path in (master, tap):
+                    self.assertAlmostEqual(self.np.max(self.np.abs(self.read(path, 4417))),
+                                           10**(target/20), places=6)
+
     def test_branch_stems_only_never_writes_master(self):
         snap = self.snapshot(5513)
         snap['modules'].append(dict(copy.deepcopy(snap['modules'][0]), id='b'))

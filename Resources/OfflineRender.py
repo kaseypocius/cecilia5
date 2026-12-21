@@ -3394,7 +3394,7 @@ class OfflineRenderManager:
                 if want_normalize and not self.cancel_event.is_set():
                     job.status = "Normalizing"
                     notify_job(job_idx)
-                    target_db = float(getattr(job, 'normalize_target_db', None) or self.settings.normalize_target_db)
+                    target_db = float(job.normalize_target_db if job.normalize else self.settings.normalize_target_db)
                     from .constants import AUDIO_FILE_FORMATS
                     fmt_code = AUDIO_FILE_FORMATS.get(self.settings.audio_file_type, 0)
                     st_code = clamp_sampletype_for_format(fmt_code, int(self.settings.samp_size))
