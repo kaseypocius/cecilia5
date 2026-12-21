@@ -70,6 +70,52 @@ def _disjoint_path_groups(groups):
     return True
 
 
+def _publish_outputs(staged):
+    """Replace completed files, rolling back earlier replacements on failure."""
+    backups = {}
+    published = []
+    try:
+        for path, source in staged.items():
+            if not os.path.isfile(source):
+                raise RuntimeError(f"Incomplete staged audio output: {path}")
+            if os.path.lexists(path):
+                backup = os.path.join(os.path.dirname(os.path.abspath(path)), f".cec_{uuid.uuid4().hex}.bak")
+                try:
+                    os.link(path, backup, follow_symlinks=False)
+                except OSError:
+                    # Some external filesystems do not support hard links.
+                    try:
+                        shutil.copy2(path, backup, follow_symlinks=False)
+                    except Exception:
+                        if os.path.lexists(backup):
+                            os.unlink(backup)
+                        raise
+                backups[path] = backup
+        for path, source in staged.items():
+            os.replace(source, path)
+            published.append(path)
+    except Exception as error:
+        failures = []
+        for path in reversed(published):
+            backup = backups.pop(path, None)
+            try:
+                if backup is None:
+                    os.unlink(path)
+                else:
+                    os.replace(backup, path)
+            except OSError as exc:
+                failures.append(f"{path} (backup {backup}): {exc}")
+        if failures:
+            raise RuntimeError("Failed to restore " + ", ".join(failures)) from error
+        raise
+    finally:
+        for backup in backups.values():
+            try:
+                os.unlink(backup)
+            except OSError:
+                pass
+
+
 def _distinct_outputs(paths):
     return _disjoint_path_groups((path,) for path in paths)
 
@@ -2725,8 +2771,8 @@ class OfflineRenderManager:
         if pool is not None:
             pool.cancel_all()
 
-    def _make_temp_dir(self) -> str:
-        d = tempfile.mkdtemp(prefix="cecilia5_offline_")
+    def _make_temp_dir(self, parent=None) -> str:
+        d = tempfile.mkdtemp(prefix="cecilia5_offline_", dir=parent)
         with self._lock:
             self._temp_dirs.append(d)
         return d
@@ -2768,8 +2814,8 @@ class OfflineRenderManager:
                     except OSError:
                         pass
             if fpath and os.path.exists(fpath):
-                if initial.get(fpath) is not None and self._output_signature(fpath) == initial[fpath]:
-                    continue  # The worker never modified the previous destination.
+                if initial.get(fpath) is not None:
+                    continue  # Never delete a pre-existing destination during cleanup.
                 try:
                     os.remove(fpath)
                 except OSError:
@@ -3074,12 +3120,28 @@ class OfflineRenderManager:
                     on_worker_end=set_worker_idle,
                 )
 
+            staged = {}
+            want_normalize = job.normalize or self.settings.normalize
+
+            def destination(path):
+                # Float WAV can be opened directly by pyo. Keep previous files
+                # intact through worker failure, cancellation and normalization.
+                if path not in staged:
+                    parent = os.path.dirname(os.path.abspath(path))
+                    os.makedirs(parent, exist_ok=True)
+                    staged[path] = os.path.join(self._make_temp_dir(parent), os.path.basename(path))
+                return staged[path]
+
             try:
+                outputs = ([job.output_path] if job.master_output else []) + list(job.module_outputs.values())
+                if len(set(map(os.path.abspath, outputs))) != len(outputs):
+                    raise ValueError("Master and stem destinations must be distinct.")
                 if strategy == "single" and windows == 1:
+                    protect = want_normalize or job.module_outputs or os.path.lexists(job.output_path)
                     spec = {
                         "job_id": job.job_id,
                         "snapshot": job.snapshot,
-                        "output_path": job.output_path,
+                        "output_path": destination(job.output_path) if protect and job.master_output else job.output_path,
                         "duration_override": total_dur,
                         "nchnls_override": nchnls,
                         "sr": sr,
@@ -3089,10 +3151,12 @@ class OfflineRenderManager:
                         "global_fade": self.settings.global_fade,
                         "master_output": job.master_output,
                         "scratch_dir": self._make_temp_dir(),
-                        "module_outputs": job.module_outputs,
+                        "module_outputs": {mid: destination(path) for mid, path in job.module_outputs.items()},
                     }
                     res = submit_render(spec, [0.0]).result()
                     job.module_results = res.get("module_results", {})
+                    for mid, info in job.module_results.items():
+                        info["path"] = job.module_outputs[mid]
                     job.stem_paths = [info["path"] for info in job.module_results.values()]
 
                 elif strategy == "branches":
@@ -3135,7 +3199,7 @@ class OfflineRenderManager:
                             "buffersize": buffersize,
                             "audio_file_type": "wav",
                             "samp_size": 3,
-                            "raw_export_path": export_path,
+                            "raw_export_path": destination(export_path) if export_path else None,
                             "export_audio_file_type": self.settings.audio_file_type,
                             "export_samp_size": self.settings.samp_size,
                             "global_fade": 0.0,
@@ -3148,26 +3212,31 @@ class OfflineRenderManager:
                     warmup_frames = max((res.get("warmup_frames", 0) for res in branch_results), default=0)
                     analysis_warmup_frames = max((res.get('analysis_warmup_frames', 0) for res in branch_results), default=0)
 
-                    job.status = "Mixing branches"
-                    notify_job(job_idx)
-                    mix_spec = {
-                        "job_id": job.job_id,
-                        "branch_files": branch_files,
-                        "warmup_frames": warmup_frames,
-                        "analysis_warmup_frames": analysis_warmup_frames,
-                        "scratch_dir": tmp_dir,
-                        "total_cables": len(branches),
-                        "snapshot": job.snapshot,
-                        "output_path": job.output_path,
-                        "sr": sr,
-                        "nchnls": nchnls,
-                        "buffersize": buffersize,
-                        "total_time": total_dur,
-                        "global_fade": self.settings.global_fade,
-                        "audio_file_type": self.settings.audio_file_type,
-                        "samp_size": self.settings.samp_size,
-                    }
-                    res = submit_output("mix_branches", mix_spec, "mixing", "Combining branches").result()
+                    if not job.master_output:
+                        res = {"duration": total_dur, "peak_db": max(
+                            (r.get("peak_db", -90.0) for r in branch_results), default=-90.0)}
+                    else:
+                        job.status = "Mixing branches"
+                        notify_job(job_idx)
+                        mix_spec = {
+                            "job_id": job.job_id,
+                            "branch_files": branch_files,
+                            "warmup_frames": warmup_frames,
+                            "analysis_warmup_frames": analysis_warmup_frames,
+                            "scratch_dir": tmp_dir,
+                            "total_cables": len(branches),
+                            "snapshot": job.snapshot,
+                            "output_path": (destination(job.output_path) if want_stems or want_normalize
+                                            or os.path.lexists(job.output_path) else job.output_path),
+                            "sr": sr,
+                            "nchnls": nchnls,
+                            "buffersize": buffersize,
+                            "total_time": total_dur,
+                            "global_fade": self.settings.global_fade,
+                            "audio_file_type": self.settings.audio_file_type,
+                            "samp_size": self.settings.samp_size,
+                        }
+                        res = submit_output("mix_branches", mix_spec, "mixing", "Combining branches").result()
 
                 else:
                     # The last full-history render contains every earlier window.
@@ -3265,8 +3334,10 @@ class OfflineRenderManager:
                     # parallel stitching is safe even when overwriting previous
                     # renders; all destinations are committed only after every
                     # stitch succeeds.
-                    stage_together = ((one_pass or total_jobs < num_threads) and len(stitches) > 1
-                                      and _distinct_outputs(spec["output_path"] for _, spec in stitches))
+                    stage_together = (len(stitches) > 1 or want_normalize or
+                                      any(os.path.lexists(spec["output_path"]) for _, spec in stitches))
+                    parallel = ((one_pass or total_jobs < num_threads) and
+                                _distinct_outputs(spec["output_path"] for _, spec in stitches))
                     if stage_together:
                         pending = {}
                         results = {}
@@ -3274,17 +3345,15 @@ class OfflineRenderManager:
                             for mid, spec in stitches:
                                 spec["defer_replace"] = True
                                 pending[mid] = submit_stitch(spec)
+                                if not parallel:
+                                    results[mid] = pending[mid].result()
                             for mid, future in pending.items():
                                 results[mid] = future.result()
                             staged_paths = {mid: results[mid]["staged_path"] for mid, _ in stitches}
                             if not all(os.path.isfile(path) for path in staged_paths.values()):
                                 raise RuntimeError("Incomplete staged audio output.")
-                            with self._lock:
-                                if self.cancel_event.is_set():
-                                    raise InterruptedError("Render cancelled.")
-                                for mid, spec in stitches:
-                                    os.replace(staged_paths[mid], spec["output_path"])
-                                    del results[mid]["staged_path"]
+                            for mid, spec in stitches:
+                                staged[spec["output_path"]] = staged_paths[mid]
                         except Exception:
                             for future in pending.values():
                                 future.cancel()
@@ -3295,10 +3364,10 @@ class OfflineRenderManager:
                                     r = results.get(mid) or future.result()
                                 except Exception:
                                     r = None
-                                staged = r.get("staged_path") if isinstance(r, dict) else None
-                                if staged and os.path.exists(staged):
+                                temporary = r.get("staged_path") if isinstance(r, dict) else None
+                                if temporary and os.path.exists(temporary):
                                     try:
-                                        os.remove(staged)
+                                        os.remove(temporary)
                                     except OSError:
                                         pass
                             raise
@@ -3316,20 +3385,12 @@ class OfflineRenderManager:
                         }
                     job.stem_paths = list(job.module_outputs.values())
 
-                with self._lock:
-                    self._active_outputs.discard(job.output_path)
-                    self._initial_output_stats.pop(job.output_path, None)
-                    for sp in job.stem_paths:
-                        self._active_outputs.discard(sp)
-                        self._initial_output_stats.pop(sp, None)
-
                 job.module_results = res.get("module_results", job.module_results)
                 if not job.master_output and job.module_results:
                     job.peak_db = max((m["peak_db"] for m in job.module_results.values()), default=-90.0)
                 else:
                     job.peak_db = res.get("peak_db")
 
-                want_normalize = bool(job.normalize if hasattr(job, 'normalize') and job.normalize else self.settings.normalize)
                 if want_normalize and not self.cancel_event.is_set():
                     job.status = "Normalizing"
                     notify_job(job_idx)
@@ -3359,13 +3420,15 @@ class OfflineRenderManager:
 
                     norm_tasks = []
                     seen_norm = set()
-                    if job.master_output and job.output_path and os.path.isfile(job.output_path):
-                        ap = os.path.abspath(job.output_path)
+                    master_path = staged.get(job.output_path, job.output_path)
+                    if job.master_output and master_path and os.path.isfile(master_path):
+                        ap = os.path.abspath(master_path)
                         seen_norm.add(ap)
-                        norm_tasks.append(("master", None, job.output_path, "master",
+                        norm_tasks.append(("master", None, master_path, "master",
                                            _exact_known_peak(res.get("raw_peak_amp"))))
                     for mid, mod_info in (job.module_results or {}).items():
                         mpath = mod_info.get("path")
+                        mpath = staged.get(mpath, mpath)
                         if mpath and os.path.isfile(mpath):
                             ap = os.path.abspath(mpath)
                             if ap not in seen_norm:
@@ -3373,6 +3436,7 @@ class OfflineRenderManager:
                                 norm_tasks.append(("module", mid, mpath, "module stem",
                                                    _exact_known_peak(mod_info.get("raw_peak_amp"))))
                     for sp in (job.stem_paths or []):
+                        sp = staged.get(sp, sp)
                         if sp and os.path.isfile(sp):
                             ap = os.path.abspath(sp)
                             if ap not in seen_norm:
@@ -3381,10 +3445,7 @@ class OfflineRenderManager:
 
                     def _run_norm(task):
                         kind, key, npath, label, kp = task
-                        try:
-                            return kind, key, normalize_output(npath, label, known_peak=kp if distinct_paths else None)
-                        except Exception:
-                            return kind, key, None
+                        return kind, key, normalize_output(npath, label, known_peak=kp if distinct_paths else None)
 
                     distinct_paths = _distinct_outputs(task[2] for task in norm_tasks)
                     norm_workers = 1 if concurrent_jobs else min(len(norm_tasks), helper_workers)
@@ -3409,6 +3470,16 @@ class OfflineRenderManager:
 
                     if not job.master_output and norm_stem_peaks:
                         job.peak_db = max(norm_stem_peaks)
+
+                with self._lock:
+                    if self.cancel_event.is_set():
+                        raise InterruptedError("Render cancelled.")
+                    _publish_outputs(staged)
+                    self._active_outputs.discard(job.output_path)
+                    self._initial_output_stats.pop(job.output_path, None)
+                    for sp in job.stem_paths:
+                        self._active_outputs.discard(sp)
+                        self._initial_output_stats.pop(sp, None)
 
                 job.status = "Done"
                 job.progress = 1.0
@@ -3435,6 +3506,11 @@ class OfflineRenderManager:
                 job.elapsed = time.perf_counter() - j_t0
                 notify_job(job_idx)
             finally:
+                for temporary in staged.values():
+                    try:
+                        os.remove(temporary)
+                    except OSError:
+                        pass
                 with state_lock:
                     normalization_steps.pop(job_idx, None)
 

@@ -13,6 +13,23 @@ AVAILABLE = os.environ.get('CECILIA_DSP_TESTS') == '1' and all(
 
 @unittest.skipUnless(AVAILABLE, 'Requires CECILIA_DSP_TESTS=1, pyo, wx and numpy')
 class PcmExportTests(unittest.TestCase):
+    def test_branch_stems_only_never_writes_master(self):
+        snap = self.snapshot(5513)
+        snap['modules'].append(dict(copy.deepcopy(snap['modules'][0]), id='b'))
+        snap['source_ids'].append('b')
+        snap['output_connections'].append('b')
+        master = self.folder/'master.wav'
+        master.write_bytes(b'prior')
+        job = self.engine.RenderJob('branches', 'branches', str(master), snap,
+                                    master_output=False, export_stems=True)
+        manager = self.engine.OfflineRenderManager(self.engine.RenderSettings(
+            sr=44100, nchnls=4, num_threads=2, accel_mode='branches', samp_size=3))
+        self.assertEqual(manager.run_blocking([job]).completed, 1, job.error)
+        self.assertEqual(master.read_bytes(), b'prior')
+        self.assertEqual(len(job.stem_paths), 2)
+        for path in job.stem_paths:
+            self.read(path, 5513)
+
     def setUp(self):
         import numpy as np
         from pyo import Server

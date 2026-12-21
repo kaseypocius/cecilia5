@@ -94,6 +94,47 @@ class ControlledWork:
 
 
 class WorkerActivityTests(unittest.TestCase):
+    def test_failed_publication_or_normalization_preserves_set(self):
+        folder = Path(self.temp.name)
+        master, stem = folder/'master.wav', folder/'tap.wav'
+        real_replace = engine.os.replace
+
+        def replace(src, dst):
+            if Path(dst) == stem:
+                raise OSError('cannot publish stem')
+            real_replace(src, dst)
+
+        def submit(command, spec, *args, **kwargs):
+            result = {'peak_db': -20.0, 'duration': 8.0, 'frames': 128000}
+            if command == 'stitch':
+                staged = Path(spec['output_path'] + '.tmp')
+                staged.write_bytes(b'new')
+                result['staged_path'] = str(staged)
+            elif mode == 'single':
+                Path(spec['output_path']).write_bytes(b'new')
+                path = spec['module_outputs']['a']
+                Path(path).write_bytes(b'new')
+                result['module_results'] = {'a': dict(result, path=path)}
+            future = Future()
+            future.set_result(result)
+            return future
+
+        for mode, normalize in [('chunks', False), ('single', True), ('single', False)]:
+            with self.subTest(mode=mode, normalize=normalize):
+                for path in (master, stem):
+                    path.write_bytes(b'previous')
+                job = engine.RenderJob('publish', 'Set', str(master), self.snapshot(),
+                                       module_outputs={'a': str(stem)}, normalize=normalize)
+                manager = engine.OfflineRenderManager(engine.RenderSettings(num_threads=2, accel_mode=mode))
+                with patch.object(engine._WorkerPool, 'submit_task', side_effect=submit), \
+                     patch.object(engine.os, 'replace', side_effect=real_replace if normalize else replace), \
+                     patch.object(engine, 'normalize_audio_file', side_effect=OSError('normalization failed')):
+                    summary = manager.run_blocking([job])
+                self.assertEqual(summary.failed, 1)
+                self.assertIn('normalization failed' if normalize else 'cannot publish stem', job.error)
+                self.assertEqual([p.read_bytes() for p in (master, stem)], [b'previous'] * 2)
+                self.assertEqual(set(folder.iterdir()), {master, stem})
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix='cecilia-activity-tests-')
         self.addCleanup(self.temp.cleanup)

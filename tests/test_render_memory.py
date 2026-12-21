@@ -442,10 +442,9 @@ class DestinationPreservationTests(unittest.TestCase):
                 with patch('Resources.OfflineRender._SubprocessWorkerHandle',Handle):
                     result=OfflineRenderManager(RenderSettings(accel_mode='single')).run_blocking([job])
                 self.assertEqual(result.failed,1)
-                if writes_partial:self.assertFalse(path.exists())
-                else:
-                    self.assertTrue(path.exists(),'Untouched existing destination was deleted')
-                    self.assertEqual(path.read_bytes(),b'previous completed audio')
+                # Even a partial native write must leave only the old completed audio.
+                self.assertEqual(list(Path(folder).iterdir()), [path])
+                self.assertEqual(path.read_bytes(), b'previous completed audio')
 
 
         # A later failed overwrite must also retain the previous successful job.
