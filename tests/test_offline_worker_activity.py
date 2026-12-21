@@ -305,6 +305,8 @@ class WorkerActivityTests(unittest.TestCase):
                     summary = manager.run_blocking(jobs)
                 self.assertEqual(summary.completed, job_count, [job.error for job in jobs])
                 self.assertEqual({spec['preparation_workers'] for spec in render_specs}, {expected})
+                for spec in render_specs:
+                    self.assertLessEqual(spec.get('prep_leader_workers', 1), expected)
                 self.assertEqual({spec['memory_estimate_bytes'] for spec in render_specs},
                                  {expected * WORKER_BASE_BYTES})
 

@@ -24,6 +24,73 @@ DSP_AVAILABLE = (
 
 
 class PrepCacheUnitTests(unittest.TestCase):
+    def test_overlapping_scopes_do_not_leak_after_out_of_order_exit(self):
+        import threading
+        entered, finish = threading.Event(), threading.Event()
+        def other():
+            with PrepCache.prep_cache_scope('other', leader_workers=3):
+                entered.set()
+                finish.wait(2)
+        with ThreadPoolExecutor(1) as pool:
+            with PrepCache.prep_cache_scope('first', leader_workers=2):
+                future = pool.submit(other)
+                self.assertTrue(entered.wait(1))
+                self.assertEqual(PrepCache.get_prep_cache_dir(), 'first')
+            finish.set()
+            future.result()
+        self.assertIsNone(PrepCache.get_prep_cache_dir())
+        self.assertEqual(PrepCache.get_prep_leader_workers(), 1)
+
+    def test_replacement_preserving_size_and_mtime(self):
+        with tempfile.TemporaryDirectory() as td:
+            source = Path(td)/'a'
+            source.write_bytes(b'one')
+            signature = PrepCache.file_signature(source)
+            stamp = source.stat().st_mtime_ns
+            other = Path(td)/'b'
+            other.write_bytes(b'two')
+            os.utime(other, ns=(stamp, stamp))
+            other.replace(source)
+            self.assertNotEqual(signature, PrepCache.file_signature(source))
+
+    def test_cache_corruption_repaired_and_failed_publication_cleaned(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as td, PrepCache.prep_cache_scope(td):
+            data = np.arange(100)
+            with patch.object(PrepCache.os, 'replace', side_effect=OSError('disk full')):
+                np.testing.assert_array_equal(PrepCache.cached_npy(('x',), data.copy), data)
+            self.assertFalse(list(Path(td).glob('*.tmp')))
+            PrepCache.cached_npy(('x',), data.copy)
+            entry = next(Path(td).glob('*.npy'))
+            for bad in (entry.read_bytes()[:-1]+b'\x01', b'truncated'):
+                entry.write_bytes(bad)
+                np.testing.assert_array_equal(PrepCache.cached_npy(('x',), data.copy), data)
+                np.testing.assert_array_equal(np.load(entry), data)
+
+    def test_waiter_cancellation_and_leader_failure(self):
+        import threading
+        from unittest.mock import Mock
+        started, release = threading.Event(), threading.Event()
+        def fail(tmp):
+            Path(tmp).write_bytes(b'partial')
+            started.set()
+            release.wait(3)
+            raise RuntimeError('leader failed')
+        with tempfile.TemporaryDirectory() as td, PrepCache.prep_cache_scope(td), ThreadPoolExecutor(1) as pool:
+            leader = pool.submit(PrepCache.cached_file, ('key',), '.npy', load_fn=np.load, compute_and_save_fn=fail)
+            self.assertTrue(started.wait(2))
+            compute = Mock(return_value=np.arange(3))
+            try:
+                with self.assertRaises(InterruptedError):
+                    PrepCache.cached_npy(('key',), compute, on_wait=Mock(side_effect=InterruptedError))
+            finally:
+                release.set()
+            compute.assert_not_called()
+            with self.assertRaises(RuntimeError):
+                leader.result()
+            self.assertFalse(list(Path(td).glob('*.tmp')))
+            np.testing.assert_array_equal(PrepCache.cached_npy(('key',), compute), np.arange(3))
+
     def test_concurrent_subprocesses_compute_exactly_once(self):
         """Four concurrent worker processes racing on the same key run compute_fn once."""
         worker_code = (

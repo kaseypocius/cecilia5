@@ -3052,7 +3052,7 @@ class OfflineRenderManager:
                 spec["preparation_workers"] = render_helpers
                 if prep_cache_dir is not None:
                     spec["prep_cache_dir"] = prep_cache_dir
-                    spec["prep_leader_workers"] = min(4, helper_workers)
+                    spec["prep_leader_workers"] = min(4, render_helpers)
                 return pool.submit_task(
                     "render", spec, self.cancel_event,
                     on_progress=lambda widx, ev: handle_render_progress(

@@ -1,5 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
-import os
+from Resources.RenderMemory import preparation_workers
 
 import numpy as np
 
@@ -132,7 +132,7 @@ class Module(BaseModule):
         b_spec = self._timbre_spec("b") if need_b else None
         use_parallel = (need_a and need_b
                         and (size >= 16384 or a_spec[0] == "Wavetable File" or b_spec[0] == "Wavetable File")
-                        and (os.cpu_count() or 1) > 1)
+                        and preparation_workers() > 1)
         if use_parallel:
             self.reportPreparation("Building pad timbres A & B")
             with ThreadPoolExecutor(max_workers=2, thread_name_prefix="Cecilia pad timbre") as pool:
