@@ -167,3 +167,50 @@ class SessionGuiUpdateTests(unittest.TestCase):
             audio.CeciliaLib.setRuntimeValues = orig_set_vals
             audio.CeciliaLib.session = orig_session
             audio.CeciliaLib.getVar = orig_get_var
+
+
+class OscPollingTests(unittest.TestCase):
+    def test_hidden_and_busy_modules_keep_receiving_osc(self):
+        tree = ast.parse((Path(__file__).resolve().parents[1] / 'Resources/audio.py').read_text())
+        base = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == 'BaseModule')
+        methods = [n for n in base.body if isinstance(n, ast.FunctionDef)
+                   and n.name in ('_updateWidgets', '_flushWidgetUpdates')]
+        owners = [object(), object()]
+        session = SimpleNamespace(selected=owners[0], active_modules=lambda: owners)
+        queue, delivered = [], []
+
+        def defer(callback, *args):
+            owner = active_instance.get()
+            def run():
+                with instance_context(owner):
+                    callback(*args)
+            queue.append(run)
+
+        lib = SimpleNamespace(session=session, getVar=lambda name: None, callAfter=defer,
+                              setRuntimeValues=Mock())
+        namespace = dict(CeciliaLib=lib)
+        exec(compile(ast.Module(body=methods, type_ignores=[]), '<audio>', 'exec'), namespace)
+        modules = []
+        for owner in owners:
+            control = Mock()
+            control.setValueFromOSC.side_effect = lambda *args: defer(
+                lambda: delivered.append((active_instance.get(), args)))
+            module = SimpleNamespace(
+                _session_owner=owner, _ui_update_pending=False, _last_ui_values={},
+                _samplers={}, _sliders={'gain': Mock(play=1)}, _openSndCtrlDict={9000: ['/x', '/y']},
+                _openSndCtrlSliderDict={9000: [control, (control, 1)]}, oscReceivers={9000: Mock()})
+            module._flushWidgetUpdates = namespace['_flushWidgetUpdates'].__get__(module)
+            modules.append(module)
+        expected = []
+        for tick, selection in enumerate((0, 1, 0)):
+            session.selected = owners[selection]
+            for index, module in enumerate(modules):
+                value = (tick + index) / 5
+                module.oscReceivers[9000].get.return_value = [value, 1-value]
+                with instance_context(owners[index]):
+                    namespace['_updateWidgets'](module)
+                expected.extend([(owners[index], (value,)), (owners[index], (1-value, 1))])
+        for callback in queue:
+            callback()
+        self.assertEqual(delivered, expected)
+        self.assertEqual(lib.setRuntimeValues.call_count, 2)

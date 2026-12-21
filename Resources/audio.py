@@ -1134,6 +1134,18 @@ class BaseModule:
 
     def _updateWidgets(self):
         try:
+            # OSC drives controls through owner-bound widget callbacks. Poll even
+            # when this editor is hidden or a display batch is still queued.
+            if self._openSndCtrlDict:
+                for key in self._openSndCtrlDict.keys():
+                    values = self.oscReceivers[key].get(all=True)
+                    for i in range(len(values)):
+                        slider = self._openSndCtrlSliderDict[key][i]
+                        if isinstance(slider, tuple):
+                            which = slider[1]
+                            slider[0].setValueFromOSC(values[i], which)
+                        else:
+                            slider.setValueFromOSC(values[i])
             if self._ui_update_pending:
                 return
             changed = []
@@ -1155,16 +1167,6 @@ class BaseModule:
                     if val != last_vals.get(wid):
                         last_vals[wid] = list(val) if isinstance(val, list) else val
                         changed.append((widget, val))
-                if self._openSndCtrlDict:
-                    for key in self._openSndCtrlDict.keys():
-                        values = self.oscReceivers[key].get(all=True)
-                        for i in range(len(values)):
-                            slider = self._openSndCtrlSliderDict[key][i]
-                            if isinstance(slider, tuple):
-                                which = slider[1]
-                                slider[0].setValueFromOSC(values[i], which)
-                            else:
-                                slider.setValueFromOSC(values[i])
             elif self._last_ui_values:
                 self._last_ui_values.clear()
             active = session.active_modules() if session is not None else []
