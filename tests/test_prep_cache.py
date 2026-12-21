@@ -24,6 +24,99 @@ DSP_AVAILABLE = (
 
 
 class PrepCacheUnitTests(unittest.TestCase):
+    def test_pad_table_pitch_and_rate_keys(self):
+        from types import SimpleNamespace
+        for path in (MODULES/'Synthesis/SpectralPad.c5', MODULES/'Mosaique/MosaiqueSpectralPad.c5'):
+            namespace = dict(BaseModule=object, FFT_SIZES=['4096'],
+                             MosaiqueSource=SimpleNamespace(SliceSources=type('Slices', (), {})))
+            exec(compile(path.read_text().split('Interface =')[0], str(path), 'exec'), namespace)
+            module = object.__new__(namespace['Module'])
+            spec = ('Warm Strings', 36, None, 0., 'Single Cycle')
+            if path.stem.startswith('Mosaique'):
+                spec += (None,)
+            with tempfile.TemporaryDirectory() as td:
+                for index, (rate, size, pitch, bands) in enumerate((
+                        (48000, 4096, 420, None), (96000, 4096, 420, None),
+                        (48000, 8192, 420, None), (48000, 4096, 520, None),
+                        (48000, 4096, 420, {0})), 1):
+                    module.sr = rate
+                    def prepare():
+                        waves, peak = module._compute_timbre_bands(
+                            spec, size, 19, [pitch, 1040, 5760], active_bands=bands)
+                        return [None if wave is None else wave.tobytes() for wave in waves], peak
+                    expected = prepare()
+                    with PrepCache.prep_cache_scope(td):
+                        self.assertEqual(prepare(), expected)
+                        self.assertEqual(prepare(), expected)
+                    self.assertEqual(len(list(Path(td).glob('*.npz'))), index)
+
+    def test_analysis_and_wavetable_keys(self):
+        from Resources.AudioFileIO import AudioWriter
+        from Resources.SinusoidalAnalysis import analyze_recording
+        from Resources.Wavetable import read_bank
+        with tempfile.TemporaryDirectory() as td:
+            source = str(Path(td)/'src.wav')
+            with AudioWriter(source, 48000, 1, 8192) as writer:
+                writer.write(np.random.default_rng(21).normal(0, .1, (8192, 1)))
+            default = dict(offset=0, seconds=.1, size=512, tracks=5, output_rate=48000)
+            for index, change in enumerate(({}, dict(offset=.01), dict(seconds=.08), dict(size=1024),
+                                            dict(tracks=4), dict(output_rate=96000), dict(frame_limit=1573)), 1):
+                args = dict(default, **change)
+                reference = analyze_recording(source, **args)
+                with PrepCache.prep_cache_scope(td):
+                    for _ in range(2):
+                        actual = analyze_recording(source, **args)
+                        for field in ('frequencies', 'amplitudes', 'noise_rms', 'band_edges'):
+                            self.assertEqual(getattr(actual, field).tobytes(), getattr(reference, field).tobytes())
+                self.assertEqual(len(list(Path(td).glob('*.npz'))), index)
+            for index, (offset, size, limit) in enumerate(((0, 512, 4), (.01, 512, 4),
+                                                            (0, 1024, 4), (0, 512, 8)), 1):
+                reference = read_bank(source, offset, size, max_frames=limit)
+                with PrepCache.prep_cache_scope(td):
+                    for _ in range(2):
+                        actual = read_bank(source, offset, size, max_frames=limit)
+                        self.assertEqual(actual.tobytes(), reference.tobytes())
+                self.assertEqual(len(list(Path(td).glob('*.npy'))), index)
+
+    def test_grain_bank_slice_boundaries_and_precision(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from Resources.AudioFileIO import AudioWriter
+        from Resources.MosaiqueGranular import CorpusBank
+
+        with tempfile.TemporaryDirectory() as td:
+            paths = [str(Path(td)/f'{i}.wav') for i in range(2)]
+            for i, path in enumerate(paths):
+                with AudioWriter(path, 48000, 1, 512) as writer:
+                    writer.write(np.random.default_rng(i).normal(0, .1, (512, 1)))
+
+            def table(size, chnls):
+                stream = np.zeros(size, dtype='f' if width == 4 else 'd')
+                return SimpleNamespace(_base_objs=[SimpleNamespace(getTableStream=lambda: stream)])
+
+            for index, (offset, length, width) in enumerate(((0, 120, 4), (5, 120, 4), (5, 128, 4),
+                                                              (5, 128, 8)), 1):
+                entries = [SimpleNamespace(path=path, start_frame=offset, frame_count=n)
+                           for path, n in zip(paths, (length, 256-length))]
+                bank = CorpusBank(None, entries=entries)
+                def audio():
+                    return bank.load_data_table(table)._base_objs[0].getTableStream().tobytes()
+                reference = audio()
+                with patch('Resources.MosaiqueGranular.sample_width', return_value=width), \
+                     PrepCache.prep_cache_scope(td):
+                    self.assertEqual(audio(), reference)
+                    self.assertEqual(audio(), reference)
+                self.assertEqual(len(list(Path(td).glob('*.cbank'))), index)
+
+    def test_no_disk_headroom_creates_no_files(self):
+        from unittest.mock import patch, Mock
+        with tempfile.TemporaryDirectory() as td, PrepCache.prep_cache_scope(td), \
+             patch.object(PrepCache.shutil, 'disk_usage', return_value=Mock(free=1)):
+            data = np.arange(8)
+            self.assertEqual(PrepCache.cached_npy(('x',), data.copy, estimated_bytes=64).tobytes(),
+                             data.tobytes())
+            self.assertEqual(list(Path(td).iterdir()), [])
+
     def test_overlapping_scopes_do_not_leak_after_out_of_order_exit(self):
         import threading
         entered, finish = threading.Event(), threading.Event()

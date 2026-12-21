@@ -409,10 +409,6 @@ class SpatialNativeTests(unittest.TestCase):
                 srv.shutdown()
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 @unittest.skipUnless(DSP_AVAILABLE, 'Requires pyo')
 class TeardownTests(unittest.TestCase):
     def test_dead_proxy_does_not_interrupt_matrix_retention(self):
@@ -427,3 +423,7 @@ class TeardownTests(unittest.TestCase):
         with patch.object(audio.gc, 'get_objects', return_value=[proxy]), \
              patch.object(audio.CeciliaLib, 'session', SimpleNamespace(modules=[])):
             audio.AudioServer.cleanup_module(shell)
+
+
+if __name__ == "__main__":
+    unittest.main()

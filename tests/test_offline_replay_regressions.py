@@ -273,10 +273,6 @@ class OfflineCorrectnessTests(unittest.TestCase):
             self.assertFalse(os.path.exists(path), f'Cancellation left {path}')
 
 
-if __name__ == '__main__':
-    unittest.main()
-
-
 @unittest.skipUnless(AVAILABLE, 'Requires native DSP')
 class WideReplayTests(unittest.TestCase):
     def test_manual_fade_does_not_lose_first_buffer(self):
@@ -351,3 +347,7 @@ class WideReplayTests(unittest.TestCase):
                             self.assertEqual(signature(tap), reference[1])
                     for path in folder.glob('*.wav'):
                         path.unlink()
+
+
+if __name__ == '__main__':
+    unittest.main()
