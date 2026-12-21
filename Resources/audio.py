@@ -1895,7 +1895,7 @@ class AudioServer():
         self.timeOpened = True
         fade = CeciliaLib.getVar("globalFade")
         analysis = getattr(self, 'analysis_warmup', 0.0)
-        if analysis and hasattr(self, 'globalamp'):
+        if hasattr(self, 'globalamp'):
             self.globalamp.play(delay=analysis)
         else:
             self.globalamp = Fader(fadein=fade, fadeout=fade, dur=CeciliaLib.getVar("totalTime")).play(delay=analysis)
@@ -2221,10 +2221,10 @@ class AudioServer():
             from .Session import mix_signals
             self._check_corpus_memory(instances)
             self._plan_spectral_analysis(instances)
-            if self.analysis_warmup:
-                fade = CeciliaLib.getVar('globalFade')
-                self.globalamp = Fader(fadein=fade, fadeout=fade,
-                    dur=CeciliaLib.getVar('totalTime')).play(delay=self.analysis_warmup)
+            # Schedule the envelope before any signal that will read it.
+            fade = CeciliaLib.getVar('globalFade')
+            self.globalamp = Fader(fadein=fade, fadeout=fade,
+                dur=CeciliaLib.getVar('totalTime')).play(delay=self.analysis_warmup)
             signals = {}
             output_signals = {}
             for instance in instances:

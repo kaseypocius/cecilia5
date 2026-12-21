@@ -1548,7 +1548,7 @@ class _HeadlessRenderWorker:
             analysis = self.srv_shell.analysis_warmup
             # Build the fade before its consumers. Creating it after an output
             # Sig makes that Sig read the previous DSP buffer's envelope.
-            if analysis and global_fade > 0:
+            if global_fade > 0:
                 self.srv_shell.globalamp = Fader(fadein=global_fade, fadeout=global_fade,
                                                 dur=total_time).play(delay=analysis)
             reporter.analysis_warmup = analysis
@@ -1597,8 +1597,6 @@ class _HeadlessRenderWorker:
                         if sig_len != nchnls:
                             mod_sig = Mix(mod_sig, voices=nchnls)
                         if global_fade > 0.0:
-                            if not hasattr(self.srv_shell, "globalamp"):
-                                self.srv_shell.globalamp = Fader(fadein=global_fade, fadeout=global_fade, dur=total_time).play(delay=analysis)
                             mod_sig = mod_sig * self.srv_shell.globalamp
                         mod_rec = Record(
                             mod_sig,
@@ -1621,8 +1619,6 @@ class _HeadlessRenderWorker:
                 self.srv_shell._loadOutputPlugins()
 
             if global_fade > 0.0:
-                if not hasattr(self.srv_shell, "globalamp"):
-                    self.srv_shell.globalamp = Fader(fadein=global_fade, fadeout=global_fade, dur=total_time).play(delay=analysis)
                 if len(chain.modules) > 1:
                     self.srv_shell.output.mul = self.srv_shell.globalamp
                 else:
@@ -2189,7 +2185,7 @@ class _HeadlessRenderWorker:
             chain.modules = [inst]
             CeciliaLib.session = chain
 
-            if analysis and global_fade > 0:
+            if global_fade > 0:
                 self.srv_shell.globalamp = Fader(fadein=global_fade, fadeout=global_fade,
                                                 dur=total_time).play(delay=analysis)
             stem_reader = SfPlayer(temp_mixed_wav, speed=1, loop=False, interp=1).play()
@@ -2197,8 +2193,6 @@ class _HeadlessRenderWorker:
             with instance_context(inst):
                 self.srv_shell._loadOutputPlugins()
             if global_fade > 0.0:
-                if not hasattr(self.srv_shell, 'globalamp'):
-                    self.srv_shell.globalamp = Fader(fadein=global_fade, fadeout=global_fade, dur=total_time).play(delay=analysis)
                 self.srv_shell.output.mul = self.srv_shell.globalamp
             if warmup_frames:
                 srv.startoffset = warmup_seconds
