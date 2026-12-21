@@ -2145,7 +2145,7 @@ class AudioServer():
         # pyo's MatrixPointer_base does not INCREF its backing NewMatrix_base.
         # Keep matrices alive until downstream PyoObjects finish tearing down.
         retained_matrices = [
-            obj for obj in gc.get_objects() if isinstance(obj, PyoMatrixObject)
+            obj for obj in gc.get_objects() if issubclass(type(obj), PyoMatrixObject)
         ]
         if getattr(self, 'analysis_warmup', 0):
             self.server.startoffset = 0

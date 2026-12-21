@@ -1651,7 +1651,7 @@ class _HeadlessRenderWorker:
             # has been destroyed, then release the matrices before srv.shutdown().
             retained_matrices = [
                 obj for obj in gc.get_objects()
-                if isinstance(obj, self.audio_mod.PyoMatrixObject)
+                if issubclass(type(obj), self.audio_mod.PyoMatrixObject)
             ]
             if srv.getIsStarted():
                 srv.stop()
