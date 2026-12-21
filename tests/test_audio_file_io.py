@@ -9,6 +9,28 @@ from Resources.OfflineRender import normalize_audio_file, _HeadlessRenderWorker
 
 
 class AudioFileIOTests(unittest.TestCase):
+    def test_reusable_buffer_contract_and_final_block(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = str(Path(folder)/'mapped.wav')
+            samples = np.eye(19, 8) * .5
+            samples[-1, 7] = -.25
+            for sampletype in (0, 1, 2, 3):
+                with AudioWriter(path, 48000, 8, 19, sampletype=sampletype) as writer:
+                    writer.write(samples[:16])
+                    writer.write(samples[16:])
+                with AudioReader(path) as reader:
+                    storage = np.zeros((16, 8))
+                    readonly = storage.view()
+                    readonly.flags.writeable = False
+                    for invalid in (storage[:2], storage[:, :4], storage.T, storage.astype('f'),
+                                    readonly, storage.ravel()):
+                        with self.assertRaises(ValueError):
+                            reader.read(4, out=invalid)
+                        self.assertEqual(reader.position, 0)
+                    blocks = [b.copy() for b in reader.blocks(max_block_frames=8, reuse_buffer=True)]
+                    self.assertEqual(list(map(len, blocks)), [8, 8, 3])
+                    np.testing.assert_array_equal(np.concatenate(blocks), samples)
+
     def test_segment_export_bounds_reads_and_preserves_channel_order(self):
         with tempfile.TemporaryDirectory() as folder:
             source, target = (str(Path(folder)/n) for n in ('source.wav','target.wav'))
