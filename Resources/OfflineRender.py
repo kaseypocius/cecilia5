@@ -48,6 +48,17 @@ from .RenderMemory import preparation_workers, preparation_worker_scope
 EVENT_PREFIX = "\x02CEC_OFFLINE:"
 
 
+def _path_keys(path):
+    """Compare normalized names as well as existing files linked under other names."""
+    keys = {unicodedata.normalize('NFC', os.path.realpath(path)).casefold()}
+    try:
+        info = os.stat(path)
+    except FileNotFoundError:
+        return keys
+    keys.add((info.st_dev, info.st_ino))
+    return keys
+
+
 def _disjoint_path_groups(groups):
     """Check for aliases between jobs, including their input and output paths."""
     seen = set()
@@ -56,14 +67,10 @@ def _disjoint_path_groups(groups):
         for path in paths:
             if not path:
                 return False
-            keys.add(unicodedata.normalize('NFC', os.path.realpath(path)).casefold())
             try:
-                info = os.stat(path)
-            except FileNotFoundError:
-                continue
+                keys.update(_path_keys(path))
             except OSError:
                 return False
-            keys.add((info.st_dev, info.st_ino))
         if seen & keys:
             return False
         seen.update(keys)
@@ -757,6 +764,11 @@ def disjoint_output_branches(snapshot):
         mod_name = os.path.splitext(os.path.basename(mod_by_id[oid]["module_path"]))[0]
         branches.append((f"branch_{idx + 1}_{mod_name}", oid, anc, oid in muted_ids))
     return branches
+
+
+def _branch_stem_path(output_path, label):
+    root, extension = os.path.splitext(output_path)
+    return f"{root}_{label}{extension}"
 
 
 def extract_disjoint_output_branches(snapshot: Dict[str, Any]) -> Optional[List[Tuple[str, Dict[str, Any], bool]]]:
@@ -3182,7 +3194,6 @@ class OfflineRenderManager:
                     assert branches is not None
                     tmp_dir = self._make_temp_dir()
                     want_stems = job.export_stems or self.settings.export_stems
-                    base_no_ext, out_ext = os.path.splitext(job.output_path)
 
                     sub_fracs = [0.0] * len(branches)
 
@@ -3198,7 +3209,7 @@ class OfflineRenderManager:
                             continue
                         export_path = None
                         if want_stems:
-                            export_path = f"{base_no_ext}_{b_lbl}{out_ext}"
+                            export_path = _branch_stem_path(job.output_path, b_lbl)
                             job.stem_paths.append(export_path)
                             with self._lock:
                                 self._track_output(export_path)

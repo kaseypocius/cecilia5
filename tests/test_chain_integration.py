@@ -596,6 +596,76 @@ class ChainIntegrationTests(unittest.TestCase):
         self.server.shutdown()
         self.assertEqual(self.errors, [])
 
+    def batch_dialog(self, mode, names=('one', 'two')):
+        from Resources import OfflineRenderDialog as studio
+
+        method = {'presets': self.main.applyBatchProcessingPreset,
+                  'folder': self.main.applyBatchProcessingFolder}[mode]
+        with patch.object(studio, 'list_module_presets', return_value=['init', *names]):
+            method()
+        dialog = studio.OfflineRenderDialog._instance
+        self.assertEqual(dialog.notebook.GetSelection(), {'presets': 1, 'folder': 2}[mode])
+        dialog.choice_format.SetStringSelection('wav')
+        dialog._on_format_changed(None)
+        dialog.choice_bitdepth.SetSelection(0)
+        dialog.choice_sr.SetStringSelection('44100')
+        dialog.choice_threads.SetStringSelection('2')
+        if mode == 'presets':
+            dialog.preset_checklist.Check(0, False)
+            dialog.preset_prefix_ctrl.SetValue('source-')
+            dialog.preset_dir_ctrl.SetValue(str(self.folder / 'presets-render'))
+        else:
+            dialog.folder_in_ctrl.SetValue(str(self.folder))
+            dialog.folder_suffix_ctrl.SetValue('-folder-render')
+            dialog.folder_out_ctrl.SetValue(str(self.folder / 'folder-render'))
+        return dialog
+
+    def wait_for_bounce(self, dialog):
+        import time
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            self.app.Yield()
+            if dialog._manager is None:
+                break
+            time.sleep(.01)
+        self.assertIsNone(dialog._manager, 'Offline Render Studio timed out')
+        self.assertEqual(self.errors, [])
+
+    def test_folder_batch_rejects_source_overwrites_and_colliding_outputs(self):
+        second = self.two_sources()
+        self.lib.session.connect(second.id)
+        dialog = self.batch_dialog('folder')
+        dialog.chk_export_stems.SetValue(True)
+        self.assertTrue(dialog.chk_export_stems.IsEnabled())
+        dialog.folder_out_ctrl.SetValue(str(self.folder))
+        branch_name = f'source-folder-render_Master_branch_1_{self.fixture.stem}.wav'
+        for name in ('source-folder-render_Master.wav', 'source.aif', branch_name):
+            with self.subTest(name=name):
+                # libsndfile detects audio by header, independent of extension.
+                other = self.folder / name
+                other.write_bytes(self.source.read_bytes())
+                try:
+                    with patch.object(self.lib, 'showErrorDialog') as error:
+                        jobs = dialog._build_jobs(dialog._collect_settings())
+                finally:
+                    other.unlink()
+                self.assertIsNone(jobs, 'folder processing could replace a source or another job')
+                error.assert_called_once()
+                self.assertIn(branch_name if name == branch_name else 'source-folder-render_Master.wav',
+                              error.call_args.args[1])
+        dialog._on_close(None)
+
+    def test_batch_requires_at_least_one_output(self):
+        dialog = self.batch_dialog('folder')
+        dialog.chk_master_output.SetValue(False)
+        dialog._set_all_module_stems(False)
+        with patch.object(self.lib, 'showErrorDialog') as error:
+            jobs = dialog._build_jobs(dialog._collect_settings())
+        self.assertIsNone(jobs)
+        error.assert_called_once()
+        self.assertEqual(error.call_args.args[0], 'No Outputs Selected')
+        dialog._on_close(None)
+
     def test_selected_source_controls_batch_files_and_duration(self):
         second = self.two_sources()
         other = self.folder / 'alternate.wav'
@@ -610,31 +680,33 @@ class ChainIntegrationTests(unittest.TestCase):
         self.assertIs(self.lib.session.source, second)
         initial_path = self.first.inputs.cfileinList[0].filePath
         initial_duration = self.lib.getVar('totalTime')
+        self.addCleanup(self.lib.setVar, 'useSoundDur', self.lib.getVar('useSoundDur'))
         self.lib.setVar('useSoundDur', 1)
-        progress = Mock()
-        progress.Update.return_value = (True, False)
-        rendered = []
-        def render(filename):
-            rendered.append((self.first.inputs.cfileinList[0].filePath,
-                             second.inputs.cfileinList[0].filePath, self.lib.getVar('totalTime')))
-        with patch.object(self.wx, 'ProgressDialog', return_value=progress), \
-                patch.object(self.frame.controlPanel, 'onBatchProcessing', side_effect=render), \
-                patch.object(processor.editor.presets, 'getPresets', return_value=['init', 'one']), \
-                patch.object(self.lib, 'loadPresetFromFile'):
-            self.main.applyBatchProcessingPreset('source-presets')
-            self.assertEqual(rendered[0][0], initial_path)
-            self.assertEqual(rendered[0][1], str(other))
-            self.assertAlmostEqual(rendered[0][2], .25)
-            self.assertEqual(self.lib.getVar('totalTime'), initial_duration)
-            rendered.clear()
-            self.main.applyBatchProcessingFolder('source-folder')
-        self.assertTrue(rendered)
-        for first_path, second_path, duration in rendered:
-            self.assertEqual(first_path, initial_path)
-            self.assertAlmostEqual(duration, .25 if second_path == str(other) else .5)
-        self.assertEqual(self.lib.getVar('totalTime'), initial_duration)
-        self.assertIs(self.lib.session.source, second)
-        self.lib.setVar('useSoundDur', 0)
+        for mode in ('presets', 'folder'):
+            with self.subTest(mode=mode):
+                dialog = self.batch_dialog(mode, names=('one',))
+                with patch('Resources.OfflineRenderDialog.load_preset_dict', return_value={}):
+                    jobs = dialog._build_jobs(dialog._collect_settings())
+                self.assertEqual(len(jobs), 1 if mode == 'presets' else 2)
+                paths = []
+                for job in jobs:
+                    modules = {m['id']: m for m in job.snapshot['modules']}
+                    def sound(module):
+                        return modules[module.id]['settings']['userInputs']['snd']['path']
+                    self.assertEqual(sound(self.first), initial_path)
+                    paths.append(sound(second))
+                    self.assertAlmostEqual(job.snapshot['output']['totalTime'],
+                                           .25 if sound(second) == str(other) else .5)
+                    if mode == 'presets':
+                        self.assertEqual(modules[processor.id]['preset'], 'one')
+                self.assertCountEqual(paths, [str(other)] if mode == 'presets' else [str(other), initial_path])
+                self.assertEqual(self.lib.getVar('totalTime'), initial_duration)
+                self.assertIs(self.lib.session.source, second)
+                self.assertEqual(second.inputs.cfileinList[0].filePath, str(other))
+        dialog.select_mode('single')
+        dialog._on_use_input_sound_dur(None)
+        self.assertEqual(dialog.single_dur_spin.GetValue(), .25)
+        dialog._on_close(None)
         self.assertEqual(self.errors, [])
 
     def test_live_mute_and_history_leave_audio_running(self):
@@ -1473,34 +1545,38 @@ class ChainIntegrationTests(unittest.TestCase):
         self.assertEqual(self.errors, [])
 
     def test_graph_bounce_and_batch_rendering(self):
+        from Resources import OfflineRenderDialog as studio
         self.branch_graph()
-        self.lib.setVar('audioFileType', 'wav')
-        self.lib.setVar('sampSize', 0)
-        progress = Mock()
-        progress.Update.return_value = (True, False)
-        bounce = self.folder / 'bounce.wav'
+        self.lib.setVar('offlineAudioFileType', 'wav')
+        self.lib.setVar('offlineSampSize', 0)
+        self.lib.setVar('offlineSr', 44100)
+        self.lib.setVar('offlineThreads', 2)
         panel = self.frame.controlPanel
-        panel.outputFilename = str(bounce)
-        with patch.object(panel, 'showBounceDialog'):
+        panel.outputFilename = str(self.folder / 'bounce.wav')
+        with patch.object(studio.OfflineRenderDialog, '_show_render_error_dialog',
+                          side_effect=lambda *args: self.errors.append(args)):
             panel.onBounceToDisk()
-        import time
-        deadline = time.monotonic() + 10
-        while self.server.isAudioServerRunning() and time.monotonic() < deadline:
-            time.sleep(.05)
-        self.assertFalse(self.server.isAudioServerRunning())
-        self.lib.stopCeciliaSound()
-        self.assertTrue(bounce.is_file())
-        self.assertFalse(self.frame.grid.running)
-        presets = self.lib.session.selected.editor.presets
-        with patch.object(self.wx, 'ProgressDialog', return_value=progress), \
-                patch.object(presets, 'getPresets', return_value=['init', 'one', 'two']), \
-                patch.object(self.lib, 'loadPresetFromFile'):
-            self.main.applyBatchProcessingPreset('presets-render')
-            self.main.applyBatchProcessingFolder('folder-render')
-        for filename in ('presets-render/source-one.wav', 'presets-render/source-two.wav',
-                         'folder-render/source-folder-render.wav'):
+            dialog = studio.OfflineRenderDialog._instance
+            self.wait_for_bounce(dialog)
+            self.assertEqual(panel.outputFilename, str(self.folder / 'bounce_Master.wav'))
+            self.assertFalse(self.server.isAudioServerRunning())
+            self.assertFalse(self.frame.grid.running)
+            # Isolate folder inputs from this test's new bounce.
+            inputs = self.folder / 'input'
+            inputs.mkdir()
+            (inputs / self.source.name).write_bytes(self.source.read_bytes())
+            with patch.object(studio, 'load_preset_dict', return_value={}):
+                for mode in ('presets', 'folder'):
+                    dialog = self.batch_dialog(mode)
+                    dialog.folder_in_ctrl.SetValue(str(inputs))
+                    dialog.on_start_render(None)
+                    self.wait_for_bounce(dialog)
+        dialog._on_close(None)
+        for filename in ('bounce_Master.wav', 'presets-render/source-01_one_Master.wav',
+                         'presets-render/source-02_two_Master.wav', 'folder-render/source-folder-render_Master.wav'):
             with wave.open(str(self.folder / filename), 'rb') as stream:
-                self.assertGreaterEqual(stream.getnframes(), 8820)
+                self.assertEqual((stream.getframerate(), stream.getnframes()), (44100, 8820))
+                self.assertTrue(any(stream.readframes(8820)))
         self.assertFalse(self.frame.grid.running)
         self.assertTrue(self.frame.addModuleButton._enable)
         self.assertTrue(all(m.editor.presets.presetChoice._enable for m in self.lib.session.modules))
@@ -1508,22 +1584,20 @@ class ChainIntegrationTests(unittest.TestCase):
 
     def test_both_batch_modes_restore_graph_controls(self):
         self.branch_graph()
-        presets = self.lib.session.selected.editor.presets
-        progress = Mock()
-        progress.Update.return_value = (True, False)
-        def render(filename):
-            self.ui.playback_state(self.frame, True)
-        with patch.object(self.frame.controlPanel, 'onBatchProcessing', side_effect=render) as batch, \
-                patch.object(self.wx, 'ProgressDialog', return_value=progress), \
-                patch.object(presets, 'getPresets', return_value=['init', 'one', 'two']), \
-                patch.object(self.lib, 'loadPresetFromFile') as load:
-            for method in (self.main.applyBatchProcessingPreset, self.main.applyBatchProcessingFolder):
-                method('batch-results')
+        with patch('Resources.OfflineRenderDialog.load_preset_dict', return_value={}) as load:
+            for mode in ('presets', 'folder'):
+                dialog = self.batch_dialog(mode)
+                jobs = dialog._build_jobs(dialog._collect_settings())
+                self.assertEqual(len(jobs), 2 if mode == 'presets' else 1)
+                dialog._set_controls_rendering(True)
+                self.assertFalse(dialog.btn_start.IsEnabled())
+                dialog._set_controls_rendering(False)
+                self.assertTrue(dialog.btn_start.IsEnabled())
                 self.assertFalse(self.frame.grid.running)
                 self.assertTrue(self.frame.addModuleButton._enable)
                 self.assertTrue(all(m.editor.presets.presetChoice._enable for m in self.lib.session.modules))
-            self.assertEqual([call.args[0] for call in load.call_args_list], ['one', 'two'])
-            self.assertGreaterEqual(batch.call_count, 3)
+            self.assertEqual([call.args[1] for call in load.call_args_list], ['one', 'two'])
+        dialog._on_close(None)
         self.assertEqual(self.errors, [])
 
     def test_serial_audio_duplicate_instances_and_repeat_cleanup(self):

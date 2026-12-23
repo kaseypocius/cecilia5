@@ -50,6 +50,8 @@ from .OfflineRender import (
     RenderJob,
     RenderSettings,
     RenderSummary,
+    _branch_stem_path,
+    _path_keys,
     apply_preset_to_snapshot,
     apply_sound_to_snapshot,
     disjoint_output_branches,
@@ -1376,14 +1378,14 @@ class OfflineRenderDialog(wx.Frame):
     def _on_use_input_sound_dur(self, _evt):
         if not CeciliaLib.session.modules:
             return
-        snap = CeciliaLib.captureSession()
-        for mod in snap.get("modules", []):
-            if mod["id"] in snap.get("source_ids", []):
-                for name, info in mod.get("settings", {}).get("userInputs", {}).items():
-                    dur = float(info.get("dur" + name, 0.0) or 0.0)
-                    if dur > 0:
-                        self.single_dur_spin.SetValue(dur)
-                        return
+        try:
+            duration = self._source_sound_duration(CeciliaLib.captureSession())
+        except OSError as exc:
+            CeciliaLib.showErrorDialog("Input Sound Error", str(exc))
+            return
+        if duration:
+            self.single_dur_spin.SetValue(duration)
+            return
         CeciliaLib.showErrorDialog("No Input Sound", "Load a source sound file first to read its duration.")
 
     def _on_add_queue_item(self, _evt):
@@ -1496,6 +1498,25 @@ class OfflineRenderDialog(wx.Frame):
             normalize_target_db=norm_db,
         )
 
+    @staticmethod
+    def _source_sound_duration(snapshot):
+        """Use the selected source even when a downstream processor is being edited."""
+        from .AudioFileIO import AudioReader
+
+        source_id = snapshot.get("source_id")
+        source = next((m for m in snapshot["modules"] if m["id"] == source_id), None)
+        if source is None:
+            return None
+        for name, slot in source["settings"].get("userInputs", {}).items():
+            if slot.get("file_type") == "json" or not slot.get("path") or slot.get("mode", 0) != 0:
+                continue
+            duration = float(slot.get("dur" + name) or 0)
+            if duration > 0:
+                return duration
+            with AudioReader(slot["path"]) as audio:
+                return audio.info.frames / audio.info.sample_rate
+        return None
+
     def _build_jobs(self, settings: RenderSettings) -> Optional[List[RenderJob]]:
         if not CeciliaLib.session.modules:
             CeciliaLib.showErrorDialog("No Active Module", "Open a Cecilia module or chain session first.")
@@ -1504,6 +1525,7 @@ class OfflineRenderDialog(wx.Frame):
         tab_idx = self.notebook.GetSelection()
         ext = settings.audio_file_type
         jobs: List[RenderJob] = []
+        input_files = []
 
         if tab_idx == 0:  # Single Bounce
             out_path = self.single_path_ctrl.GetValue().strip()
@@ -1574,6 +1596,14 @@ class OfflineRenderDialog(wx.Frame):
                 if err:
                     CeciliaLib.showErrorDialog("Missing Sound Input", f"Preset '{pname}': {err}")
                     return None
+                if CeciliaLib.getVar("useSoundDur"):
+                    try:
+                        duration = self._source_sound_duration(psnap)
+                    except OSError as exc:
+                        CeciliaLib.showErrorDialog("Batch Input Error", str(exc))
+                        return None
+                    if duration:
+                        psnap["output"]["totalTime"] = duration
                 safe_p = "".join(c if c not in '/\\:*?"<>|' else "_" for c in pname)
                 base_fname = f"{prefix}{idx + 1:02d}_{safe_p}"
                 fpath_base = os.path.join(out_dir, f"{base_fname}.{ext}")
@@ -1594,8 +1624,8 @@ class OfflineRenderDialog(wx.Frame):
 
         elif tab_idx == 2:  # Batch Sound Folder
             in_dir = self.folder_in_ctrl.GetValue().strip()
-            files = self._scan_valid_sounds(in_dir)
-            if not files:
+            input_files = self._scan_valid_sounds(in_dir)
+            if not input_files:
                 CeciliaLib.showErrorDialog(
                     "No Audio Files Found",
                     "Select a source folder containing valid audio files (.wav, .aif, .flac, .ogg, etc.).",
@@ -1617,7 +1647,7 @@ class OfflineRenderDialog(wx.Frame):
                 CeciliaLib.showErrorDialog("Missing Auxiliary Input", err)
                 return None
 
-            for fpath in files:
+            for fpath in input_files:
                 stem_name = os.path.splitext(os.path.basename(fpath))[0]
                 try:
                     fsnap = apply_sound_to_snapshot(
@@ -1673,6 +1703,34 @@ class OfflineRenderDialog(wx.Frame):
                         normalize_target_db=settings.normalize_target_db,
                     )
                 )
+
+        # Validate final names, including the _Master suffix, before workers
+        # can overwrite a folder input or another batch job's output.
+        if tab_idx != 0:
+            try:
+                reserved = {key for path in input_files for key in _path_keys(path)}
+                for job in jobs:
+                    outputs = list(job.module_outputs.values())
+                    if job.master_output:
+                        outputs.append(job.output_path)
+                    if not job.module_outputs and settings.export_stems:
+                        branches = disjoint_output_branches(job.snapshot) or []
+                        outputs.extend(_branch_stem_path(job.output_path, label)
+                                       for label, _, _, muted in branches if not muted)
+                    if not outputs:
+                        CeciliaLib.showErrorDialog("No Outputs Selected",
+                            "Enable the Master Mix or select at least one module stem.")
+                        return None
+                    for path in outputs:
+                        keys = _path_keys(path)
+                        if reserved & keys:
+                            CeciliaLib.showErrorDialog("Batch Output Conflict",
+                                f"Another input or output uses {path}. Choose a different folder or name.")
+                            return None
+                        reserved.update(keys)
+            except OSError as exc:
+                CeciliaLib.showErrorDialog("Batch Output Error", str(exc))
+                return None
 
         return jobs
 
