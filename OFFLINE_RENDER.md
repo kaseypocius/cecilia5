@@ -38,12 +38,18 @@ Batch-renders multiple presets for the currently active module:
 - Checklist with **`Select All`**, **`Select None`**, and **`Refresh`** buttons.
 - Target folder selection and filename prefix.
 - Options to preserve the currently loaded input audio file and restore preset-specific global settings (duration, master plugins).
+- When **Use Sound Duration on Batch Processing** is enabled, the selected source sound sets the preset job duration. Editing a processor leaves that source selected. The live timeline stays unchanged.
 
 ### Batch Sound Folder
 Processes an entire folder of input audio files through the current processing graph:
 - Source and output folder selection.
 - Automatic or manual input slot selection for modules with multiple audio inputs (`cfilein` / `csampler`).
 - Option to match each output file's duration to its corresponding input audio file.
+
+Studio checks the final names, including the `_Master` suffix and stem labels,
+before starting a batch. When two outputs share a destination, or an output
+would overwrite a sound in the source folder, choose a different destination
+or suffix. Batches need at least one enabled output.
 
 ### Render Queue
 Capture-and-render queue for auditioning parameter variations and arrangements:
@@ -159,7 +165,13 @@ outputs use space on the destination volume. During replacement Cecilia
 keeps rollback copies of existing outputs using hard links where supported.
 If a later replacement fails, Cecilia attempts to restore the previous set.
 Each replacement is atomic but a crash can interrupt the set.
-[Regression fixtures and limits](tests/SONIC_REGRESSIONS.md). Finalization runs in output order when paths could
+Cecilia rejects an incomplete recording, wrong sample rate or wrong channel
+count before combining chunks or branches. Native float WAV files also undergo
+a finite-sample check when no trimming or encoding is required. See the
+[regression fixtures and limits](tests/SONIC_REGRESSIONS.md) and the
+[pyo 1.0.6 pitch-module note](tests/SONIC_REGRESSIONS.md#native-pyo-106-dependency).
+
+Finalization runs in output order when paths could
 refer to the same file. One job can also normalize independent outputs in
 parallel within the CPU and memory allowance. Each output retains its original
 sample order, crossfade and encoder settings.
