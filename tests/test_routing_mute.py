@@ -69,7 +69,7 @@ class RoutingMuteTests(unittest.TestCase):
                                    showErrorDialog=Mock(), resetControls=Mock())
         namespace = {'__package__': 'Resources', 'CeciliaLib': self.lib, 'traceback': traceback,
                      'instance_context': instance_context, 'Sig': Signal, 'SigTo': Signal, 'Interp': interpolate,
-                     'Mix': lambda value, voices: value}
+                     'Mix': lambda value, voices: value, 'Fader': Mock()}
         exec(compile(ast.Module(body=methods, type_ignores=[]), '<audio builder>', 'exec'), namespace)
         server = SimpleNamespace(cleanup_module=Mock(), moduleMuteSignals={}, runtimeModules=[],
                                  _loadOutputPlugins=Mock(), _check_corpus_memory=Mock())
