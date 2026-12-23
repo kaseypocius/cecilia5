@@ -2817,15 +2817,20 @@ class OfflineRenderManager:
             self._temp_dirs.append(d)
         return d
 
-    def _cleanup_temps(self):
+    def _cleanup_temps(self, directories=None):
         # A terminated worker cannot run its own finally block. All of its
         # scratch files live in directories unique to this manager. Never
         # infer ownership from a destination name shared by other renders.
         with self._lock:
-            dirs = list(self._temp_dirs)
-            self._temp_dirs.clear()
+            dirs = list(self._temp_dirs if directories is None else directories)
+        removed = set()
         for directory in dirs:
             shutil.rmtree(directory, ignore_errors=True)
+            if not os.path.lexists(directory):
+                removed.add(directory)
+        # Retry any busy directories at pool shutdown.
+        with self._lock:
+            self._temp_dirs = [d for d in self._temp_dirs if d not in removed]
 
     def _chunk_count(self, duration, workers):
         crossfade = max(0.01, float(self.settings.crossfade))
@@ -3095,6 +3100,14 @@ class OfflineRenderManager:
                     if prep_cache_dir is None:
                         prep_cache_dir = self._make_temp_dir()
 
+            job_dirs = []
+            render_futures = []
+
+            def job_directory(parent=None):
+                directory = self._make_temp_dir(parent)
+                job_dirs.append(directory)
+                return directory
+
             def submit_render(spec, fractions, index=0, part="", ceiling=0.98):
                 # Chunk and branch workers compile the same active graph.
                 # Reuse its estimate so they do not all scan the corpus index
@@ -3107,13 +3120,15 @@ class OfflineRenderManager:
                 if prep_cache_dir is not None:
                     spec["prep_cache_dir"] = prep_cache_dir
                     spec["prep_leader_workers"] = min(4, render_helpers)
-                return pool.submit_task(
+                future = pool.submit_task(
                     "render", spec, self.cancel_event,
                     on_progress=lambda widx, ev: handle_render_progress(
                         job_idx, render_status, part, fractions, index, ceiling, widx, ev),
                     on_worker_start=lambda widx: set_worker_active(widx, job.title, part=part),
                     on_worker_end=set_worker_idle,
                 )
+                render_futures.append(future)
+                return future
 
             def submit_output(command, spec, phase, detail):
                 def on_progress(widx, event):
@@ -3137,7 +3152,7 @@ class OfflineRenderManager:
                 if path not in staged:
                     parent = os.path.dirname(os.path.abspath(path))
                     os.makedirs(parent, exist_ok=True)
-                    staged[path] = os.path.join(self._make_temp_dir(parent), os.path.basename(path))
+                    staged[path] = os.path.join(job_directory(parent), os.path.basename(path))
                 return staged[path]
 
             try:
@@ -3164,7 +3179,7 @@ class OfflineRenderManager:
                         "samp_size": self.settings.samp_size,
                         "global_fade": self.settings.global_fade,
                         "master_output": job.master_output,
-                        "scratch_dir": self._make_temp_dir(),
+                        "scratch_dir": job_directory(),
                         "module_outputs": {mid: destination(path) for mid, path in job.module_outputs.items()},
                     }
                     res = submit_render(spec, [0.0]).result()
@@ -3175,7 +3190,7 @@ class OfflineRenderManager:
 
                 elif strategy == "branches":
                     assert branches is not None
-                    tmp_dir = self._make_temp_dir()
+                    tmp_dir = job_directory()
 
                     sub_fracs = [0.0] * len(branches)
 
@@ -3257,7 +3272,7 @@ class OfflineRenderManager:
                     half_xfade = int(round(0.5 * xfade_s * sr))
                     xfade_frames = 2 * half_xfade
 
-                    tmp_dir = self._make_temp_dir()
+                    tmp_dir = job_directory()
                     chunk_meta = []
                     sources = [0] * windows if one_pass else range(windows)
                     for k in range(windows):
@@ -3498,6 +3513,17 @@ class OfflineRenderManager:
                 job.elapsed = time.perf_counter() - j_t0
                 notify_job(job_idx)
             finally:
+                # A failed chunk or branch may still have siblings writing to
+                # this job's directory. Keep the shared preparation cache alive.
+                for future in render_futures:
+                    future.cancel()
+                for future in render_futures:
+                    if not future.done():
+                        try:
+                            future.result()
+                        except Exception:
+                            pass  # Preserve the original job error.
+                self._cleanup_temps(job_dirs)
                 for temporary in staged.values():
                     try:
                         os.remove(temporary)

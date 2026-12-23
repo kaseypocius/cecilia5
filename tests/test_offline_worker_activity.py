@@ -104,6 +104,37 @@ class ControlledWork:
 
 
 class WorkerActivityTests(unittest.TestCase):
+    def test_finished_jobs_release_scratch_while_preserving_the_queue_cache(self):
+        folder = Path(self.temp.name)
+        jobs = [engine.RenderJob(str(i), 'Bounce', str(folder / f'{i}.wav'), self.snapshot())
+                for i in range(3)]
+        manager = engine.OfflineRenderManager(engine.RenderSettings(num_threads=1, accel_mode='single'))
+        paths, leftovers, caches = [], [], []
+
+        def submit(cmd, spec, event, **kwargs):
+            leftovers.extend(p for p in paths if p.exists())
+            scratch = Path(spec['scratch_dir'])
+            (scratch / 'intermediate.wav').write_bytes(b'audio')
+            paths.extend((scratch, Path(spec['output_path']).parent))
+            cache = Path(spec['prep_cache_dir']) / 'shared'
+            caches.append(cache.exists())
+            cache.touch()
+            future = Future()
+            result = complete_output(spec)
+            if spec['job_id'] == '1':
+                future.set_exception(OSError('failed write'))
+            else:
+                future.set_result(result)
+            return future
+
+        with patch.object(engine._WorkerPool, 'submit_task', side_effect=submit):
+            result = manager.run_blocking(jobs)
+        self.assertEqual((result.completed, result.failed), (2, 1))
+        self.assertEqual(caches, [False, True, True])
+        self.assertEqual(leftovers, [])
+        self.assertFalse(any(p.exists() for p in paths))
+        self.assertEqual(manager._temp_dirs, [])
+
     def test_failed_idle_callback_returns_worker_and_releases_memory(self):
         from Resources.RenderMemory import MemoryReservations
         pool = engine._WorkerPool(1)
