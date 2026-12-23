@@ -43,6 +43,23 @@ class PcmExportTests(unittest.TestCase):
                     self.assertAlmostEqual(self.np.max(self.np.abs(self.read(path, 4417))),
                                            10**(target/20), places=6)
 
+    def test_no_output_request_cannot_report_a_successful_bounce(self):
+        for mode in ('single', 'chunks', 'branches'):
+            with self.subTest(mode=mode):
+                snapshot = self.snapshot(2 * 44100 + 17)
+                if mode == 'branches':
+                    snapshot['modules'].append(dict(copy.deepcopy(snapshot['modules'][0]), id='b'))
+                    snapshot['source_ids'].append('b')
+                    snapshot['output_connections'].append('b')
+                master = self.folder / 'master.wav'
+                job = self.engine.RenderJob('empty', 'No output', str(master), snapshot, master_output=False)
+                manager = self.engine.OfflineRenderManager(self.engine.RenderSettings(
+                    sr=44100, nchnls=4, num_threads=2, accel_mode=mode, samp_size=3))
+                result = manager.run_blocking([job])
+                self.assertEqual((result.completed, result.failed), (0, 1))
+                self.assertIn('output', job.error.lower())
+                self.assertFalse(master.exists())
+
     def test_branch_stems_only_never_writes_master(self):
         snap = self.snapshot(5513)
         snap['modules'].append(dict(copy.deepcopy(snap['modules'][0]), id='b'))

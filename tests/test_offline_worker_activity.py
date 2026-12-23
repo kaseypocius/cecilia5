@@ -37,6 +37,16 @@ class WorkerProgressReporterTests(unittest.TestCase):
         self.assertEqual([e['fraction'] for e in events[3:]], [.125, .75])
 
 
+def complete_output(spec):
+    """Simulate the file written by a successful subprocess, including deferred stitching."""
+    if spec.get('defer_replace'):
+        path = Path(spec['staging_dir']) / 'audio.tmp'
+        path.write_bytes(b'complete')
+        return {'staged_path': str(path)}
+    Path(spec['output_path']).write_bytes(b'complete')
+    return {}
+
+
 class ControlledWork:
     def __init__(self, held_command='render'):
         self.held_command = held_command
@@ -79,7 +89,7 @@ class ControlledWork:
                             on_progress(self.worker_index, progress[cmd])
                         duration = spec.get('duration_override', spec.get('total_time', 8.0))
                         return {'duration':duration,'frames':round(duration*spec['sr']),
-                                'peak_db':-20.0,'module_results':{}}
+                                'peak_db':-20.0,'module_results':{}, **complete_output(spec)}
                     finally:
                         with control.lock:
                             control.active.discard(self.worker_index)
@@ -140,6 +150,81 @@ class WorkerActivityTests(unittest.TestCase):
         self.assertIn('distinct', job.error)
         self.assertEqual(master.read_bytes(), b'original')
         self.assertTrue(master.samefile(tap))
+
+    def test_cancel_does_not_remove_a_concurrent_bounce_or_its_encoder(self):
+        from Resources.AudioFileIO import encoding_temp_prefix
+
+        for mode, command in [('single', 'render'), ('chunks', 'stitch'), ('branches', 'mix_branches')]:
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as root:
+                folder = Path(root)
+                master = folder / 'bounce.wav'
+                other_encoder = folder / (encoding_temp_prefix(master) + 'other.tmp')
+                job = engine.RenderJob('owner', 'First manager', str(master),
+                                       self.snapshot(branches=mode == 'branches'))
+                manager = engine.OfflineRenderManager(engine.RenderSettings(num_threads=2, accel_mode=mode))
+
+                def submit(cmd, spec, event, **kwargs):
+                    future = Future()
+                    if cmd == command:
+                        # Another manager publishes the same new filename while
+                        # this worker is still processing its own private output.
+                        master.write_bytes(b'other completed bounce')
+                        other_encoder.write_bytes(b'other active encoder')
+                        event.set()
+                        future.set_exception(InterruptedError('stopped'))
+                    else:
+                        future.set_result({'duration': 8., 'peak_db': -6.})
+                    return future
+
+                with patch.object(engine._WorkerPool, 'submit_task', side_effect=submit):
+                    result = manager.run_blocking([job])
+                self.assertTrue(result.cancelled)
+                self.assertEqual(job.status, 'Cancelled')
+                self.assertEqual(set(folder.iterdir()), {master, other_encoder})
+                self.assertEqual(master.read_bytes(), b'other completed bounce')
+                self.assertEqual(other_encoder.read_bytes(), b'other active encoder')
+
+    def test_retry_clears_stale_stems_before_normalizing_another_branch_mix(self):
+        folder = Path(self.temp.name)
+        master = folder / 'new.wav'
+        stale = folder / 'previous-stem.wav'
+        stale.write_bytes(b'previous audio')
+        job = engine.RenderJob('retry', 'Retry', str(master), self.snapshot(branches=True),
+                               normalize=True, status='Error', error='last error', error_details='details',
+                               stem_paths=[str(stale)], module_results={'old': {'path': str(stale)}})
+        manager = engine.OfflineRenderManager(engine.RenderSettings(num_threads=2, accel_mode='branches'))
+        normalized = []
+
+        def submit(cmd, spec, event, **kwargs):
+            Path(spec['output_path']).write_bytes(b'new audio')
+            future = Future()
+            future.set_result({'duration': 8., 'peak_db': -6.})
+            return future
+
+        def normalize(path, **kwargs):
+            normalized.append(Path(path).name)
+            return -1.
+
+        with patch.object(engine._WorkerPool, 'submit_task', side_effect=submit), \
+             patch.object(engine, 'normalize_audio_file', side_effect=normalize):
+            result = manager.run_blocking([job])
+        self.assertEqual(result.completed, 1, job.error)
+        self.assertEqual(normalized, [master.name])
+        self.assertIsNone(job.error)
+        self.assertIsNone(job.error_details)
+        self.assertEqual(job.stem_paths, [])
+        self.assertEqual(job.module_results, {})
+        self.assertEqual(stale.read_bytes(), b'previous audio')
+
+    def test_failed_job_before_dispatch_has_terminal_status_and_error(self):
+        job = engine.RenderJob('invalid', 'Invalid duration', str(Path(self.temp.name) / 'bad.wav'),
+                               self.snapshot(), duration_override='bad time')
+        manager = engine.OfflineRenderManager(engine.RenderSettings(num_threads=1, accel_mode='single'))
+        result = manager.run_blocking([job])
+        self.assertEqual((result.completed, result.failed), (0, 1))
+        self.assertEqual(job.status, 'Error')
+        self.assertIn('bad time', job.error)
+        self.assertEqual(manager._temp_dirs, [])
 
     def test_failed_publication_or_normalization_preserves_set(self):
         folder = Path(self.temp.name)
@@ -383,7 +468,8 @@ class WorkerActivityTests(unittest.TestCase):
                     if command == 'render':
                         render_specs.append(spec)
                     result = Future()
-                    result.set_result({'peak_db': -20.0, 'duration': 8.0, 'frames': 128000})
+                    result.set_result({'peak_db': -20.0, 'duration': 8.0, 'frames': 128000,
+                                       **complete_output(spec)})
                     return result
 
                 with patch('Resources.RenderMemory.os.cpu_count', return_value=8), \
@@ -440,6 +526,8 @@ class WorkerActivityTests(unittest.TestCase):
                 manager._thread.join(timeout=3)
                 self.assertFalse(manager._thread.is_alive())
                 self.assertEqual(summaries[0].cancelled, cancel)
+                self.assertEqual(summaries[0].failed, 0, job.error)
+                self.assertEqual(summaries[0].completed, int(not cancel))
                 self.assertFalse(any(w.get('active') for w in events[-1][1].get('workers',[])))
                 count = len(events)
                 time.sleep(.15)

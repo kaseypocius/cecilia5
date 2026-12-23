@@ -2076,7 +2076,7 @@ class _HeadlessRenderWorker:
                 xfade_out = (0.5 * (1.0 + cos_u))[:, None]
         else:
             xfade_in = xfade_out = None
-        parent = os.path.dirname(os.path.abspath(output_path))
+        parent = spec.get("staging_dir") or os.path.dirname(os.path.abspath(output_path))
         os.makedirs(parent, exist_ok=True)
         fd, temporary = tempfile.mkstemp(prefix=encoding_temp_prefix(output_path), suffix=".tmp", dir=parent)
         os.close(fd)
@@ -2755,8 +2755,6 @@ class OfflineRenderManager:
         self._lock = threading.Lock()
         self._running = False
         self._temp_dirs: List[str] = []
-        self._active_outputs: set = set()
-        self._initial_output_stats: Dict[str, Any] = {}
 
     @property
     def is_running(self) -> bool:
@@ -2807,49 +2805,15 @@ class OfflineRenderManager:
             self._temp_dirs.append(d)
         return d
 
-    @staticmethod
-    def _output_signature(path):
-        try:
-            info = os.stat(path)
-            return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
-        except OSError:
-            return None
-
-    def _track_output(self, path):
-        """Called with the coordinator lock held before dispatch."""
-        if path not in self._initial_output_stats:
-            self._initial_output_stats[path] = self._output_signature(path)
-        self._active_outputs.add(path)
-
-    def _cleanup_temps(self, cancelled: bool):
+    def _cleanup_temps(self):
+        # A terminated worker cannot run its own finally block. All of its
+        # scratch files live in directories unique to this manager. Never
+        # infer ownership from a destination name shared by other renders.
         with self._lock:
             dirs = list(self._temp_dirs)
             self._temp_dirs.clear()
-            incomplete = list(self._active_outputs) if cancelled else []
-            initial = dict(self._initial_output_stats)
-            self._initial_output_stats.clear()
-            self._active_outputs.clear()
-        for d in dirs:
-            shutil.rmtree(d, ignore_errors=True)
-        for fpath in incomplete:
-            if fpath:
-                # SIGTERM cannot execute the encoder's finally block. Remove
-                # only temporary encodes belonging to this incomplete output.
-                from .AudioFileIO import encoding_temp_prefix
-                from pathlib import Path
-                parent = Path(os.path.dirname(os.path.abspath(fpath)))
-                for temporary in parent.glob(encoding_temp_prefix(fpath) + "*.tmp"):
-                    try:
-                        temporary.unlink()
-                    except OSError:
-                        pass
-            if fpath and os.path.exists(fpath):
-                if initial.get(fpath) is not None:
-                    continue  # Never delete a pre-existing destination during cleanup.
-                try:
-                    os.remove(fpath)
-                except OSError:
-                    pass
+        for directory in dirs:
+            shutil.rmtree(directory, ignore_errors=True)
 
     def _chunk_count(self, duration, workers):
         crossfade = max(0.01, float(self.settings.crossfade))
@@ -2942,6 +2906,14 @@ class OfflineRenderManager:
                                    worker_limit, batch_worker_limit, process_rss, MemoryReservations, WORKER_BASE_BYTES,
                                    audio_info_cache_scope)
         total_jobs = len(jobs)
+        # RenderJob objects can be retried. Never normalize the previous
+        # attempt's stem paths or carry its failure into a successful retry.
+        for job in jobs:
+            job.status = "Queued"
+            job.progress = job.elapsed = job.rendered_duration = 0.0
+            job.peak_db = job.error = job.error_details = None
+            job.module_results = {}
+            job.stem_paths = []
         pool = None
         checking_inputs = True
         memory_budget = memory_worker_limit = None
@@ -3096,12 +3068,6 @@ class OfflineRenderManager:
                 notify_job(job_idx)
                 return
 
-            with self._lock:
-                if job.master_output:
-                    self._track_output(job.output_path)
-                for sp in job.module_outputs.values():
-                    self._track_output(sp)
-
             render_status = f"Rendering ({strategy})" if strategy != "single" else "Rendering"
             job.status = f"Preparing ({strategy})" if strategy != "single" else "Preparing audio"
             notify_job(job_idx)
@@ -3164,14 +3130,20 @@ class OfflineRenderManager:
 
             try:
                 outputs = ([job.output_path] if job.master_output else []) + list(job.module_outputs.values())
+                branches = disjoint_output_branches(job.snapshot) if strategy == "branches" else None
+                want_stems = job.export_stems or self.settings.export_stems
+                if branches and want_stems:
+                    outputs.extend(_branch_stem_path(job.output_path, label)
+                                   for label, _, _, muted in branches if not muted)
+                if not outputs:
+                    raise ValueError("No render outputs selected.")
                 if not _disjoint_path_groups((path,) for path in outputs):
                     raise ValueError("Master and stem destinations must be distinct.")
                 if strategy == "single" and windows == 1:
-                    protect = want_normalize or job.module_outputs or os.path.lexists(job.output_path)
                     spec = {
                         "job_id": job.job_id,
                         "snapshot": job.snapshot,
-                        "output_path": destination(job.output_path) if protect and job.master_output else job.output_path,
+                        "output_path": destination(job.output_path) if job.master_output else job.output_path,
                         "duration_override": total_dur,
                         "nchnls_override": nchnls,
                         "sr": sr,
@@ -3190,10 +3162,8 @@ class OfflineRenderManager:
                     job.stem_paths = [info["path"] for info in job.module_results.values()]
 
                 elif strategy == "branches":
-                    branches = disjoint_output_branches(job.snapshot)
                     assert branches is not None
                     tmp_dir = self._make_temp_dir()
-                    want_stems = job.export_stems or self.settings.export_stems
 
                     sub_fracs = [0.0] * len(branches)
 
@@ -3211,8 +3181,6 @@ class OfflineRenderManager:
                         if want_stems:
                             export_path = _branch_stem_path(job.output_path, b_lbl)
                             job.stem_paths.append(export_path)
-                            with self._lock:
-                                self._track_output(export_path)
                         stem_path = os.path.join(tmp_dir, f"{b_lbl}.wav")
                         branch_files[b_i] = stem_path
                         bspec = {
@@ -3255,8 +3223,7 @@ class OfflineRenderManager:
                             "scratch_dir": tmp_dir,
                             "total_cables": len(branches),
                             "snapshot": job.snapshot,
-                            "output_path": (destination(job.output_path) if want_stems or want_normalize
-                                            or os.path.lexists(job.output_path) else job.output_path),
+                            "output_path": destination(job.output_path),
                             "sr": sr,
                             "nchnls": nchnls,
                             "buffersize": buffersize,
@@ -3359,49 +3326,38 @@ class OfflineRenderManager:
                     def submit_stitch(spec):
                         return submit_output("stitch", spec, "stitching", spec["progress_detail"])
 
-                    # Each output stitches into its own atomic temp file so
-                    # parallel stitching is safe even when overwriting previous
-                    # renders; all destinations are committed only after every
-                    # stitch succeeds.
-                    stage_together = (len(stitches) > 1 or want_normalize or
-                                      any(os.path.lexists(spec["output_path"]) for _, spec in stitches))
+                    # Preserve the final path in worker progress, but never
+                    # let a worker publish a file before the cancellation check.
                     parallel = ((one_pass or total_jobs < num_threads) and
                                 _distinct_outputs(spec["output_path"] for _, spec in stitches))
-                    if stage_together:
-                        pending = {}
-                        results = {}
-                        try:
-                            for mid, spec in stitches:
-                                spec["defer_replace"] = True
-                                pending[mid] = submit_stitch(spec)
-                                if not parallel:
-                                    results[mid] = pending[mid].result()
-                            for mid, future in pending.items():
-                                results[mid] = future.result()
-                            staged_paths = {mid: results[mid]["staged_path"] for mid, _ in stitches}
-                            if not all(os.path.isfile(path) for path in staged_paths.values()):
-                                raise RuntimeError("Incomplete staged audio output.")
-                            for mid, spec in stitches:
-                                staged[spec["output_path"]] = staged_paths[mid]
-                        except Exception:
-                            for future in pending.values():
-                                future.cancel()
-                            # Cleanup must wait for writers that already started
-                            # and discard any uncommitted temp outputs.
-                            for mid, future in pending.items():
+                    pending = {}
+                    results = {}
+                    try:
+                        for mid, spec in stitches:
+                            spec["defer_replace"] = True
+                            spec["staging_dir"] = os.path.dirname(destination(spec["output_path"]))
+                            pending[mid] = submit_stitch(spec)
+                            if not parallel:
+                                results[mid] = pending[mid].result()
+                        for mid, spec in stitches:
+                            results[mid] = pending[mid].result()
+                            staged[spec["output_path"]] = results[mid]["staged_path"]
+                    except Exception:
+                        for future in pending.values():
+                            future.cancel()
+                        # Finish active writers before cleanup. Private directories
+                        # also catch partial files left by terminated workers.
+                        for mid, future in pending.items():
+                            try:
+                                temporary = future.result().get("staged_path")
+                            except Exception:
+                                continue
+                            if temporary:
                                 try:
-                                    r = results.get(mid) or future.result()
-                                except Exception:
-                                    r = None
-                                temporary = r.get("staged_path") if isinstance(r, dict) else None
-                                if temporary and os.path.exists(temporary):
-                                    try:
-                                        os.remove(temporary)
-                                    except OSError:
-                                        pass
-                            raise
-                    else:
-                        results = {mid: submit_stitch(spec).result() for mid, spec in stitches}
+                                    os.remove(temporary)
+                                except OSError:
+                                    pass
+                        raise
 
                     res = results.pop(None, {"peak_db": -90.0, "duration": total_dur, "frames": total_frames})
                     for mid, m_res in results.items():
@@ -3504,11 +3460,6 @@ class OfflineRenderManager:
                     if self.cancel_event.is_set():
                         raise InterruptedError("Render cancelled.")
                     _publish_outputs(staged)
-                    self._active_outputs.discard(job.output_path)
-                    self._initial_output_stats.pop(job.output_path, None)
-                    for sp in job.stem_paths:
-                        self._active_outputs.discard(sp)
-                        self._initial_output_stats.pop(sp, None)
 
                 job.status = "Done"
                 job.progress = 1.0
@@ -3649,11 +3600,16 @@ class OfflineRenderManager:
                 thread_name_prefix="CeciliaJobCoord",
             ) as job_exec:
                 futs = [job_exec.submit(execute_job, idx, job) for idx, job in enumerate(jobs)]
-                for f in futs:
+                for index, future in enumerate(futs):
                     try:
-                        f.result()
-                    except Exception:
-                        pass
+                        future.result()
+                    except Exception as error:
+                        # Setup can fail before the worker-dispatch try block.
+                        job = jobs[index]
+                        if job.status not in ("Done", "Cancelled", "Error"):
+                            job.status = "Cancelled" if self.cancel_event.is_set() else "Error"
+                            job.error = None if job.status == "Cancelled" else str(error)
+                            notify_job(index)
         except Exception as error:
             for index, job in enumerate(jobs):
                 if job.status == "Queued":
@@ -3664,10 +3620,9 @@ class OfflineRenderManager:
             heartbeat_stop.set()
             if hb_thread is not None:
                 hb_thread.join(timeout=1.0)
-            cancelled = self.cancel_event.is_set()
             if pool is not None:
                 pool.shutdown()
-            self._cleanup_temps(cancelled=cancelled or any(j.status == "Error" for j in jobs))
+            self._cleanup_temps()
             self._pool = None
             self._running = False
             with state_lock:
