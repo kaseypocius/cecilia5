@@ -104,6 +104,62 @@ class ControlledWork:
 
 
 class WorkerActivityTests(unittest.TestCase):
+    def test_failed_idle_callback_returns_worker_and_releases_memory(self):
+        from Resources.RenderMemory import MemoryReservations
+        pool = engine._WorkerPool(1)
+        self.addCleanup(pool.shutdown)
+        pool.memory_reservations = MemoryReservations(WORKER_BASE_BYTES)
+        event = threading.Event()
+        self.addCleanup(event.set)
+        spec = {'sr': 48000, 'output_path': str(Path(self.temp.name) / 'out.wav'),
+                'memory_estimate_bytes': WORKER_BASE_BYTES}
+        with patch.object(engine, '_SubprocessWorkerHandle', ControlledWork(None).handle_class()):
+            future = pool.submit_task('render', spec, event,
+                                      on_worker_end=Mock(side_effect=ValueError('idle callback')))
+            with self.assertRaisesRegex(ValueError, 'idle callback'):
+                future.result(timeout=3)
+            self.assertEqual(pool.memory_reservations.used, 0)
+            self.assertFalse(pool._active_handles)
+            self.assertEqual(pool.submit_task('render', spec, event).result(timeout=3)['frames'], 384000)
+
+    def test_progress_callback_error_cannot_pass_previous_completion_to_next_job(self):
+        import os
+        import sys
+        command = ([sys.executable, '-u', '-c', f"""
+import json, sys
+def emit(**event):
+    print({engine.EVENT_PREFIX!r} + json.dumps(event), file=sys.stderr)
+emit(type='ready')
+for line in sys.stdin:
+    request = json.loads(line)
+    if request['cmd'] == 'quit':
+        break
+    emit(type='progress')
+    emit(type='done', job_id=request['spec']['job_id'])
+"""], self.temp.name, os.environ.copy())
+        with patch.object(engine._SubprocessWorkerHandle, '_build_cmd', return_value=command):
+            handle = engine._SubprocessWorkerHandle(0)
+            self.addCleanup(handle.close)
+            event = threading.Event()
+            with self.assertRaisesRegex(ValueError, 'observer'):
+                handle.execute('render', {'job_id': 'A'}, event,
+                               on_progress=Mock(side_effect=ValueError('observer')))
+            result = handle.execute('render', {'job_id': 'B'}, event)
+            self.assertEqual(result['job_id'], 'B')
+
+    def test_worker_exiting_before_ready_is_reaped_and_reports_startup_error(self):
+        import os
+        import sys
+        command = ([sys.executable, '-c', 'import sys; sys.exit("unable to boot")'],
+                   self.temp.name, os.environ.copy())
+        handle = engine._SubprocessWorkerHandle.__new__(engine._SubprocessWorkerHandle)
+        with patch.object(engine._SubprocessWorkerHandle, '_build_cmd', return_value=command):
+            self.addCleanup(handle.close)
+            with self.assertRaisesRegex(RuntimeError, 'unable to boot'):
+                handle.__init__(0)
+            self.assertIsNotNone(handle._proc.poll())
+            self.assertTrue(all(s.closed for s in (handle._proc.stdin, handle._proc.stdout, handle._proc.stderr)))
+
     def test_blocking_runs_do_not_retain_previous_summaries_or_replace_callbacks(self):
         complete = Mock()
         manager = engine.OfflineRenderManager(engine.RenderSettings(), on_complete=complete)

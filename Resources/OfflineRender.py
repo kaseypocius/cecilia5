@@ -2420,17 +2420,23 @@ class _SubprocessWorkerHandle:
             text=True,
             bufsize=1,
         )
-        self._reader_threads = [
-            threading.Thread(target=self._read_stdout, daemon=True),
-            threading.Thread(target=self._read_stderr, daemon=True),
-        ]
-        for thread in self._reader_threads:
-            thread.start()
-
-        # Wait for ready signal
-        msg = self._events.get(timeout=15.0)
-        if msg.get("type") == "fatal":
-            raise RuntimeError(f"Offline worker failed to initialize: {msg.get('error')}\n{msg.get('traceback', '')}")
+        self._reader_threads = []
+        try:
+            for reader in (self._read_stdout, self._read_stderr):
+                thread = threading.Thread(target=reader, daemon=True)
+                thread.start()
+                self._reader_threads.append(thread)
+            try:
+                msg = self._events.get(timeout=15.0)
+            except queue.Empty as error:
+                raise RuntimeError("Offline worker timed out during initialization.") from error
+            if msg.get("type") != "ready":
+                detail = msg.get("error") or msg.get("stderr") or "Missing ready event."
+                raise RuntimeError(f"Offline worker failed to initialize: {detail}\n{msg.get('traceback', '')}")
+        except Exception:
+            # A failed constructor never reaches the pool's list of handles.
+            self._stop_process()
+            raise
 
     def _read_stdout(self):
         proc = self._proc
@@ -2477,6 +2483,7 @@ class _SubprocessWorkerHandle:
             if self._closed or cancel_event.is_set():
                 raise InterruptedError("Render cancelled.")
             if self._proc is None or self._proc.poll() is not None:
+                self._close_pipes()
                 self._events = queue.Queue()
                 self._start()
 
@@ -2495,17 +2502,7 @@ class _SubprocessWorkerHandle:
                     resident = shared_usage() if shared_usage else process_rss(self._proc.pid)
                     last_memory_check = now
                     if resident is not None and resident > memory_limit:
-                        # Keep this pool slot reusable after rejecting one large job.
-                        with self._shutdown_lock:
-                            proc = self._proc
-                            if proc.poll() is None:
-                                proc.terminate()
-                                try:
-                                    proc.wait(timeout=0.5)
-                                except subprocess.TimeoutExpired:
-                                    proc.kill()
-                                    proc.wait()
-                            self._close_pipes()
+                        self._stop_process()
                         scope = "Offline workers exceeded the shared render memory budget " if shared_usage else "Offline worker exceeded its memory budget "
                         raise MemoryError(scope +
                                           f"({resident/1024**3:.1f} GiB resident; "
@@ -2523,7 +2520,13 @@ class _SubprocessWorkerHandle:
                 etype = ev.get("type")
                 if etype == "progress":
                     if on_progress is not None:
-                        on_progress(self.worker_index, ev)
+                        try:
+                            on_progress(self.worker_index, ev)
+                        except Exception:
+                            # This command is still in flight. Its completion
+                            # must never satisfy a subsequent request.
+                            self._stop_process()
+                            raise
                 elif etype == "done":
                     return ev
                 elif etype == "error":
@@ -2531,6 +2534,7 @@ class _SubprocessWorkerHandle:
                     tb = "" if ev.get("user_facing") else ev.get("traceback", "")
                     raise _WorkerRenderError(detail, details=tb)
                 elif etype == "eof":
+                    self._stop_process()
                     if cancel_event.is_set():
                         raise InterruptedError("Render cancelled.")
                     extra = ev.get("stderr", "")
@@ -2549,6 +2553,11 @@ class _SubprocessWorkerHandle:
     def terminate(self):
         with self._shutdown_lock:
             self._closed = True
+            self._stop_process()
+
+    def _stop_process(self):
+        """Discard a failed command and allow the same pool slot to restart."""
+        with self._shutdown_lock:
             proc = self._proc
             if proc is not None and proc.poll() is None:
                 try:
@@ -2696,14 +2705,17 @@ class _WorkerPool:
                     handle.shared_memory_usage = lambda: self._shared_memory_usage(handle)
                 return handle.execute(cmd, spec, cancel_event, on_progress=on_progress)
             finally:
-                if handle is not None:
-                    with self._handles_lock:
-                        self._active_handles.discard(handle)
-                    if on_worker_end:
-                        on_worker_end(handle.worker_index)
-                    self._release(handle)
-                if amount is not None:
-                    reservations.release(amount)
+                try:
+                    if handle is not None:
+                        with self._handles_lock:
+                            self._active_handles.discard(handle)
+                        if on_worker_end:
+                            on_worker_end(handle.worker_index)
+                finally:
+                    if handle is not None:
+                        self._release(handle)
+                    if amount is not None:
+                        reservations.release(amount)
 
         return self.executor.submit(_task)
 
