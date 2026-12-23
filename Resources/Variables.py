@@ -123,9 +123,9 @@ else:
             def_in, def_out = pa_get_default_devices_from_host("alsa")
     except Exception:
         def_in, def_out = 0, 0
-if def_in < 0:
+if not isinstance(def_in, int) or def_in < 0:
     def_in = 0
-if def_out < 0:
+if not isinstance(def_out, int) or def_out < 0:
     def_out = 0
 
 # Server Flags
