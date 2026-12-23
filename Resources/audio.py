@@ -670,7 +670,7 @@ class CeciliaRange:
 
     def setValueFromOSC(self, val, which):
         val = rescale(val, ymin=self.widget.getMinValue(), ymax=self.widget.getMaxValue(), ylog=self.widget.getLog())
-        CeciliaLib.callAfter(self.widget.setOneValue, val, which)
+        CeciliaLib.callAfter(CeciliaLib.setRuntimeValue, self.widget, val, which)
 
 class CeciliaSplitter:
     def __init__(self, dic):

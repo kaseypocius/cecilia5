@@ -304,3 +304,28 @@ class OscPollingTests(unittest.TestCase):
             with self.assertRaisesRegex(OSError, '9000'):
                 module._createOpenSndCtrlReceivers()
             create.assert_not_called()
+
+    def test_deferred_range_gestures_preserve_edited_session_values(self):
+        from unittest.mock import patch
+        from Resources import audio
+
+        control = audio.CeciliaRange.__new__(audio.CeciliaRange)
+        handles = [.125, .875]
+        applied = []
+        def set_one(value, side):
+            handles[side] = value
+            applied.append(list(handles))
+
+        control.widget = SimpleNamespace(getMinValue=lambda: 0, getMaxValue=lambda: 1,
+            getLog=lambda: False, getValue=lambda: list(handles), setOneValue=set_one)
+        queue = []
+        with patch.object(audio.CeciliaLib, 'callAfter', side_effect=lambda *args: queue.append(args)):
+            control.setValueFromOSC(.25, 0)
+            control.setValueFromOSC(.75, 1)
+        self.assertEqual(applied, [])
+        for callback, *args in queue:
+            callback(*args)
+        self.assertEqual(applied, [[.25, .875], [.25, .75]])
+        self.assertEqual(audio.CeciliaLib.sessionControlValue(control.widget), [.125, .875])
+        handles[1] = .625
+        self.assertEqual(audio.CeciliaLib.sessionControlValue(control.widget), [.25, .625])
