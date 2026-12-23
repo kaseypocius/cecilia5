@@ -70,6 +70,15 @@ def _disjoint_path_groups(groups):
     return True
 
 
+def _check_intermediate_audio(path, info, sr, channels, required_frames):
+    """A worker recording must cover the entire requested window in the session layout."""
+    if info.sample_rate != sr or info.channels != channels:
+        raise RuntimeError(f"Invalid render layout: {path} (expected {channels} channels at {sr} Hz, "
+                           f"got {info.channels} at {info.sample_rate} Hz)")
+    if info.frames < required_frames:
+        raise RuntimeError(f"Incomplete render: {path} (expected {required_frames} frames, got {info.frames})")
+
+
 def _publish_outputs(staged):
     """Replace completed files, rolling back earlier replacements on failure."""
     backups = {}
@@ -1985,8 +1994,7 @@ class _HeadlessRenderWorker:
         destination = output_path or path
         with AudioReader(path) as source:
             info = source.info
-            if info.frames < frames + discard_frames:
-                raise RuntimeError(f"Incomplete render: {path} (expected {frames + discard_frames} frames)")
+            _check_intermediate_audio(path, info, sr, nchnls, frames + discard_frames)
             if info.frames == frames and not discard_frames and not force_reencode and destination == path:
                 return None
             if progress is not None:
@@ -2053,9 +2061,9 @@ class _HeadlessRenderWorker:
                 xfade_out = (0.5 * (1.0 + cos_u))[:, None]
         else:
             xfade_in = xfade_out = None
-        ch_indices = np.arange(nchnls)
-        fd, temporary = tempfile.mkstemp(prefix=encoding_temp_prefix(output_path), suffix=".tmp",
-                                         dir=os.path.dirname(os.path.abspath(output_path)))
+        parent = os.path.dirname(os.path.abspath(output_path))
+        os.makedirs(parent, exist_ok=True)
+        fd, temporary = tempfile.mkstemp(prefix=encoding_temp_prefix(output_path), suffix=".tmp", dir=parent)
         os.close(fd)
         committed = False
         try:
@@ -2063,6 +2071,10 @@ class _HeadlessRenderWorker:
                 # Auto can point every window at the same full-length recording.
                 readers = {path: stack.enter_context(AudioReader(path))
                            for path in dict.fromkeys(c["path"] for c in chunks)}
+                for chunk in chunks:
+                    path = chunk["path"]
+                    required = int(chunk["discard_frames"]) + int(chunk["b_frame"]) - int(chunk["a_frame"])
+                    _check_intermediate_audio(path, readers[path].info, sr, nchnls, required)
                 writer = stack.enter_context(AudioWriter(temporary, sr, nchnls, total_frames,
                                                          fileformat, sampletype))
                 block_frames = max(1, BLOCK_SAMPLES // nchnls)
@@ -2078,15 +2090,11 @@ class _HeadlessRenderWorker:
                             continue
                         reader = readers[cinfo["path"]]
                         offset = int(cinfo["discard_frames"]) + lo-a
-                        available = max(0, min(hi-lo, reader.info.frames-offset))
-                        if not available:
-                            continue
                         reader.seek(offset)
-                        raw = reader.read(available)
-                        seg = raw if reader.info.channels == nchnls else raw[:, np.minimum(ch_indices, reader.info.channels-1)]
+                        seg = reader.read(hi - lo)
                         if xfade_frames > 0 and b - a >= xfade_frames:
                             rel_lo = lo - a
-                            rel_hi = rel_lo + available
+                            rel_hi = hi - a
                             if idx > 0 and rel_lo < xfade_frames:
                                 end_in = min(rel_hi, xfade_frames)
                                 seg[:end_in - rel_lo] *= xfade_in[rel_lo:end_in]
@@ -2095,7 +2103,7 @@ class _HeadlessRenderWorker:
                                 if rel_hi > out_start:
                                     beg_out = max(rel_lo, out_start)
                                     seg[beg_out - rel_lo:rel_hi - rel_lo] *= xfade_out[beg_out - out_start:rel_hi - out_start]
-                        accum[lo-start:lo-start+available] += seg
+                        accum[lo-start:hi-start] += seg
                     if fade_samps > 1 and (start < fade_samps or stop > total_frames - fade_samps):
                         positions = np.arange(start, stop)
                         weights = np.minimum(1.0, np.minimum(positions, total_frames-1-positions)/(fade_samps-1))
@@ -2177,10 +2185,14 @@ class _HeadlessRenderWorker:
             length = total_frames + warmup_frames
             reporter.stage("mixing", "Combining branches", 0.0)
             with ExitStack() as stack:
-                readers = [stack.enter_context(AudioReader(path)) for path in branch_files
-                           if path and os.path.isfile(path)]
+                readers = []
+                for path in branch_files:
+                    if path is None:  # Explicitly muted cable.
+                        continue
+                    reader = stack.enter_context(AudioReader(path))
+                    _check_intermediate_audio(path, reader.info, sr, nchnls, length)
+                    readers.append(reader)
                 writer = stack.enter_context(AudioWriter(temp_mixed_wav, sr, nchnls, length))
-                ch_indices = np.arange(nchnls)
                 block_frames = max(1, BLOCK_SAMPLES // nchnls)
                 mixed_buf = np.empty((block_frames, nchnls), dtype=np.float64)
                 for start in range(0, length, block_frames):
@@ -2188,13 +2200,7 @@ class _HeadlessRenderWorker:
                     mixed = mixed_buf[:count]
                     mixed.fill(0.0)
                     for reader in readers:
-                        available = min(count, max(0, reader.info.frames-start))
-                        if available:
-                            raw = reader.read(available)
-                            if reader.info.channels == nchnls:
-                                mixed[:available] += raw
-                            else:
-                                mixed[:available] += raw[:, np.minimum(ch_indices, reader.info.channels-1)]
+                        mixed += reader.read(count)
                     if cable_gain != 1.0:
                         mixed *= cable_gain
                     writer.write(mixed)
