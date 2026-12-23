@@ -10,8 +10,11 @@ See also [SONIC_REGRESSIONS.md](SONIC_REGRESSIONS.md) (Codex PR #2 history) and 
 - **Antigravity Draft PRs open for review**:
   1. [PR #3](https://github.com/kaseypocius/cecilia5/pull/3) — `antigravity/normalize-before-pcm-encode` (`da4935d`): Stage non-float normalized renders in 32-bit float WAV before scaling and target encoding; transcode silent staged renders to target format.
   2. [PR #4](https://github.com/kaseypocius/cecilia5/pull/4) — `antigravity/offline-true-peak-reporting` (`b99aab5`): Report exact true-sample `peak_db` across Single-Pass, Auto, Time Chunks, Parallel Branches, and 1..64 channels; clamp integer PCM `peak_db` at `0.0 dBFS`; decode pyo's squared GUI meter amplitude in live progress.
-  3. `antigravity/handoff-and-coreaudio-guide` — This handoff document and [COREAUDIO_VALIDATION.md](COREAUDIO_VALIDATION.md).
-  - Companion `kaseypocius/pyo` [PR #2](https://github.com/kaseypocius/pyo/pull/2) — `antigravity/harmonizer-buffer-bounds` (`dc47e1f`): Fix circular delay-line heap buffer over-read (`winsize=0.15, transpo=0` at 48/96/192 kHz) and multi-wrap `pointerPos` out-of-bounds `ENVELOPE` indexing (`|inc| >= 1.0`) in `src/objects/harmonizermodule.c`.
+  3. [PR #6](https://github.com/kaseypocius/cecilia5/pull/6) — `antigravity/preflight-format-and-headless-guards` (`1b6fa79`): Validate `> 8 ch` FLAC and `> 4 GiB` RIFF WAV (including float32/float64) during preflight before spawning workers; guard `Resources/Variables.py` against `None` default devices from PortAudio-free `pyo` builds.
+  4. `antigravity/handoff-and-coreaudio-guide` ([PR #5](https://github.com/kaseypocius/cecilia5/pull/5)) — This handoff document and [COREAUDIO_VALIDATION.md](COREAUDIO_VALIDATION.md).
+  - Companion `kaseypocius/pyo` Draft PRs:
+    - [PR #2](https://github.com/kaseypocius/pyo/pull/2) — `antigravity/harmonizer-buffer-bounds` (`dc47e1f`): Fix circular delay-line heap buffer over-read (`winsize=0.15, transpo=0` at 48/96/192 kHz) and multi-wrap `pointerPos` out-of-bounds `ENVELOPE` indexing (`|inc| >= 1.0`) in `src/objects/harmonizermodule.c`.
+    - [PR #4](https://github.com/kaseypocius/pyo/pull/4) — `antigravity/delay-circular-buffer-bounds` (`11ad28b`): Fix circular-buffer heap over-reads, `AllpassWG` pre-clamp `detune` underflow, and `NaN` guards across `Delay`, `Allpass`, `AllpassWG`, `SDelay`, `SmoothDelay`, `WGVerb`, and `STRev`.
 
 ## Verified Environment & Test Results (Linux x86_64)
 
