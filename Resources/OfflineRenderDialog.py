@@ -1020,13 +1020,6 @@ class OfflineRenderDialog(wx.Frame):
         if not hasattr(self, "module_stems_preview"):
             return
         master_on = bool(self.chk_master_output.GetValue()) if hasattr(self, "chk_master_output") else True
-        stem_indices = [i for i in range(self.module_checklist.GetCount()) if self.module_checklist.IsChecked(i)] if hasattr(self, "module_checklist") else []
-        total_files = (1 if master_on else 0) + len(stem_indices)
-        if total_files == 0:
-            self.module_stems_preview.SetLabel("No output selected. Enable Master Mix or select at least one module stem.")
-            self.module_stems_preview.SetForegroundColour("#E06C75")
-            return
-
         out_path = self.single_path_ctrl.GetValue().strip() if hasattr(self, "single_path_ctrl") else ""
         ext = self.choice_format.GetStringSelection() if hasattr(self, "choice_format") else "wav"
         _, _, master_path, clean_ext = self._split_base_and_root(out_path or f"render.{ext}", ext)
@@ -1034,8 +1027,15 @@ class OfflineRenderDialog(wx.Frame):
         names = []
         if master_on:
             names.append(os.path.basename(master_path))
-        for p in stems_dict.values():
-            names.append(os.path.basename(p))
+        names.extend(os.path.basename(p) for p in stems_dict.values())
+        if not stems_dict and self.chk_export_stems.IsEnabled() and self.chk_export_stems.GetValue():
+            names.extend(os.path.basename(_branch_stem_path(master_path, label))
+                         for label in getattr(self, "_branch_labels", ()))
+        total_files = len(names)
+        if not total_files:
+            self.module_stems_preview.SetLabel("No output selected. Enable Master Mix or select a stem.")
+            self.module_stems_preview.SetForegroundColour("#E06C75")
+            return
 
         lbl = f"Outputs ({total_files} file{'s' if total_files != 1 else ''}): " + ", ".join(names)
         if len(lbl) > 130:
@@ -1066,6 +1066,7 @@ class OfflineRenderDialog(wx.Frame):
         self.folder_input_choice.SetSelection(0)
 
     def _refresh_chain_branch_status(self):
+        self._branch_labels = []
         if not CeciliaLib.session.modules:
             self.single_chain_info.SetLabel("No module loaded.")
             self.chk_export_stems.Enable(False)
@@ -1079,6 +1080,7 @@ class OfflineRenderDialog(wx.Frame):
             branches = None
         n_mods = len(CeciliaLib.session.modules)
         if branches and len(branches) >= 2:
+            self._branch_labels = [label for label, _, _, muted in branches if not muted]
             self.single_chain_info.SetLabel(
                 f"Chain graph: {n_mods} modules • {len(branches)} independent Output branches ready for parallel rendering."
             )
@@ -1180,6 +1182,7 @@ class OfflineRenderDialog(wx.Frame):
     def _on_export_stems_toggled(self, _evt):
         en = bool(self.chk_export_stems.GetValue())
         CeciliaLib.setVar("offlineExportStems", int(en))
+        self._update_module_stems_preview()
         self._save_offline_prefs()
 
     def _on_normalize_toggled(self, _evt):
@@ -1517,6 +1520,13 @@ class OfflineRenderDialog(wx.Frame):
                 return audio.info.frames / audio.info.sample_rate
         return None
 
+    @staticmethod
+    def _stem_outputs(snapshot, master_path, module_outputs, settings):
+        if module_outputs or not settings.export_stems:
+            return module_outputs
+        return {label: _branch_stem_path(master_path, label)
+                for label, _, _, muted in disjoint_output_branches(snapshot) or [] if not muted}
+
     def _build_jobs(self, settings: RenderSettings) -> Optional[List[RenderJob]]:
         if not CeciliaLib.session.modules:
             CeciliaLib.showErrorDialog("No Active Module", "Open a Cecilia module or chain session first.")
@@ -1535,14 +1545,11 @@ class OfflineRenderDialog(wx.Frame):
             dir_name, clean_root, master_path, clean_ext = self._split_base_and_root(out_path, ext)
             master_out = bool(self.chk_master_output.GetValue())
             module_outs = self._get_selected_module_stems(out_path, clean_ext)
-            if not master_out and not module_outs:
-                CeciliaLib.showErrorDialog(
-                    "No Outputs Selected",
-                    "Enable either the Master Mix or at least one Module Output Stem to render.",
-                )
+            snap = CeciliaLib.captureSession()
+            if not master_out and not self._stem_outputs(snap, master_path, module_outs, settings):
+                CeciliaLib.showErrorDialog("No Outputs Selected", "Enable Master Mix or select at least one stem.")
                 return None
 
-            snap = CeciliaLib.captureSession()
             err = self._validate_snapshot_inputs(snap)
             if err:
                 CeciliaLib.showErrorDialog("Missing Sound Input", err)
@@ -1710,13 +1717,9 @@ class OfflineRenderDialog(wx.Frame):
             try:
                 reserved = {key for path in input_files for key in _path_keys(path)}
                 for job in jobs:
-                    outputs = list(job.module_outputs.values())
-                    if job.master_output:
-                        outputs.append(job.output_path)
-                    if not job.module_outputs and settings.export_stems:
-                        branches = disjoint_output_branches(job.snapshot) or []
-                        outputs.extend(_branch_stem_path(job.output_path, label)
-                                       for label, _, _, muted in branches if not muted)
+                    outputs = [job.output_path] if job.master_output else []
+                    outputs.extend(self._stem_outputs(job.snapshot, job.output_path,
+                                                      job.module_outputs, settings).values())
                     if not outputs:
                         CeciliaLib.showErrorDialog("No Outputs Selected",
                             "Enable the Master Mix or select at least one module stem.")
@@ -1793,7 +1796,8 @@ class OfflineRenderDialog(wx.Frame):
                 entries.append(("master", row, job.output_path))
                 row_counter += 1
 
-            for mid, mpath in job.module_outputs.items():
+            stems = self._stem_outputs(job.snapshot, job.output_path, job.module_outputs, settings)
+            for mid, mpath in stems.items():
                 stem_title = f"{os.path.basename(mpath)} [Stem]"
                 row = self.jobs_list.InsertItem(row_counter, stem_title)
                 self.jobs_list.SetItem(row, 1, "Queued")
@@ -1983,36 +1987,30 @@ class OfflineRenderDialog(wx.Frame):
             if cp is not None and cp.vuMeter is not None:
                 cp.vuMeter.amplitude = [0.0] * cp.vuMeter.nchnls
                 cp.vuMeter.Refresh(False)
-        done_jobs = [
-            j for j in summary.jobs
-            if j.status == "Done" and (
-                (j.master_output and os.path.isfile(j.output_path))
-                or any(os.path.isfile(p) for p in j.module_outputs.values())
-            )
-        ]
-        if done_jobs:
-            last_j = done_jobs[-1]
-            if last_j.master_output and os.path.isfile(last_j.output_path):
-                self._last_output_path = last_j.output_path
-            elif last_j.module_outputs:
-                first_stem = next((p for p in last_j.module_outputs.values() if os.path.isfile(p)), "")
-                if first_stem:
-                    self._last_output_path = first_stem
-            if self._last_output_path:
-                self.btn_play_last.Enable(True)
-                CeciliaLib.setVar("outputFile", self._last_output_path)
-                if CeciliaLib.getVar("interface") is not None:
-                    cp = CeciliaLib.getVar("interface").getControlPanel()
-                    if cp is not None:
-                        cp.outputFilename = self._last_output_path
-                        cp.filenameLabel.setLabel(
-                            CeciliaLib.shortenName(os.path.basename(self._last_output_path), cp.charNumForLabel)
-                        )
-                        if summary.max_peak_db is not None and summary.max_peak_db > -89.9:
-                            norm_peak = max(0.0, (summary.max_peak_db + 90.0) / 90.0)
-                            if cp.vuMeter is not None:
-                                cp.vuMeter.peak = norm_peak
-                            cp.updatePeak(norm_peak)
+        for job in reversed(summary.jobs):
+            if job.status != "Done":
+                continue
+            paths = [job.output_path] if job.master_output else []
+            paths.extend(job.module_outputs.values() if job.module_outputs else job.stem_paths)
+            completed = next((path for path in paths if os.path.isfile(path)), None)
+            if not completed:
+                continue
+            self._last_output_path = completed
+            self.btn_play_last.Enable(True)
+            CeciliaLib.setVar("outputFile", self._last_output_path)
+            if CeciliaLib.getVar("interface") is not None:
+                cp = CeciliaLib.getVar("interface").getControlPanel()
+                if cp is not None:
+                    cp.outputFilename = self._last_output_path
+                    cp.filenameLabel.setLabel(
+                        CeciliaLib.shortenName(os.path.basename(self._last_output_path), cp.charNumForLabel)
+                    )
+                    if summary.max_peak_db is not None and summary.max_peak_db > -89.9:
+                        norm_peak = max(0.0, (summary.max_peak_db + 90.0) / 90.0)
+                        if cp.vuMeter is not None:
+                            cp.vuMeter.peak = norm_peak
+                        cp.updatePeak(norm_peak)
+            break
 
         if summary.cancelled:
             self.progress_bar.set_state(

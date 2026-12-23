@@ -655,6 +655,38 @@ class ChainIntegrationTests(unittest.TestCase):
                               error.call_args.args[1])
         dialog._on_close(None)
 
+    def test_studio_branch_stems_only_preserve_master_and_select_first_new_file(self):
+        second = self.two_sources()
+        self.lib.session.connect(second.id)
+        dialog = self.batch_dialog('folder')
+        dialog.select_mode('single')
+        dialog.single_path_ctrl.SetValue(str(self.folder / 'take.wav'))
+        dialog.single_dur_spin.SetValue(.2)
+        dialog.chk_master_output.SetValue(False)
+        dialog._set_all_module_stems(False)
+        dialog.chk_export_stems.SetValue(True)
+        self.addCleanup(self.lib.setVar, 'offlineExportStems', self.lib.getVar('offlineExportStems'))
+        dialog._on_export_stems_toggled(None)
+        master = self.folder / 'take_Master.wav'
+        master.write_bytes(b'previous master')
+        stems = [self.folder / f'take_Master_branch_{i}_{self.fixture.stem}.wav' for i in (1, 2)]
+        with patch.object(dialog, '_show_render_error_dialog', side_effect=lambda *args: self.errors.append(args)):
+            dialog.on_start_render(None)
+            self.wait_for_bounce(dialog)
+        self.assertIn('2 files', dialog.module_stems_preview.GetLabel())
+        self.assertEqual(master.read_bytes(), b'previous master')
+        self.assertEqual(dialog.jobs_list.GetItemCount(), 2)
+        for row, path in enumerate(stems):
+            self.assertEqual(dialog.jobs_list.GetItemText(row, 1), 'Done')
+            self.assertEqual(dialog.jobs_list.GetItemText(row, 5), str(path))
+            with wave.open(str(path), 'rb') as stream:
+                self.assertEqual((stream.getframerate(), stream.getnframes()), (44100, 8820))
+                self.assertTrue(any(stream.readframes(8820)))
+        self.assertEqual(dialog._last_output_path, str(stems[0]))
+        self.assertEqual(self.lib.getVar('outputFile'), str(stems[0]))
+        self.assertTrue(dialog.btn_play_last.IsEnabled())
+        dialog._on_close(None)
+
     def test_batch_requires_at_least_one_output(self):
         dialog = self.batch_dialog('folder')
         dialog.chk_master_output.SetValue(False)
