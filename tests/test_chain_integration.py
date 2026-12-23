@@ -1613,6 +1613,58 @@ class ChainIntegrationTests(unittest.TestCase):
         self.assertTrue(all(m.state['currentModule'] is None for m in self.lib.session.modules))
         self.assertEqual(self.errors, [])
 
+    @unittest.skipUnless(os.environ.get('CECILIA_OSC_TESTS') == '1', 'Enable for native UDP loopback')
+    def test_shared_osc_port_delivers_to_hidden_editors_and_releases_on_stop(self):
+        import socket
+        import time
+
+        self.add()
+        owners = list(self.lib.session.modules)
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+            probe.bind(('127.0.0.1', 0))
+            port = probe.getsockname()[1]
+        for owner, address in zip(owners, ('/x', '/y')):
+            owner.state['userSliders'][0].setOpenSndCtrl((port, address))
+
+        self.lib.setVar('audioHostAPI', 'manual')
+        self.server.server.reinit(audio='manual')
+        self.server.boot()
+        self.assertTrue(self.server.loadChain(), self.errors)
+        first, second = self.server.runtimeModules
+        self.assertIs(first.oscReceivers[port], second.oscReceivers[port])
+        first.oscReceivers[port].setInterpolation(False)
+        self.server.start(timer=False)
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            for index, values in enumerate(((.125, .875), (.625, .25))):
+                self.ui.select(self.frame, owners[index])
+                for address, value in zip((b'/x', b'/y'), values):
+                    sock.sendto(address + b'\0\0,f\0\0' + struct.pack('>f', value), ('127.0.0.1', port))
+                deadline = time.monotonic() + 2
+                while time.monotonic() < deadline:
+                    self.server.server.process()
+                    if tuple(first.oscReceivers[port].get(all=True)) == values:
+                        break
+                    time.sleep(.001)
+                self.assertEqual(tuple(first.oscReceivers[port].get(all=True)), values)
+                for module in (first, second):
+                    module._updateWidgets()
+                self.ui.select(self.frame, owners[1 - index])
+                for _ in range(4):
+                    self.app.Yield()
+                for _ in range(12):
+                    self.server.server.process()
+                for owner, value in zip(owners, values):
+                    self.assertEqual(owner.state['currentModule']._sliders['level'].slider.value, value)
+                    widget = owner.state['userSliders'][0]
+                    self.assertEqual(widget.getValue(), value)
+                    self.assertEqual(self.lib.sessionControlValue(widget), .5)
+        self.server.stop()
+        self.server.cleanup_module()
+        self.server.shutdown()
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+            probe.bind(('', port))
+        self.assertEqual(self.errors, [])
+
     def test_editor_switch_while_running_and_hidden_callback_ownership(self):
         self.add()
         second = self.lib.session.modules[1]
