@@ -103,6 +103,31 @@ The comparison starts at `03405e1`. The five reviewed changes are `6a7c4c4`,
   introduction in `34ec605`. Its help and tests now describe that baseline.
   Its DSP and gain are unchanged.
 
+### Queue, cancellation and stems-only regressions
+
+* In Single-Pass, Time Chunks and branch mixing, cancelling one manager
+  deleted a different manager's completed bounce and temporary encode.
+  A filename prefix and the absence of an original file were insufficient
+  to establish ownership. Workers now stage even new masters in private
+  directories. Only the coordinator publishes them. This protects concurrent
+  writers from cancellation cleanup. Independent successful renders targeting
+  the same path can still replace one another.
+* Retrying a job could normalize a previous branch stem. The coordinator
+  resets the result lists, peak, timing and error fields before each run.
+  It also reports invalid durations that fail before dispatch and rejects
+  jobs with no outputs, which previously returned success in all three modes.
+* When a progress callback raised, a persistent worker could pass job A's
+  completion to job B. An idle notification failure left 256 MiB reserved
+  in a one-slot pool. The pool now retires interrupted commands, preserves
+  the slot for restart and releases reservations even on callback errors.
+  Workers that exit before reporting ready are reaped with their diagnostic.
+* The wx Studio rejected branch-only Single Bounce requests and missed
+  branch files in its monitor and playback selection. The real dialog
+  exported two nonzero 8820-frame stems at 44100 Hz, preserved an existing
+  master and selected the first new stem. A first rerun reported a branch
+  conflict before the master in a duplicate-basename batch. Restoring
+  master-first validation preserved the original diagnostic.
+
 ### Native pyo 1.0.6 dependency
 
 On this Linux host the stock single-precision Debian package and an
@@ -255,6 +280,17 @@ of an already exact-length recording increased from 0.08 ms to 12.28 ms
 because the new path reads all samples. This extra pass only applies when
 re-encoding and trimming would both be skipped.
 
+A three-job queue compared `82119bb` with the per-job cleanup change
+`1ec65f9`. Each job used the feedback fixture above, eight channels at
+48 kHz, 192037 frames, one worker, explicit Time Chunks, a master and a tap.
+At each Done callback, the total WAV sizes in manager scratch directories
+were 18678304, 37356608 and 56034912 bytes before the change. Afterward
+each callback saw 18678304 bytes. The shared cache survived between jobs
+and all scratch directories were gone after shutdown. The six decoded
+outputs had identical combined hashes across versions. Child CPU time
+was 1.04 s before and .74 s after in this single run under load. The disk
+space comparison is reproducible without making a speed claim.
+
 ## Verification
 
 Run from the repository root with Bash and an isolated Python containing
@@ -295,10 +331,10 @@ subsequent tests from full discovery.
 
 | Suite | Passed | Failed | Skipped | Blocked |
 |---|---:|---:|---:|---:|
-| `test_offline_pcm_exports` | 11 | 0 | 0 | 0 |
+| `test_offline_pcm_exports` | 12 | 0 | 0 | 0 |
 | `test_offline_correctness` | 17 | 0 | 0 | 0 |
 | `test_offline_replay_regressions` | 16 | 0 | 0 | 0 |
-| `test_offline_worker_activity` | 23 | 0 | 0 | 0 |
+| `test_offline_worker_activity` | 30 | 0 | 0 | 0 |
 | `test_mosaique` | 28 | 0 | 0 | 0 |
 | `test_mosaique_source_and_memory` | 29 | 0 | 0 | 0 |
 | `test_prep_cache` | 15 | 0 | 0 | 0 |
@@ -312,9 +348,9 @@ subsequent tests from full discovery.
 | `test_offline_engine` | 7 | 0 | 0 | 0 |
 | `test_audio_file_io` | 4 | 0 | 0 | 0 |
 | `test_offline_multichannel_input` | 8 | 0 | 0 | 0 |
-| **Total** | **246** | **0** | **0** | **0** |
+| **Total** | **254** | **0** | **0** | **0** |
 
-The 15 requested suites account for 234 tests. The I/O and multichannel
+The 15 requested suites account for 242 tests. The I/O and multichannel
 input suites add 12. The four native OSC probe runs and the codec and
 timing experiments are separate. Across shared and independent ports with
 smoothing on and off, all 24 DSP readings matched the receiver. Raw
@@ -332,13 +368,13 @@ run and the separate desktop runs, counting each test method once.
 |---|---:|---:|---:|---:|
 | Stock Debian pyo, initial headless discovery | 353 | 2 methods, 3 subtests | 69 | 0 |
 | Stock Debian pyo, Studio before the dependency patch | 0 | 1 | 0 | 0 |
-| Isolated pyo endpoint fix, final headless discovery | 356 | 0 | 72 | 0 |
-| Stock Debian pyo, wx chain and popup | 74 | 0 | 1 | 0 |
+| Isolated pyo endpoint fix, final headless discovery | 364 | 0 | 72 | 0 |
+| Stock Debian pyo, wx chain and popup | 75 | 0 | 1 | 0 |
 | Isolated pyo endpoint fix, wx Studio | 1 | 0 | 0 | 0 |
 
 The stock failures are the three pitch-module subtests and the Studio
 export containing Harmonizer. Repeating the two affected test methods
-on the same final Python code reproduced all three stock failures and
+on the updated Python code reproduced all three stock failures and
 passed with the dependency patch. An intermediate discovery run loaded
 the previous render engine before the Studio helper was added and reported
 four import errors. All 31 persistence and worker tests passed together
@@ -347,8 +383,10 @@ preparation cache and mute routing tests passed in three consecutive runs.
 
 The desktop runs used wxPython 4.2.3 under Xvfb at 1440 × 950. Four
 platform-independent popup tests also run in headless discovery.
-The clean headless run took 336.914 seconds. With the separate wx runs,
-427 unique tests passed across the two builds and one skipped.
+Headless discovery took 388.006 seconds and preceded the addition of the
+new desktop-only branch selection case. The final chain and popup run took
+65.044 seconds and Studio took 14.351 seconds. Including those separate wx
+runs, 436 unique tests passed across the two builds and one skipped.
 The remaining skip exercises the native Windows popup event loop.
 No physical audio device, Mac or Max/MSP test is included in these counts.
 
@@ -369,6 +407,9 @@ No physical audio device, Mac or Max/MSP test is included in these counts.
 | `e3b7a0a`, `3ccfb8f` | `Resources/OfflineRenderDialog.py`, `Resources/OfflineRender.py` | `test_chain_integration.py`, `test_offline_ui.py` |
 | `36957b5`, `2b0b5d7` | `Resources/modules/Filters/Flanger.c5` help | `test_routing_mute.py`, `test_chain_integration.py` |
 | `a6dcbd3` | `patches/pyo-1.0.6-harmonizer.patch` | Existing pitch stability probe and Studio |
+| `0a90063` | `Resources/OfflineRender.py` staging, retries and validation | `test_offline_pcm_exports.py`, `test_offline_worker_activity.py`, `test_render_memory.py` |
+| `9b5632f`, `1ec65f9` | `Resources/OfflineRender.py` worker lifecycle and scratch | `test_offline_worker_activity.py` |
+| `afb09b8` | `Resources/OfflineRenderDialog.py` branch-only exports | `test_chain_integration.py` |
 
 Documentation changes cover this file, `tests/README.md` and `OFFLINE_RENDER.md`.
 

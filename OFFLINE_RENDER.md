@@ -104,7 +104,7 @@ Offline bounce files embed the target module name directly into their filename:
 If the user explicitly inputs an output path ending with `_Master` (such as `Final_Master.wav`), the base root is automatically recognized as `Final`, avoiding redundant suffixes like `Final_Master_Master.wav` and ensuring module stems are cleanly saved as `Final_Delay.wav`.
 
 ### Stems-Only Rendering
-If you uncheck **Master Mix**, the engine skips rendering the final mix file and produces only the selected module stems. The **`Play Last Render`** button will automatically audition the first rendered stem.
+If you uncheck **Master Mix**, Cecilia leaves any previous master untouched and writes only the selected stems. To export independent branch stems alone, clear the individual module selections and enable **Also export branch stems** on a graph with disjoint output branches. Individual module selections take precedence. The preview and monitor list the output files and **Play Last Render** targets the first completed stem.
 
 ---
 
@@ -161,7 +161,11 @@ After chunk rendering, the pool can stitch the master and separate module
 stems at the same time. Each encoder stages its file, then the coordinator
 publishes the outputs once all encoders and requested normalization passes
 finish. Cancellation before publication preserves existing files. Staged
-outputs use space on the destination volume. During replacement Cecilia
+outputs use private directories on the destination volume, including
+new master-only recordings. Cancellation removes only the current render's
+files. Each job releases its scratch recordings once its workers have stopped
+writing. The preparation cache remains available to later jobs in the queue.
+During replacement Cecilia
 keeps rollback copies of existing outputs using hard links where supported.
 If a later replacement fails, Cecilia attempts to restore the previous set.
 Each replacement is atomic but a crash can interrupt the set.
@@ -171,8 +175,7 @@ a finite-sample check when no trimming or encoding is required. See the
 [regression fixtures and limits](tests/SONIC_REGRESSIONS.md) and the
 [pyo 1.0.6 pitch-module note](tests/SONIC_REGRESSIONS.md#native-pyo-106-dependency).
 
-Finalization runs in output order when paths could
-refer to the same file. One job can also normalize independent outputs in
+Cecilia rejects master and stem destinations that refer to the same file. One job can also normalize independent outputs in
 parallel within the CPU and memory allowance. Each output retains its original
 sample order, crossfade and encoder settings.
 [Sample comparisons and timings](tests/README.md#bit-exact-parallel-processing)
