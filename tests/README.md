@@ -1,5 +1,7 @@
 # Cecilia 5 Test Suites
 
+[Sonic and render regression pass](SONIC_REGRESSIONS.md) covers the five changes after `03405e1`, native comparison fixtures, timings and remaining hardware checks.
+
 ## Bit-exact parallel processing
 
 The PCM tests force ordered stitching with the same chunk cuts and compare
@@ -307,6 +309,12 @@ python3 tests/test_offline_persistence.py
 ```
 
 ## GUI & Studio Integration Tests
+
+For separate wx application lifetimes, run the chain and Studio suites in
+different Python processes. Enable `CECILIA_OSC_TESTS=1` for the two-editor
+UDP test. On Linux, the [regression run](SONIC_REGRESSIONS.md#test-matrix)
+used a virtual display, manual playback, offline workers and no audio device.
+
 To include the full GUI integration tests (including the Offline Render Studio dialog, Routing Graph `[STEM]` badges and context menu toggles, ControlPanel buttons, batch preset tabs, render queue, and live VU meters), install Cecilia's normal wxPython and pyo dependencies and run with an available desktop display:
 
 ```sh
@@ -498,6 +506,12 @@ See [findings, fixes and coverage limits](reports/multichannel_findings.md),
 
 ## PCM and pitch-window regressions
 
+The Linux follow-up isolated a separate pyo 1.0.6 envelope endpoint defect
+that can produce nonfinite pitch output even with the corrected window size.
+See the [native reproduction and dependency patch](SONIC_REGRESSIONS.md#native-pyo-106-dependency).
+The archived stress results below describe their original environment.
+
+
 ```sh
 CECILIA_DSP_TESTS=1 python3 -m unittest discover -s tests -p test_offline_pcm_exports.py -v
 cecillia/bin/python tests/check_pitch_window_stability.py --report-prefix pitch_window_stability_final
@@ -517,7 +531,7 @@ most one sample to avoid the reproduced unison circular-read edge; pitch stays
 unchanged. See the [stress report](reports/pitch_window_stability_final.md) and
 [post-fix routing checks](reports/harmonizer_routing_retest.md).
 
-Latest general discovery with replay/PCM fixtures enabled: **203 tests,
+Earlier general discovery with replay/PCM fixtures enabled: **203 tests,
 136 passed and 67 skipped**. The six engine scenarios pass. GUI and physical
 hardware checks were not enabled. Exact commands for the supplemental audible
 fixtures and explicit scope limits are in the [findings](reports/multichannel_findings.md).

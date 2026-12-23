@@ -319,6 +319,60 @@ class OfflineEngineTests(unittest.TestCase):
             normalize_audio_file(p_known, target_db=-0.1, known_peak=float(np.max(np.abs(sig))))
             self.assertEqual(Path(p_scan).read_bytes(), Path(p_known).read_bytes())
 
+    def test_stitch_creates_output_directory_and_rejects_damaged_intermediates(self):
+        from Resources.AudioFileIO import AudioReader
+        from Resources.OfflineRender import _HeadlessRenderWorker, _write_wav_float32
+
+        worker = _HeadlessRenderWorker.__new__(_HeadlessRenderWorker)
+        worker.emit_fn = lambda event: None
+        with tempfile.TemporaryDirectory() as folder:
+            path = str(Path(folder) / 'tap.wav')
+            target = Path(folder) / 'new' / 'nested' / 'master.wav'
+            data = np.array([[.125, .25, .5, -.25, .75], [-.25, .5, -.5, .25, 1.]])
+            spec = dict(job_id='fixture', output_path=str(target), sr=48000, nchnls=2,
+                        chunks=[dict(path=path, a_frame=0, b_frame=4, discard_frames=1)],
+                        total_frames=4, xfade_frames=0, global_fade=0, audio_file_type='wav', samp_size=3)
+            with self.subTest(case='new batch directory'):
+                _write_wav_float32(data, path, 48000)
+                worker.stitch_time_chunks(spec)
+                with AudioReader(target) as audio:
+                    self.assertEqual(audio.info.frames, 4)
+                    np.testing.assert_array_equal(audio.read(4), data[:, 1:].T)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            for name, signal, sr in [('truncated', data[:, :-1], 48000), ('channels', data[:1], 48000),
+                                     ('rate', data, 44100)]:
+                with self.subTest(case=name):
+                    target.write_bytes(b'previous bounce')
+                    _write_wav_float32(signal, path, sr)
+                    with self.assertRaisesRegex(RuntimeError, 'tap.wav'):
+                        worker.stitch_time_chunks(spec)
+                    self.assertEqual(target.read_bytes(), b'previous bounce')
+                    self.assertEqual(list(target.parent.iterdir()), [target])
+
+    def test_branch_mix_rejects_missing_or_invalid_intermediates(self):
+        from unittest.mock import Mock
+        from Resources.OfflineRender import _HeadlessRenderWorker, _write_wav_float32
+
+        worker = _HeadlessRenderWorker.__new__(_HeadlessRenderWorker)
+        worker.emit_fn = lambda event: None
+        worker.srv_shell = Mock()
+        with tempfile.TemporaryDirectory() as folder:
+            path = str(Path(folder) / 'branch.wav')
+            target = Path(folder) / 'master.wav'
+            target.write_bytes(b'original')
+            spec = dict(job_id='fixture', branch_files=[None, path], total_cables=2, snapshot={'output': {}},
+                        output_path=str(target), sr=48000, nchnls=2, buffersize=64, warmup_frames=2,
+                        scratch_dir=folder, total_time=4 / 48000, audio_file_type='wav', samp_size=3)
+            for name, channels, frames, sr in [('missing', 2, 0, 48000), ('truncated', 2, 5, 48000),
+                                               ('channels', 1, 6, 48000), ('rate', 2, 6, 44100)]:
+                with self.subTest(case=name):
+                    if frames:
+                        _write_wav_float32(np.ones((channels, frames)), path, sr)
+                    with self.assertRaises((OSError, RuntimeError)):
+                        worker.mix_and_master_branches(spec)
+                    self.assertEqual(target.read_bytes(), b'original')
+                    self.assertFalse(list(Path(folder).glob('cec_branch_mix_*')))
+
     def test_trim_and_export_branch_matches_separate_passes(self):
         from Resources.OfflineRender import _HeadlessRenderWorker, _save_multichannel_audio
 

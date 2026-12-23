@@ -13,6 +13,70 @@ AVAILABLE = os.environ.get('CECILIA_DSP_TESTS') == '1' and all(
 
 @unittest.skipUnless(AVAILABLE, 'Requires CECILIA_DSP_TESTS=1, pyo, wx and numpy')
 class PcmExportTests(unittest.TestCase):
+    def test_aligned_float_master_rejects_nonfinite_samples_before_publication(self):
+        master = self.folder / 'master.wav'
+        for frames in (1024, 1025):
+            with self.subTest(frames=frames):
+                master.write_bytes(b'previous master')
+                snapshot = self.snapshot(frames, "Sig([.5, .25, float('nan'), .125])")
+                job = self.engine.RenderJob('nan', 'nan', str(master), snapshot)
+                manager = self.engine.OfflineRenderManager(self.engine.RenderSettings(
+                    sr=44100, nchnls=4, buffersize=64, accel_mode='single', samp_size=3))
+                result = manager.run_blocking([job])
+                self.assertEqual(result.failed, 1)
+                self.assertIn('non-finite', job.error.lower())
+                self.assertEqual(master.read_bytes(), b'previous master')
+
+    def test_normalization_uses_settings_or_explicit_job_target(self):
+        snap = self.snapshot(4417, 'Sig([.1, .2, .3, .4])')
+        for override, target in ((False, -6.), (True, 0.)):
+            with self.subTest(override=override):
+                master, tap = (str(self.folder/name) for name in ('master.wav', 'tap.wav'))
+                job = self.engine.RenderJob('target', 'target', master, snap, module_outputs={'a': tap})
+                if override:
+                    job.normalize = True
+                    job.normalize_target_db = target
+                manager = self.engine.OfflineRenderManager(self.engine.RenderSettings(
+                    sr=44100, nchnls=4, normalize=True, normalize_target_db=-6., samp_size=3))
+                self.assertEqual(manager.run_blocking([job]).completed, 1, job.error)
+                for path in (master, tap):
+                    self.assertAlmostEqual(self.np.max(self.np.abs(self.read(path, 4417))),
+                                           10**(target/20), places=6)
+
+    def test_no_output_request_cannot_report_a_successful_bounce(self):
+        for mode in ('single', 'chunks', 'branches'):
+            with self.subTest(mode=mode):
+                snapshot = self.snapshot(2 * 44100 + 17)
+                if mode == 'branches':
+                    snapshot['modules'].append(dict(copy.deepcopy(snapshot['modules'][0]), id='b'))
+                    snapshot['source_ids'].append('b')
+                    snapshot['output_connections'].append('b')
+                master = self.folder / 'master.wav'
+                job = self.engine.RenderJob('empty', 'No output', str(master), snapshot, master_output=False)
+                manager = self.engine.OfflineRenderManager(self.engine.RenderSettings(
+                    sr=44100, nchnls=4, num_threads=2, accel_mode=mode, samp_size=3))
+                result = manager.run_blocking([job])
+                self.assertEqual((result.completed, result.failed), (0, 1))
+                self.assertIn('output', job.error.lower())
+                self.assertFalse(master.exists())
+
+    def test_branch_stems_only_never_writes_master(self):
+        snap = self.snapshot(5513)
+        snap['modules'].append(dict(copy.deepcopy(snap['modules'][0]), id='b'))
+        snap['source_ids'].append('b')
+        snap['output_connections'].append('b')
+        master = self.folder/'master.wav'
+        master.write_bytes(b'prior')
+        job = self.engine.RenderJob('branches', 'branches', str(master), snap,
+                                    master_output=False, export_stems=True)
+        manager = self.engine.OfflineRenderManager(self.engine.RenderSettings(
+            sr=44100, nchnls=4, num_threads=2, accel_mode='branches', samp_size=3))
+        self.assertEqual(manager.run_blocking([job]).completed, 1, job.error)
+        self.assertEqual(master.read_bytes(), b'prior')
+        self.assertEqual(len(job.stem_paths), 2)
+        for path in job.stem_paths:
+            self.read(path, 5513)
+
     def setUp(self):
         import numpy as np
         from pyo import Server

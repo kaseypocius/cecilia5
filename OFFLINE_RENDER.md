@@ -38,12 +38,18 @@ Batch-renders multiple presets for the currently active module:
 - Checklist with **`Select All`**, **`Select None`**, and **`Refresh`** buttons.
 - Target folder selection and filename prefix.
 - Options to preserve the currently loaded input audio file and restore preset-specific global settings (duration, master plugins).
+- When **Use Sound Duration on Batch Processing** is enabled, the selected source sound sets the preset job duration. Editing a processor leaves that source selected. The live timeline stays unchanged.
 
 ### Batch Sound Folder
 Processes an entire folder of input audio files through the current processing graph:
 - Source and output folder selection.
 - Automatic or manual input slot selection for modules with multiple audio inputs (`cfilein` / `csampler`).
 - Option to match each output file's duration to its corresponding input audio file.
+
+Studio checks the final names, including the `_Master` suffix and stem labels,
+before starting a batch. When two outputs share a destination, or an output
+would overwrite a sound in the source folder, choose a different destination
+or suffix. Batches need at least one enabled output.
 
 ### Render Queue
 Capture-and-render queue for auditioning parameter variations and arrangements:
@@ -98,7 +104,7 @@ Offline bounce files embed the target module name directly into their filename:
 If the user explicitly inputs an output path ending with `_Master` (such as `Final_Master.wav`), the base root is automatically recognized as `Final`, avoiding redundant suffixes like `Final_Master_Master.wav` and ensuring module stems are cleanly saved as `Final_Delay.wav`.
 
 ### Stems-Only Rendering
-If you uncheck **Master Mix**, the engine skips rendering the final mix file and produces only the selected module stems. The **`Play Last Render`** button will automatically audition the first rendered stem.
+If you uncheck **Master Mix**, Cecilia leaves any previous master untouched and writes only the selected stems. To export independent branch stems alone, clear the individual module selections and enable **Also export branch stems** on a graph with disjoint output branches. Individual module selections take precedence. The preview and monitor list the output files and **Play Last Render** targets the first completed stem.
 
 ---
 
@@ -153,9 +159,23 @@ the independent DSP graphs in parallel.
 
 After chunk rendering, the pool can stitch the master and separate module
 stems at the same time. Each encoder stages its file, then the coordinator
-publishes the outputs once all encoders finish. Cancellation before publication
-preserves existing files. Finalization runs in output order when paths could
-refer to the same file. One job can also normalize independent outputs in
+publishes the outputs once all encoders and requested normalization passes
+finish. Cancellation before publication preserves existing files. Staged
+outputs use private directories on the destination volume, including
+new master-only recordings. Cancellation removes only the current render's
+files. Each job releases its scratch recordings once its workers have stopped
+writing. The preparation cache remains available to later jobs in the queue.
+During replacement Cecilia
+keeps rollback copies of existing outputs using hard links where supported.
+If a later replacement fails, Cecilia attempts to restore the previous set.
+Each replacement is atomic but a crash can interrupt the set.
+Cecilia rejects an incomplete recording, wrong sample rate or wrong channel
+count before combining chunks or branches. Native float WAV files also undergo
+a finite-sample check when no trimming or encoding is required. See the
+[regression fixtures and limits](tests/SONIC_REGRESSIONS.md) and the
+[pyo 1.0.6 pitch-module note](tests/SONIC_REGRESSIONS.md#native-pyo-106-dependency).
+
+Cecilia rejects master and stem destinations that refer to the same file. One job can also normalize independent outputs in
 parallel within the CPU and memory allowance. Each output retains its original
 sample order, crossfade and encoder settings.
 [Sample comparisons and timings](tests/README.md#bit-exact-parallel-processing)
@@ -171,6 +191,10 @@ Master gain, fades and plugins are applied once after branches are combined.
 Branch workers preserve full graph construction order to reproduce random
 streams, so parallel branch mode may perform more work than a single pass.
 
+For consistent timing, the global fade runs before the signals that use it,
+including master-only exports. A pre-server module tap excludes the server
+startup ramp, so a tap can differ from a unity-gain master at the beginning.
+
 ### Fixed-control CPU savings
 
 When **Dry / Wet** stays at zero for a bounce, SpectralDelay and
@@ -178,7 +202,9 @@ MosaiqueSpectralDelay process the dry signal with its FFT-length alignment
 delay. Mix automation uses the phase vocoder. SpectralPad and
 MosaiqueSpectralPad use direct channel routing when **Rotation** and **Orbit
 Rate** are both fixed at zero. Render workers build the routing signals needed
-by the selected outputs and downstream modules.
+by the selected outputs and downstream modules. Convolve retains its fixed
+dry and first-impulse shortcuts. Other wet renders use native table morphing
+and dry/wet interpolation to preserve the rounding of the automated graph.
 [Bit-exact DSP checks](tests/README.md#bit-exact-cpu-regressions)
 
 ### Wavetable assets and polyphony

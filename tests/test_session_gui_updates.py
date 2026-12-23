@@ -167,3 +167,165 @@ class SessionGuiUpdateTests(unittest.TestCase):
             audio.CeciliaLib.setRuntimeValues = orig_set_vals
             audio.CeciliaLib.session = orig_session
             audio.CeciliaLib.getVar = orig_get_var
+
+
+class OscPollingTests(unittest.TestCase):
+    def test_hidden_and_busy_modules_keep_receiving_osc(self):
+        from unittest.mock import patch
+        from Resources import audio
+
+        owners = [SimpleNamespace(id=i, retired=False) for i in range(2)]
+        session = SimpleNamespace(selected=owners[0], active_modules=lambda: owners,
+                                  history=SimpleNamespace(active=None, suspend=nullcontext))
+        queue, delivered = [], []
+        modules = []
+        for owner in owners:
+            module = audio.BaseModule.__new__(audio.BaseModule)
+            module._session_owner = module._cecilia_owner = owner
+            module._ui_update_pending = False
+            module._last_ui_values = {}
+            module._samplers = {}
+            module._sliders = {'gain': Mock(play=1)}
+            controls = []
+            for cls in (audio.CeciliaSlider, audio.CeciliaRange):
+                control = cls.__new__(cls)
+                control._cecilia_owner = owner
+                control.widget = Mock(_session_runtime_value=None)
+                control.widget.getMinValue.return_value = 0
+                control.widget.getMaxValue.return_value = 1
+                control.widget.getLog.return_value = False
+                control.widget.getValue.return_value = 0
+                control.widget.setValue.side_effect = control.widget.setOneValue.side_effect = (
+                    lambda *args: delivered.append((active_instance.get(), args)))
+                controls.append(control)
+            port = 9000 + owner.id
+            module._openSndCtrlDict = {port: ['/x', '/y']}
+            module._openSndCtrlSliderDict = {port: [controls[0], (controls[1], 1)]}
+            module.oscReceivers = {port: Mock()}
+            modules.append(module)
+
+        expected = []
+        wx = SimpleNamespace(Window=type('Window', (), {}), CallAfter=queue.append)
+        with patch.multiple(audio.CeciliaLib, session=session, wx=wx, getVar=lambda name: None,
+                            setRuntimeValues=Mock()):
+            for tick, selection in enumerate((0, 1, 0)):
+                session.selected = owners[selection]
+                for index, module in enumerate(modules):
+                    value = (tick + index) / 4
+                    module.oscReceivers[9000+index].get.side_effect = {'/x': value, '/y': 1-value}.__getitem__
+                    module._updateWidgets()
+                    expected.extend([(owners[index], (value,)), (owners[index], (1-value, 1))])
+            for callback in queue:
+                callback()
+            self.assertEqual(delivered, expected)
+            self.assertEqual(audio.CeciliaLib.setRuntimeValues.call_count, 2)
+
+    def test_shared_input_port_maps_interleaved_addresses_by_owner(self):
+        from unittest.mock import patch
+        from Resources import audio
+
+        modules = []
+        server = SimpleNamespace(runtimeModules=modules)
+        values = {'/x': .25, '/y': .75, '/z': .5}
+        port = 9876
+
+        class Receiver:
+            def __init__(self, port, addresses):
+                self.addresses = list(addresses)
+
+            def getAddresses(self):
+                return self.addresses
+
+            def addAddress(self, paths):
+                self.addresses.extend(paths)
+
+            def setValue(self, address, value):
+                pass
+
+            def get(self, identifier=None, all=False):
+                if all:
+                    return [values[path] for path in self.addresses]
+                return values[identifier]
+
+        with patch.object(audio, 'OscReceive', side_effect=Receiver) as create, \
+             patch.object(audio.CeciliaLib, 'getVar', return_value=server), \
+             patch('socket.socket'):
+            for paths in (['/x', '/z'], ['/y', '/x']):
+                module = audio.BaseModule.__new__(audio.BaseModule)
+                modules.append(module)
+                module._openSndCtrlDict = {port: paths}
+                module._ui_update_pending = True
+                controls = []
+                for path in paths:
+                    widget = SimpleNamespace(getMinValue=lambda: 0, getMaxValue=lambda: 1,
+                                             getLog=lambda: False, getValue=lambda: 0,
+                                             openSndCtrl=(port, path), OSCOut=None)
+                    controls.append(Mock(widget=widget))
+                module._openSndCtrlSliderDict = {port: controls}
+                module._createOpenSndCtrlReceivers()
+            self.assertEqual(create.call_count, 1)
+            for module, expected in zip(modules, ((.25, .5), (.75, .25))):
+                module._updateWidgets()
+                for control, value in zip(module._openSndCtrlSliderDict[port], expected):
+                    control.setValueFromOSC.assert_called_once_with(value)
+                module._deleteOscReceivers()
+
+    def test_sampler_osc_defers_wx_access_and_updates_hidden_control(self):
+        from unittest.mock import patch
+        from Resources import audio
+
+        sampler = audio.CeciliaSampler.__new__(audio.CeciliaSampler)
+        sampler.mode = 0
+        sampler.sampler = Mock()
+        widget = sampler.sampler.getSamplerFrame.return_value.gainSlider
+        widget.slider.IsShownOnScreen.return_value = False
+        queue = []
+        with patch.object(audio.CeciliaLib, 'callAfter', side_effect=lambda *args: queue.append(args)), \
+             patch.object(audio.CeciliaLib, 'setRuntimeValue') as display:
+            sampler.setValueFromOSC(.5, 'gain')
+            sampler.sampler.getSamplerFrame.assert_not_called()
+            self.assertEqual(len(queue), 1)
+            callback, *args = queue[0]
+            callback(*args)
+            display.assert_called_once_with(widget, -15)
+            widget.sendValue.assert_called_once_with(-15)
+
+    def test_occupied_osc_port_fails_before_native_bind(self):
+        from unittest.mock import patch
+        from Resources import audio
+
+        module = audio.BaseModule.__new__(audio.BaseModule)
+        module._openSndCtrlDict = {9000: ['/x']}
+        module._openSndCtrlSliderDict = {9000: []}
+        with patch.object(audio, 'OscReceive') as create, \
+             patch.object(audio.CeciliaLib, 'getVar', return_value=None), \
+             patch('socket.socket') as sock:
+            sock.return_value.__enter__.return_value.bind.side_effect = OSError('busy')
+            with self.assertRaisesRegex(OSError, '9000'):
+                module._createOpenSndCtrlReceivers()
+            create.assert_not_called()
+
+    def test_deferred_range_gestures_preserve_edited_session_values(self):
+        from unittest.mock import patch
+        from Resources import audio
+
+        control = audio.CeciliaRange.__new__(audio.CeciliaRange)
+        handles = [.125, .875]
+        applied = []
+        def set_one(value, side):
+            handles[side] = value
+            applied.append(list(handles))
+
+        control.widget = SimpleNamespace(getMinValue=lambda: 0, getMaxValue=lambda: 1,
+            getLog=lambda: False, getValue=lambda: list(handles), setOneValue=set_one)
+        queue = []
+        with patch.object(audio.CeciliaLib, 'callAfter', side_effect=lambda *args: queue.append(args)):
+            control.setValueFromOSC(.25, 0)
+            control.setValueFromOSC(.75, 1)
+        self.assertEqual(applied, [])
+        for callback, *args in queue:
+            callback(*args)
+        self.assertEqual(applied, [[.25, .875], [.25, .75]])
+        self.assertEqual(audio.CeciliaLib.sessionControlValue(control.widget), [.125, .875])
+        handles[1] = .625
+        self.assertEqual(audio.CeciliaLib.sessionControlValue(control.widget), [.25, .625])

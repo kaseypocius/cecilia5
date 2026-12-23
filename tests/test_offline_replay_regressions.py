@@ -273,5 +273,94 @@ class OfflineCorrectnessTests(unittest.TestCase):
             self.assertFalse(os.path.exists(path), f'Cancellation left {path}')
 
 
+@unittest.skipUnless(AVAILABLE, 'Requires native DSP')
+class WideReplayTests(unittest.TestCase):
+    def test_manual_fade_does_not_lose_first_buffer(self):
+        from check_all_modules import snapshot
+        import json
+        import subprocess
+        import sys
+        from check_spectral_audio import load_samples
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            path = folder / 'constant.c5'
+            path.write_text('class Module(BaseModule):\n'
+                            '    def __init__(self):\n'
+                            '        BaseModule.__init__(self)\n'
+                            '        self.out = Sig([0.5, 0.25])\n'
+                            'Interface = []\n')
+            snap = snapshot(path, None)
+            snap['modules'][0]['builtin'] = False
+            snap['output'].update(totalTime=.1, nchnls=2, gainSlider=0)
+            # The manual harness installs headless callbacks process-wide.
+            # Keep wx dispatch intact for later session tests.
+            probe = (
+                "import json, sys; from pathlib import Path; "
+                "sys.path.insert(0, 'tests'); from check_spectral_audio import live_render; "
+                "live_render(json.loads(sys.argv[1]), Path(sys.argv[2]), 'live')"
+            )
+            result = subprocess.run([sys.executable, '-B', '-c', probe, json.dumps(snap), tmp],
+                                    cwd=Path(__file__).resolve().parents[1], capture_output=True,
+                                    text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            samples = load_samples(folder / 'live.wav')
+            self.assertGreater(samples[239, 0], .49)
+            self.assertLess(samples[-1, 0], .01)
+
+    def test_offset_feedback_master_and_stems(self):
+        import hashlib
+        import numpy as np
+        from Resources import OfflineRender as engine
+        from Resources.AudioFileIO import AudioReader
+
+        def signature(path):
+            digest = hashlib.sha256()
+            with AudioReader(path) as reader:
+                self.assertEqual((reader.info.frames, reader.info.channels), (frames, channels))
+                peaks = np.zeros(channels)
+                for block in reader.blocks(reuse_buffer=True):
+                    self.assertTrue(np.isfinite(block).all())
+                    peaks = np.maximum(peaks, np.max(np.abs(block), axis=0))
+                    digest.update(block.tobytes())
+                self.assertTrue(np.all(np.diff(peaks) > 0), peaks)
+            return digest.digest()
+
+        for channels, rate in ((2, 44100), (8, 48000), (16, 48000), (50, 96000),
+                               (64, 96000), (50, 192000)):
+            with self.subTest(channels=channels, rate=rate), tempfile.TemporaryDirectory() as tmp:
+                folder = Path(tmp)
+                frames = rate * 4 + 37
+                module = folder / 'feedback.c5'
+                module.write_text('class Module(BaseModule):\n'
+                                  '    def __init__(self):\n'
+                                  '        BaseModule.__init__(self)\n'
+                                  '        self.src = Sine(233, mul=[(i+1)*.004 for i in range(self.nchnls)])\n'
+                                  '        self.out = Delay(self.src, delay=.013, feedback=.6, maxdelay=.02)\n'
+                                  'Interface = []\n')
+                from check_all_modules import snapshot
+                snap = snapshot(module, None)
+                snap['modules'][0]['builtin'] = False
+                snap['output'].update(nchnls=channels, totalTime=frames/rate, startOffset=.0317)
+                master, tap = str(folder/'master.wav'), str(folder/'tap.wav')
+                for mode, mix, stems in [('single', True, True), ('auto', True, True),
+                                         ('chunks', False, True), ('chunks', True, False)]:
+                    job = engine.RenderJob(mode, mode, master, snap, master_output=mix,
+                                           module_outputs={'a': tap} if stems else {})
+                    manager = engine.OfflineRenderManager(engine.RenderSettings(
+                        sr=rate, nchnls=channels, buffersize=256, num_threads=2, chunk_min_dur=4,
+                        accel_mode=mode, crossfade=.081, global_fade=.005, samp_size=3))
+                    self.assertEqual(manager._render_plan(job, 1)[1], 1 if mode == 'single' else 2)
+                    self.assertEqual(manager.run_blocking([job]).completed, 1, job.error)
+                    if mode == 'single':
+                        reference = signature(master), signature(tap)
+                    else:
+                        if mix:
+                            self.assertEqual(signature(master), reference[0])
+                        if stems:
+                            self.assertEqual(signature(tap), reference[1])
+                    for path in folder.glob('*.wav'):
+                        path.unlink()
+
+
 if __name__ == '__main__':
     unittest.main()

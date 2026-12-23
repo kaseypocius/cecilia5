@@ -107,6 +107,12 @@ class AudioReader:
         if frames < 0:
             raise ValueError('Invalid audio read range')
         if out is not None:
+            # libsndfile receives only a pointer and frame count. Validate the
+            # complete writable region before passing it to native code.
+            if (not isinstance(out, np.ndarray) or out.dtype != np.float64
+                    or out.ndim != 2 or out.shape[1] != self.info.channels
+                    or len(out) < frames or not out.flags.carray):
+                raise ValueError("Expected a writable contiguous float64 frame buffer")
             result = out[:frames]
         else:
             result = np.empty((frames, self.info.channels), dtype=np.float64)

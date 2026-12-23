@@ -16,6 +16,7 @@ along with Cecilia 5.  If not, see <http://www.gnu.org/licenses/>.
 """
 
 import gc, os, math, copy, time, traceback
+import socket
 if os.environ.get("CECILIA_OFFLINE_WORKER") != "1":
     import wx
 else:
@@ -329,31 +330,25 @@ class CeciliaSampler:
 
     def setValueFromOSC(self, val, name):
         if self.mode != 1:
-            if name == 'start':
-                val = rescale(val, ymin=self.start_mini, ymax=self.start_maxi)
-                CeciliaLib.setRuntimeValue(self.sampler.getSamplerFrame().loopInSlider, val)
-                if not self.sampler.getSamplerFrame().loopInSlider.slider.IsShownOnScreen():
-                    self.sampler.getSamplerFrame().loopInSlider.sendValue(val)
-            elif name == 'dur':
-                val = rescale(val, ymin=self.dur_mini, ymax=self.dur_maxi)
-                CeciliaLib.setRuntimeValue(self.sampler.getSamplerFrame().loopOutSlider, val)
-                if not self.sampler.getSamplerFrame().loopOutSlider.slider.IsShownOnScreen():
-                    self.sampler.getSamplerFrame().loopOutSlider.sendValue(val)
-            elif name == 'xfade':
-                val = rescale(val, ymin=0, ymax=50)
-                CeciliaLib.setRuntimeValue(self.sampler.getSamplerFrame().loopXSlider, val)
-                if not self.sampler.getSamplerFrame().loopXSlider.slider.IsShownOnScreen():
-                    self.sampler.getSamplerFrame().loopXSlider.sendValue(val)
-            elif name == 'gain':
-                val = rescale(val, ymin=-48, ymax=18)
-                CeciliaLib.setRuntimeValue(self.sampler.getSamplerFrame().gainSlider, val)
-                if not self.sampler.getSamplerFrame().gainSlider.slider.IsShownOnScreen():
-                    self.sampler.getSamplerFrame().gainSlider.sendValue(val)
-            elif name == 'pitch':
-                val = rescale(val, ymin=-48, ymax=48)
-                CeciliaLib.setRuntimeValue(self.sampler.getSamplerFrame().transpSlider, val)
-                if not self.sampler.getSamplerFrame().transpSlider.slider.IsShownOnScreen():
-                    self.sampler.getSamplerFrame().transpSlider.sendValue(val)
+            CeciliaLib.callAfter(self._applySamplerOSC, val, name)
+
+    def _applySamplerOSC(self, val, name):
+        if name == 'start':
+            val = rescale(val, ymin=self.start_mini, ymax=self.start_maxi)
+        elif name == 'dur':
+            val = rescale(val, ymin=self.dur_mini, ymax=self.dur_maxi)
+        elif name == 'xfade':
+            val = rescale(val, ymin=0, ymax=50)
+        elif name == 'gain':
+            val = rescale(val, ymin=-48, ymax=18)
+        elif name == 'pitch':
+            val = rescale(val, ymin=-48, ymax=48)
+        else:
+            return
+        widget = self.getWidget(name)
+        CeciliaLib.setRuntimeValue(widget, val)
+        if not widget.slider.IsShownOnScreen():
+            widget.sendValue(val)
 
     def getWidget(self, name):
         if name == 'start':
@@ -675,7 +670,7 @@ class CeciliaRange:
 
     def setValueFromOSC(self, val, which):
         val = rescale(val, ymin=self.widget.getMinValue(), ymax=self.widget.getMaxValue(), ylog=self.widget.getLog())
-        CeciliaLib.callAfter(self.widget.setOneValue, val, which)
+        CeciliaLib.callAfter(CeciliaLib.setRuntimeValue, self.widget, val, which)
 
 class CeciliaSplitter:
     def __init__(self, dic):
@@ -1067,41 +1062,56 @@ class BaseModule:
             del self.oscReceivers
 
     def _createOpenSndCtrlReceivers(self):
-        if self._openSndCtrlDict:
-            self.oscReceivers = {}
-            for key in self._openSndCtrlDict.keys():
-                self.oscReceivers[key] = OscReceive(key, self._openSndCtrlDict[key])
-                for slider in self._openSndCtrlSliderDict[key]:
-                    if isinstance(slider, tuple):
-                        slider, side = slider[0], slider[1]
-                        if slider.type == "sampler": # sampler slider
-                            widget = slider.getWidget(side)
-                            path = widget.openSndCtrl[1]
-                            val = rescale(widget.getValue(), xmin=widget.getMinValue(), xmax=widget.getMaxValue(), xlog=widget.getLog())
-                            self.oscReceivers[key].setValue(path, val)
-                            if widget.OSCOut is not None:
-                                tmpout = OscDataSend("f", widget.OSCOut[1], widget.OSCOut[2], widget.OSCOut[0])
-                                tmpout.send([val])
-                                self._OSCOutList.append(tmpout)
-                        else: # range slider
-                            widget = slider.widget
-                            path = widget.openSndCtrl[side][1]
-                            val = rescale(widget.getValue()[side], xmin=widget.getMinValue(), xmax=widget.getMaxValue(), xlog=widget.getLog())
-                            self.oscReceivers[key].setValue(path, val)
-                            if widget.OSCOut is not None:
-                                if widget.OSCOut[side] != ():
-                                    tmpout = OscDataSend("f", widget.OSCOut[side][1], widget.OSCOut[side][2], widget.OSCOut[side][0])
-                                    tmpout.send([val])
-                                    self._OSCOutList.append(tmpout)
-                    else: # slider TODO: could be merged with sampler slider code.
+        if not self._openSndCtrlDict:
+            return
+        # One native listener per UDP port for this playback graph. A second
+        # liblo bind can crash pyo before it raises a Python exception.
+        modules = getattr(CeciliaLib.getVar('audioServer'), 'runtimeModules', ())
+        shared = {port: receiver for module in modules if module is not self
+                  for port, receiver in getattr(module, 'oscReceivers', {}).items()}
+        self.oscReceivers = {}
+        for port, paths in self._openSndCtrlDict.items():
+            receiver = shared.get(port)
+            addresses = list(dict.fromkeys(paths))
+            if receiver is None:
+                if not 1 <= port <= 65535:
+                    raise ValueError("Invalid OSC input port %s" % port)
+                try:
+                    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+                        probe.bind(('', port))
+                except OSError as exc:
+                    raise OSError("Cannot open OSC input port %s: %s" % (port, exc)) from exc
+                receiver = OscReceive(port, addresses)
+            else:
+                known = set(receiver.getAddresses())
+                addresses = [path for path in addresses if path not in known]
+                if addresses:
+                    receiver.addAddress(addresses)
+            self.oscReceivers[port] = receiver
+            # The first binding initializes the address. Later bindings must
+            # not overwrite its value, even when they use a different scale.
+            pending = set(addresses)
+            for path, binding in zip(paths, self._openSndCtrlSliderDict[port]):
+                if isinstance(binding, tuple):
+                    slider, side = binding
+                    if slider.type == "sampler":
+                        widget = slider.getWidget(side)
+                        value, output = widget.getValue(), widget.OSCOut
+                    else:
                         widget = slider.widget
-                        path = widget.openSndCtrl[1]
-                        val = rescale(widget.getValue(), xmin=widget.getMinValue(), xmax=widget.getMaxValue(), xlog=widget.getLog())
-                        self.oscReceivers[key].setValue(path, val)
-                        if widget.OSCOut is not None:
-                            tmpout = OscDataSend("f", widget.OSCOut[1], widget.OSCOut[2], widget.OSCOut[0])
-                            tmpout.send([val])
-                            self._OSCOutList.append(tmpout)
+                        value = widget.getValue()[side]
+                        output = widget.OSCOut[side] if widget.OSCOut is not None else None
+                else:
+                    widget = binding.widget
+                    value, output = widget.getValue(), widget.OSCOut
+                val = rescale(value, xmin=widget.getMinValue(), xmax=widget.getMaxValue(), xlog=widget.getLog())
+                if path in pending:
+                    receiver.setValue(path, val)
+                    pending.remove(path)
+                if output:
+                    tmpout = OscDataSend("f", output[1], output[2], output[0])
+                    tmpout.send([val])
+                    self._OSCOutList.append(tmpout)
 
     def _addOpenSndCtrlWidget(self, port, address, slider, side=0, name=""):
         if port in self._openSndCtrlDict:
@@ -1134,6 +1144,16 @@ class BaseModule:
 
     def _updateWidgets(self):
         try:
+            # OSC drives controls through owner-bound widget callbacks. Poll even
+            # when this editor is hidden or a display batch is still queued.
+            for port, paths in self._openSndCtrlDict.items():
+                receiver = self.oscReceivers[port]
+                for path, binding in zip(paths, self._openSndCtrlSliderDict[port]):
+                    value = receiver.get(path)
+                    if isinstance(binding, tuple):
+                        binding[0].setValueFromOSC(value, binding[1])
+                    else:
+                        binding.setValueFromOSC(value)
             if self._ui_update_pending:
                 return
             changed = []
@@ -1155,16 +1175,6 @@ class BaseModule:
                     if val != last_vals.get(wid):
                         last_vals[wid] = list(val) if isinstance(val, list) else val
                         changed.append((widget, val))
-                if self._openSndCtrlDict:
-                    for key in self._openSndCtrlDict.keys():
-                        values = self.oscReceivers[key].get(all=True)
-                        for i in range(len(values)):
-                            slider = self._openSndCtrlSliderDict[key][i]
-                            if isinstance(slider, tuple):
-                                which = slider[1]
-                                slider[0].setValueFromOSC(values[i], which)
-                            else:
-                                slider.setValueFromOSC(values[i])
             elif self._last_ui_values:
                 self._last_ui_values.clear()
             active = session.active_modules() if session is not None else []
@@ -1893,7 +1903,7 @@ class AudioServer():
         self.timeOpened = True
         fade = CeciliaLib.getVar("globalFade")
         analysis = getattr(self, 'analysis_warmup', 0.0)
-        if analysis and hasattr(self, 'globalamp'):
+        if hasattr(self, 'globalamp'):
             self.globalamp.play(delay=analysis)
         else:
             self.globalamp = Fader(fadein=fade, fadeout=fade, dur=CeciliaLib.getVar("totalTime")).play(delay=analysis)
@@ -2143,7 +2153,7 @@ class AudioServer():
         # pyo's MatrixPointer_base does not INCREF its backing NewMatrix_base.
         # Keep matrices alive until downstream PyoObjects finish tearing down.
         retained_matrices = [
-            obj for obj in gc.get_objects() if isinstance(obj, PyoMatrixObject)
+            obj for obj in gc.get_objects() if issubclass(type(obj), PyoMatrixObject)
         ]
         if getattr(self, 'analysis_warmup', 0):
             self.server.startoffset = 0
@@ -2219,10 +2229,10 @@ class AudioServer():
             from .Session import mix_signals
             self._check_corpus_memory(instances)
             self._plan_spectral_analysis(instances)
-            if self.analysis_warmup:
-                fade = CeciliaLib.getVar('globalFade')
-                self.globalamp = Fader(fadein=fade, fadeout=fade,
-                    dur=CeciliaLib.getVar('totalTime')).play(delay=self.analysis_warmup)
+            # Schedule the envelope before any signal that will read it.
+            fade = CeciliaLib.getVar('globalFade')
+            self.globalamp = Fader(fadein=fade, fadeout=fade,
+                dur=CeciliaLib.getVar('totalTime')).play(delay=self.analysis_warmup)
             signals = {}
             output_signals = {}
             for instance in instances:

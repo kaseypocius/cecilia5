@@ -259,6 +259,61 @@ def probe(name):
 
 @unittest.skipUnless(DSP_AVAILABLE, 'Requires CECILIA_DSP_TESTS=1, numpy, pyo and wx')
 class PhysicalAndSpatialAudioTests(unittest.TestCase):
+    def test_fixed_endpoints_and_seeded_successor(self):
+        from check_all_modules import snapshot
+        from check_spectral_audio import load_samples, render
+        from test_mosaique import corpus_fixture
+        from test_synthesis_audio import automate
+
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            source = write_audio(folder/"excite.wav", np.random.default_rng(442).normal(0, .05, (RATE, 4)))
+            manifest, _, _ = corpus_fixture(folder)
+            cases = [
+                ('Convolve', {'morph': m, 'drywet': 1}) for m in (0, .25, .33, .5, .9, 1)
+            ] + [
+                ('Convolve', {'drywet': 0}), ('ConvolutionReverb', {'drywet': 0}),
+                ('StringResonator', {'stiffness': 0, 'sympathetic': 0}),
+                ('StringResonator', {'stiffness': 1, 'sympathetic': 0}),
+                ('SpectralPad', {'morph': 1, 'width': 0}),
+                ('MosaiqueSpectralPad', {'morph': 0, 'width': 0}),
+                ('Binaural', {'azispan': 0}),
+            ]
+            for name, controls in cases:
+                with self.subTest(name=name, controls=controls):
+                    path = next(MODULES.glob('*/'+name+'.c5'))
+                    snap = snapshot(path, source)
+                    snap['output'].update(totalTime=.413, nchnls=4)
+                    cfg = snap['modules'][0]['settings']
+                    if name.startswith('Mosaique'):
+                        cfg['userInputs']['manifest']['path'] = str(manifest)
+                    cfg['userSliders'].update({key: [value, 0] for key, value in controls.items()})
+                    downstream = snapshot(MODULES/'Synthesis/BucketBrigadeDevice.c5', source)['modules'][0]
+                    snap['modules'].append(dict(downstream, id='b'))
+                    snap.update(connections=[['a', 'b']], output_connections=['b'])
+                    _, fixed = render(snap, folder, 'fixed', channels=4)
+                    for key, value in controls.items():
+                        if name == 'StringResonator':
+                            cfg['userSliders'][key][1] = 1
+                            cfg['userGraph'][key] = {'data': [[0, value], [1, value]], 'curved': False}
+                        else:
+                            automate(snap, key, [(0, value), (1, value)], curved=False)
+                    if name == 'Binaural':
+                        # Force the live mono + multi graph for the reference.
+                        full = folder / path.name
+                        full.write_text(path.read_text().replace(
+                            'os.environ.get("CECILIA_OFFLINE_WORKER") == "1"', 'False'))
+                        snap['modules'][0]['module_path'] = str(full)
+                    _, flat = render(snap, folder, 'flat', channels=4)
+                    for role in fixed:
+                        a, b = load_samples(fixed[role]), load_samples(flat[role])
+                        self.assertTrue(np.isfinite(a).all() and np.isfinite(b).all())
+                        self.assertGreater(np.max(np.abs(a)), 1e-6)
+                        if name == 'Convolve':
+                            np.testing.assert_array_equal(a, b)
+                        else:
+                            np.testing.assert_allclose(a, b, atol=2e-6, rtol=0)
+
     def run_probe(self, name):
         result = subprocess.run([sys.executable, '-B', '-X', 'faulthandler', str(Path(__file__).resolve()), name],
                                 cwd=ROOT, env={**os.environ, 'PYTHONMALLOC': 'debug'},

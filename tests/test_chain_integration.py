@@ -156,6 +156,11 @@ class ChainIntegrationTests(unittest.TestCase):
                 ['0.75', '0.3,0.7', '0.2,0.5,0.8'], [.75, [.3, .7], [.2, .5, .8]]):
             with self.subTest(control=control.name):
                 entry = control.entryUnit
+                # GTK computes the clickable rectangle on the first paint.
+                entry.Refresh()
+                entry.Update()
+                self.app.Yield()
+                self.assertGreater(entry.entryRect.width, 0)
                 click = Mock()
                 click.GetPosition.return_value = self.wx.Point(entry.entryRect.x + entry.entryRect.width // 2,
                                                               entry.entryRect.y + entry.entryRect.height // 2)
@@ -591,6 +596,108 @@ class ChainIntegrationTests(unittest.TestCase):
         self.server.shutdown()
         self.assertEqual(self.errors, [])
 
+    def batch_dialog(self, mode, names=('one', 'two')):
+        from Resources import OfflineRenderDialog as studio
+
+        method = {'presets': self.main.applyBatchProcessingPreset,
+                  'folder': self.main.applyBatchProcessingFolder}[mode]
+        with patch.object(studio, 'list_module_presets', return_value=['init', *names]):
+            method()
+        dialog = studio.OfflineRenderDialog._instance
+        self.assertEqual(dialog.notebook.GetSelection(), {'presets': 1, 'folder': 2}[mode])
+        dialog.choice_format.SetStringSelection('wav')
+        dialog._on_format_changed(None)
+        dialog.choice_bitdepth.SetSelection(0)
+        dialog.choice_sr.SetStringSelection('44100')
+        dialog.choice_threads.SetStringSelection('2')
+        if mode == 'presets':
+            dialog.preset_checklist.Check(0, False)
+            dialog.preset_prefix_ctrl.SetValue('source-')
+            dialog.preset_dir_ctrl.SetValue(str(self.folder / 'presets-render'))
+        else:
+            dialog.folder_in_ctrl.SetValue(str(self.folder))
+            dialog.folder_suffix_ctrl.SetValue('-folder-render')
+            dialog.folder_out_ctrl.SetValue(str(self.folder / 'folder-render'))
+        return dialog
+
+    def wait_for_bounce(self, dialog):
+        import time
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            self.app.Yield()
+            if dialog._manager is None:
+                break
+            time.sleep(.01)
+        self.assertIsNone(dialog._manager, 'Offline Render Studio timed out')
+        self.assertEqual(self.errors, [])
+
+    def test_folder_batch_rejects_source_overwrites_and_colliding_outputs(self):
+        second = self.two_sources()
+        self.lib.session.connect(second.id)
+        dialog = self.batch_dialog('folder')
+        dialog.chk_export_stems.SetValue(True)
+        self.assertTrue(dialog.chk_export_stems.IsEnabled())
+        dialog.folder_out_ctrl.SetValue(str(self.folder))
+        branch_name = f'source-folder-render_Master_branch_1_{self.fixture.stem}.wav'
+        for name in ('source-folder-render_Master.wav', 'source.aif', branch_name):
+            with self.subTest(name=name):
+                # libsndfile detects audio by header, independent of extension.
+                other = self.folder / name
+                other.write_bytes(self.source.read_bytes())
+                try:
+                    with patch.object(self.lib, 'showErrorDialog') as error:
+                        jobs = dialog._build_jobs(dialog._collect_settings())
+                finally:
+                    other.unlink()
+                self.assertIsNone(jobs, 'folder processing could replace a source or another job')
+                error.assert_called_once()
+                self.assertIn(branch_name if name == branch_name else 'source-folder-render_Master.wav',
+                              error.call_args.args[1])
+        dialog._on_close(None)
+
+    def test_studio_branch_stems_only_preserve_master_and_select_first_new_file(self):
+        second = self.two_sources()
+        self.lib.session.connect(second.id)
+        dialog = self.batch_dialog('folder')
+        dialog.select_mode('single')
+        dialog.single_path_ctrl.SetValue(str(self.folder / 'take.wav'))
+        dialog.single_dur_spin.SetValue(.2)
+        dialog.chk_master_output.SetValue(False)
+        dialog._set_all_module_stems(False)
+        dialog.chk_export_stems.SetValue(True)
+        self.addCleanup(self.lib.setVar, 'offlineExportStems', self.lib.getVar('offlineExportStems'))
+        dialog._on_export_stems_toggled(None)
+        master = self.folder / 'take_Master.wav'
+        master.write_bytes(b'previous master')
+        stems = [self.folder / f'take_Master_branch_{i}_{self.fixture.stem}.wav' for i in (1, 2)]
+        with patch.object(dialog, '_show_render_error_dialog', side_effect=lambda *args: self.errors.append(args)):
+            dialog.on_start_render(None)
+            self.wait_for_bounce(dialog)
+        self.assertIn('2 files', dialog.module_stems_preview.GetLabel())
+        self.assertEqual(master.read_bytes(), b'previous master')
+        self.assertEqual(dialog.jobs_list.GetItemCount(), 2)
+        for row, path in enumerate(stems):
+            self.assertEqual(dialog.jobs_list.GetItemText(row, 1), 'Done')
+            self.assertEqual(dialog.jobs_list.GetItemText(row, 5), str(path))
+            with wave.open(str(path), 'rb') as stream:
+                self.assertEqual((stream.getframerate(), stream.getnframes()), (44100, 8820))
+                self.assertTrue(any(stream.readframes(8820)))
+        self.assertEqual(dialog._last_output_path, str(stems[0]))
+        self.assertEqual(self.lib.getVar('outputFile'), str(stems[0]))
+        self.assertTrue(dialog.btn_play_last.IsEnabled())
+        dialog._on_close(None)
+
+    def test_batch_requires_at_least_one_output(self):
+        dialog = self.batch_dialog('folder')
+        dialog.chk_master_output.SetValue(False)
+        dialog._set_all_module_stems(False)
+        with patch.object(self.lib, 'showErrorDialog') as error:
+            jobs = dialog._build_jobs(dialog._collect_settings())
+        self.assertIsNone(jobs)
+        error.assert_called_once()
+        self.assertEqual(error.call_args.args[0], 'No Outputs Selected')
+        dialog._on_close(None)
+
     def test_selected_source_controls_batch_files_and_duration(self):
         second = self.two_sources()
         other = self.folder / 'alternate.wav'
@@ -605,31 +712,33 @@ class ChainIntegrationTests(unittest.TestCase):
         self.assertIs(self.lib.session.source, second)
         initial_path = self.first.inputs.cfileinList[0].filePath
         initial_duration = self.lib.getVar('totalTime')
+        self.addCleanup(self.lib.setVar, 'useSoundDur', self.lib.getVar('useSoundDur'))
         self.lib.setVar('useSoundDur', 1)
-        progress = Mock()
-        progress.Update.return_value = (True, False)
-        rendered = []
-        def render(filename):
-            rendered.append((self.first.inputs.cfileinList[0].filePath,
-                             second.inputs.cfileinList[0].filePath, self.lib.getVar('totalTime')))
-        with patch.object(self.wx, 'ProgressDialog', return_value=progress), \
-                patch.object(self.frame.controlPanel, 'onBatchProcessing', side_effect=render), \
-                patch.object(processor.editor.presets, 'getPresets', return_value=['init', 'one']), \
-                patch.object(self.lib, 'loadPresetFromFile'):
-            self.main.applyBatchProcessingPreset('source-presets')
-            self.assertEqual(rendered[0][0], initial_path)
-            self.assertEqual(rendered[0][1], str(other))
-            self.assertAlmostEqual(rendered[0][2], .25)
-            self.assertEqual(self.lib.getVar('totalTime'), initial_duration)
-            rendered.clear()
-            self.main.applyBatchProcessingFolder('source-folder')
-        self.assertTrue(rendered)
-        for first_path, second_path, duration in rendered:
-            self.assertEqual(first_path, initial_path)
-            self.assertAlmostEqual(duration, .25 if second_path == str(other) else .5)
-        self.assertEqual(self.lib.getVar('totalTime'), initial_duration)
-        self.assertIs(self.lib.session.source, second)
-        self.lib.setVar('useSoundDur', 0)
+        for mode in ('presets', 'folder'):
+            with self.subTest(mode=mode):
+                dialog = self.batch_dialog(mode, names=('one',))
+                with patch('Resources.OfflineRenderDialog.load_preset_dict', return_value={}):
+                    jobs = dialog._build_jobs(dialog._collect_settings())
+                self.assertEqual(len(jobs), 1 if mode == 'presets' else 2)
+                paths = []
+                for job in jobs:
+                    modules = {m['id']: m for m in job.snapshot['modules']}
+                    def sound(module):
+                        return modules[module.id]['settings']['userInputs']['snd']['path']
+                    self.assertEqual(sound(self.first), initial_path)
+                    paths.append(sound(second))
+                    self.assertAlmostEqual(job.snapshot['output']['totalTime'],
+                                           .25 if sound(second) == str(other) else .5)
+                    if mode == 'presets':
+                        self.assertEqual(modules[processor.id]['preset'], 'one')
+                self.assertCountEqual(paths, [str(other)] if mode == 'presets' else [str(other), initial_path])
+                self.assertEqual(self.lib.getVar('totalTime'), initial_duration)
+                self.assertIs(self.lib.session.source, second)
+                self.assertEqual(second.inputs.cfileinList[0].filePath, str(other))
+        dialog.select_mode('single')
+        dialog._on_use_input_sound_dur(None)
+        self.assertEqual(dialog.single_dur_spin.GetValue(), .25)
+        dialog._on_close(None)
         self.assertEqual(self.errors, [])
 
     def test_live_mute_and_history_leave_audio_running(self):
@@ -1468,34 +1577,38 @@ class ChainIntegrationTests(unittest.TestCase):
         self.assertEqual(self.errors, [])
 
     def test_graph_bounce_and_batch_rendering(self):
+        from Resources import OfflineRenderDialog as studio
         self.branch_graph()
-        self.lib.setVar('audioFileType', 'wav')
-        self.lib.setVar('sampSize', 0)
-        progress = Mock()
-        progress.Update.return_value = (True, False)
-        bounce = self.folder / 'bounce.wav'
+        self.lib.setVar('offlineAudioFileType', 'wav')
+        self.lib.setVar('offlineSampSize', 0)
+        self.lib.setVar('offlineSr', 44100)
+        self.lib.setVar('offlineThreads', 2)
         panel = self.frame.controlPanel
-        panel.outputFilename = str(bounce)
-        with patch.object(panel, 'showBounceDialog'):
+        panel.outputFilename = str(self.folder / 'bounce.wav')
+        with patch.object(studio.OfflineRenderDialog, '_show_render_error_dialog',
+                          side_effect=lambda *args: self.errors.append(args)):
             panel.onBounceToDisk()
-        import time
-        deadline = time.monotonic() + 10
-        while self.server.isAudioServerRunning() and time.monotonic() < deadline:
-            time.sleep(.05)
-        self.assertFalse(self.server.isAudioServerRunning())
-        self.lib.stopCeciliaSound()
-        self.assertTrue(bounce.is_file())
-        self.assertFalse(self.frame.grid.running)
-        presets = self.lib.session.selected.editor.presets
-        with patch.object(self.wx, 'ProgressDialog', return_value=progress), \
-                patch.object(presets, 'getPresets', return_value=['init', 'one', 'two']), \
-                patch.object(self.lib, 'loadPresetFromFile'):
-            self.main.applyBatchProcessingPreset('presets-render')
-            self.main.applyBatchProcessingFolder('folder-render')
-        for filename in ('presets-render/source-one.wav', 'presets-render/source-two.wav',
-                         'folder-render/source-folder-render.wav'):
+            dialog = studio.OfflineRenderDialog._instance
+            self.wait_for_bounce(dialog)
+            self.assertEqual(panel.outputFilename, str(self.folder / 'bounce_Master.wav'))
+            self.assertFalse(self.server.isAudioServerRunning())
+            self.assertFalse(self.frame.grid.running)
+            # Isolate folder inputs from this test's new bounce.
+            inputs = self.folder / 'input'
+            inputs.mkdir()
+            (inputs / self.source.name).write_bytes(self.source.read_bytes())
+            with patch.object(studio, 'load_preset_dict', return_value={}):
+                for mode in ('presets', 'folder'):
+                    dialog = self.batch_dialog(mode)
+                    dialog.folder_in_ctrl.SetValue(str(inputs))
+                    dialog.on_start_render(None)
+                    self.wait_for_bounce(dialog)
+        dialog._on_close(None)
+        for filename in ('bounce_Master.wav', 'presets-render/source-01_one_Master.wav',
+                         'presets-render/source-02_two_Master.wav', 'folder-render/source-folder-render_Master.wav'):
             with wave.open(str(self.folder / filename), 'rb') as stream:
-                self.assertGreaterEqual(stream.getnframes(), 8820)
+                self.assertEqual((stream.getframerate(), stream.getnframes()), (44100, 8820))
+                self.assertTrue(any(stream.readframes(8820)))
         self.assertFalse(self.frame.grid.running)
         self.assertTrue(self.frame.addModuleButton._enable)
         self.assertTrue(all(m.editor.presets.presetChoice._enable for m in self.lib.session.modules))
@@ -1503,22 +1616,20 @@ class ChainIntegrationTests(unittest.TestCase):
 
     def test_both_batch_modes_restore_graph_controls(self):
         self.branch_graph()
-        presets = self.lib.session.selected.editor.presets
-        progress = Mock()
-        progress.Update.return_value = (True, False)
-        def render(filename):
-            self.ui.playback_state(self.frame, True)
-        with patch.object(self.frame.controlPanel, 'onBatchProcessing', side_effect=render) as batch, \
-                patch.object(self.wx, 'ProgressDialog', return_value=progress), \
-                patch.object(presets, 'getPresets', return_value=['init', 'one', 'two']), \
-                patch.object(self.lib, 'loadPresetFromFile') as load:
-            for method in (self.main.applyBatchProcessingPreset, self.main.applyBatchProcessingFolder):
-                method('batch-results')
+        with patch('Resources.OfflineRenderDialog.load_preset_dict', return_value={}) as load:
+            for mode in ('presets', 'folder'):
+                dialog = self.batch_dialog(mode)
+                jobs = dialog._build_jobs(dialog._collect_settings())
+                self.assertEqual(len(jobs), 2 if mode == 'presets' else 1)
+                dialog._set_controls_rendering(True)
+                self.assertFalse(dialog.btn_start.IsEnabled())
+                dialog._set_controls_rendering(False)
+                self.assertTrue(dialog.btn_start.IsEnabled())
                 self.assertFalse(self.frame.grid.running)
                 self.assertTrue(self.frame.addModuleButton._enable)
                 self.assertTrue(all(m.editor.presets.presetChoice._enable for m in self.lib.session.modules))
-            self.assertEqual([call.args[0] for call in load.call_args_list], ['one', 'two'])
-            self.assertGreaterEqual(batch.call_count, 3)
+            self.assertEqual([call.args[1] for call in load.call_args_list], ['one', 'two'])
+        dialog._on_close(None)
         self.assertEqual(self.errors, [])
 
     def test_serial_audio_duplicate_instances_and_repeat_cleanup(self):
@@ -1534,6 +1645,58 @@ class ChainIntegrationTests(unittest.TestCase):
         self.assertTrue(all(m.state['currentModule'] is None for m in self.lib.session.modules))
         self.assertEqual(self.errors, [])
 
+    @unittest.skipUnless(os.environ.get('CECILIA_OSC_TESTS') == '1', 'Enable for native UDP loopback')
+    def test_shared_osc_port_delivers_to_hidden_editors_and_releases_on_stop(self):
+        import socket
+        import time
+
+        self.add()
+        owners = list(self.lib.session.modules)
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+            probe.bind(('127.0.0.1', 0))
+            port = probe.getsockname()[1]
+        for owner, address in zip(owners, ('/x', '/y')):
+            owner.state['userSliders'][0].setOpenSndCtrl((port, address))
+
+        self.lib.setVar('audioHostAPI', 'manual')
+        self.server.server.reinit(audio='manual')
+        self.server.boot()
+        self.assertTrue(self.server.loadChain(), self.errors)
+        first, second = self.server.runtimeModules
+        self.assertIs(first.oscReceivers[port], second.oscReceivers[port])
+        first.oscReceivers[port].setInterpolation(False)
+        self.server.start(timer=False)
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            for index, values in enumerate(((.125, .875), (.625, .25))):
+                self.ui.select(self.frame, owners[index])
+                for address, value in zip((b'/x', b'/y'), values):
+                    sock.sendto(address + b'\0\0,f\0\0' + struct.pack('>f', value), ('127.0.0.1', port))
+                deadline = time.monotonic() + 2
+                while time.monotonic() < deadline:
+                    self.server.server.process()
+                    if tuple(first.oscReceivers[port].get(all=True)) == values:
+                        break
+                    time.sleep(.001)
+                self.assertEqual(tuple(first.oscReceivers[port].get(all=True)), values)
+                for module in (first, second):
+                    module._updateWidgets()
+                self.ui.select(self.frame, owners[1 - index])
+                for _ in range(4):
+                    self.app.Yield()
+                for _ in range(12):
+                    self.server.server.process()
+                for owner, value in zip(owners, values):
+                    self.assertEqual(owner.state['currentModule']._sliders['level'].slider.value, value)
+                    widget = owner.state['userSliders'][0]
+                    self.assertEqual(widget.getValue(), value)
+                    self.assertEqual(self.lib.sessionControlValue(widget), .5)
+        self.server.stop()
+        self.server.cleanup_module()
+        self.server.shutdown()
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+            probe.bind(('', port))
+        self.assertEqual(self.errors, [])
+
     def test_editor_switch_while_running_and_hidden_callback_ownership(self):
         self.add()
         second = self.lib.session.modules[1]
@@ -1544,8 +1707,11 @@ class ChainIntegrationTests(unittest.TestCase):
         self.ui.playback_state(self.frame, True)
         first_runtime = self.first.state['currentModule']
         self.ui.select(self.frame, second)
-        self.ui.show_view(self.frame, 'chain')
+        self.ui.show_view(self.frame, 'graph')
         self.assertTrue(second.editor.sliders.IsShown())
+        self.assertTrue(second.editor.graph.IsShown())
+        self.ui.show_view(self.frame, 'chain')
+        self.assertFalse(second.editor.sliders.IsShown())
         self.assertFalse(second.editor.graph.IsShown())
         self.ui.select(self.frame, second)
         self.first.state['userSliders'][0].sendValue(0.3)
@@ -1899,7 +2065,10 @@ class ChainIntegrationTests(unittest.TestCase):
                     for index in range(4):
                         runtime.onoff(index, state)
                         count = sum(runtime.enabled)
-                        self.assertAlmostEqual(sum(gain.value ** 2 for gain in runtime.gains),
+                        # Each enabled voice contains the same dry signal.
+                        for gain, enabled in zip(runtime.gains, runtime.enabled):
+                            self.assertAlmostEqual(gain.value, enabled / count if count else 0)
+                        self.assertAlmostEqual(sum(gain.value for gain in runtime.gains),
                                                1 if count else 0)
                         for _ in range(12):
                             self.server.server.process()
@@ -1908,7 +2077,7 @@ class ChainIntegrationTests(unittest.TestCase):
                 original = runtime.snd.get(all=True)
                 self.assertTrue(any(abs(value) > 1e-8 for value in original))
                 for dry, output in zip(original, runtime.out.get(all=True)):
-                    self.assertAlmostEqual(output, dry, delta=1e-6)
+                    self.assertAlmostEqual(output, dry * .7, delta=1e-6)
                 runtime.onoff1(1)
                 self.assertEqual(runtime.dry_gain.value, 0)
                 sliders['freq1'].setValue(20)
@@ -2066,12 +2235,13 @@ class ChainIntegrationTests(unittest.TestCase):
                     self.assertTrue(self.server.loadChain(), self.errors)
                     runtime = synth.state['currentModule']
                     self.assertEqual(runtime.number_of_voices, 3)
-                    self.assertEqual(len(runtime.osc), 3 * channels)
+                    self.assertEqual(len(runtime.osc), 3)
                     self.assertEqual(len(runtime.out), channels)
                     self.server.server.start()
                     for _ in range(12):
                         self.server.server.process()
                     values = runtime.out.get(all=True)
+                    self.assertEqual(values, [values[0]] * channels)
                     self.assertTrue(all(math.isfinite(value) for value in values))
                     self.assertTrue(any(abs(value) > 1e-8 for value in values))
                     for name, (_, maximum) in parameters.items():
@@ -2126,13 +2296,16 @@ class ChainIntegrationTests(unittest.TestCase):
                 self.assertTrue(self.server.loadChain(), self.errors)
                 runtime = synth.state['currentModule']
                 self.assertEqual(runtime.number_of_voices, 3)
-                self.assertEqual(len(runtime.lower), 3 * channels)
-                self.assertEqual(len(runtime.upper), 3 * channels)
+                self.assertEqual(len(runtime.lower), 3)
+                self.assertEqual(len(runtime.upper), 3)
                 self.assertEqual(len(runtime.out), channels)
                 self.server.server.start()
                 for _ in range(12):
                     self.server.server.process()
                 values = runtime.out.get(all=True)
+                if channels > 1:
+                    self.assertNotEqual(values[0], values[1])
+                    self.assertEqual(values, values[:2] * (channels // 2))
                 self.assertTrue(all(math.isfinite(value) for value in values))
                 self.assertTrue(any(abs(value) > 1e-8 for value in values))
                 for name, (_, maximum) in parameters.items():
@@ -2162,8 +2335,10 @@ class ChainIntegrationTests(unittest.TestCase):
         sliders = {slider.getName(): slider for slider in module.state['userSliders']}
         parameters = {'delay1': (.001, 2), 'delay2': (.001, 2),
                       'ringfreq1': (1, 5000), 'ringfreq2': (1, 5000),
-                      'feedback': (0, .999), 'crossfeed': (0, .999), 'cutoff': (20, 20000)}
-        self.assertEqual(len(sliders), 21)
+                      'feedback': (0, .999), 'crossfeed': (0, .999), 'cutoff1': (20, 20000), 'cutoff2': (20, 20000)}
+        jitter = {name if not name.startswith('cutoff') else 'cutoff' for name in parameters}
+        self.assertEqual(set(sliders), set(parameters) |
+                         {name + suffix for name in jitter for suffix in ('jitteramp', 'jitterfreq')})
         for widget in module.interface:
             if widget['type'] == 'cslider' and widget['name'].endswith('jitteramp'):
                 self.assertTrue(widget['half'])
@@ -2190,6 +2365,7 @@ class ChainIntegrationTests(unittest.TestCase):
                 self.assertTrue(audible)
                 for name, (_, maximum) in parameters.items():
                     sliders[name].entryReturn(maximum)
+                for name in jitter:
                     sliders[name + 'jitteramp'].entryReturn(1)
                     sliders[name + 'jitterfreq'].entryReturn(20)
                 for _ in range(24):

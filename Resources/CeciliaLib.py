@@ -102,7 +102,7 @@ def sessionControlValue(widget):
     return value
 
 
-def setRuntimeValue(widget, value):
+def setRuntimeValue(widget, value, which=None):
     if wx is not None and isinstance(widget, wx.Window) and (not widget or widget.IsBeingDeleted()):
         return
     edited = sessionControlValue(widget)
@@ -113,7 +113,12 @@ def setRuntimeValue(widget, value):
             edited = copy.deepcopy(edited)
     elif not isinstance(edited, (int, float, str, bool, type(None))):
         edited = copy.deepcopy(edited)
-    widget.setValue(value)
+    if which is None:
+        widget.setValue(value)
+    else:
+        # Let the range handle move independently, without round-tripping
+        # the other handle through display units or logarithmic scaling.
+        widget.setOneValue(value, which)
     shown = widget.getValue()
     if isinstance(shown, list):
         if all(isinstance(v, (int, float, str, bool, type(None))) for v in shown):

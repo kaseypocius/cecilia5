@@ -126,6 +126,28 @@ class MosaiqueOscTests(unittest.TestCase):
 
 @unittest.skipUnless(find_spec('numpy'), 'Requires NumPy')
 class MosaiqueWarpTests(unittest.TestCase):
+    def test_warp_filters_and_size_boundaries(self):
+        from itertools import product
+        import numpy as np
+        from Resources import MosaiqueCorpus as mc
+        for n in (1023, 1024, 1025, 50000, 250000):
+            rng = np.random.default_rng(784)
+            coords = rng.integers(-50, 51, (n, 3)) / 50
+            coords[:, 1] = .2
+            coords[:30] = [.1, .2, .3]
+            corpus = mc.Corpus([mc.Slice(i % 3 + 1, i + 1, 'x', i, 1, RATE, 1, tuple(row))
+                                for i, row in enumerate(coords)], {})
+            corpus.prepare_spatial_index((True, True, True))
+            self.assertEqual(corpus._index is None, n < 1024)
+            for axes in list(product((False, True), repeat=3)) * 2:
+                point = tuple(rng.uniform(-1, 1, 3))
+                for groups in (None, [1, 3], [1, 2, 3]):
+                    actual = corpus.nearest(point, 11, groups, warp_axes=axes)
+                    with patch.object(mc, 'SPATIAL_INDEX_MIN_SLICES', n+1):
+                        expected = corpus.nearest(point, 11, groups, warp_axes=axes)
+                    self.assertEqual(actual, expected)
+                    self.assertTrue(all(a[0] is b[0] for a, b in zip(actual, expected)))
+
     def test_playback_prepares_ranks_for_live_matching_and_saved_offline_warps(self):
         from Resources.MosaiqueCorpus import Corpus, Slice
         from Resources.MosaiqueSource import prepare_warp_for_playback

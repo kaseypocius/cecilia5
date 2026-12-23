@@ -159,6 +159,7 @@ class SharedPoolMemoryTests(unittest.TestCase):
                 try:
                     if name == 'large': time.sleep(.1)
                     else: small_jobs.wait(timeout=3)
+                    Path(spec['output_path']).write_bytes(b'done')
                     return {'duration': 1, 'peak_db': -90, 'module_results': {}}
                 finally:
                     with lock: active.remove(name)
@@ -358,13 +359,20 @@ class MemoryFailureCleanupTests(unittest.TestCase):
         from Resources.AudioFileIO import encoding_temp_prefix
         with tempfile.TemporaryDirectory() as folder:
             target=Path(folder)/'out.wav'
-            partial=Path(folder)/(encoding_temp_prefix(target)+'123.tmp');partial.write_bytes(b'incomplete')
-            unrelated=Path(folder)/'.cec_encode_unrelated.tmp';unrelated.write_bytes(b'keep')
-            manager=OfflineRenderManager(RenderSettings())
-            manager._active_outputs.add(str(target))
-            manager._cleanup_temps(cancelled=True)
+            manager = OfflineRenderManager(RenderSettings())
+            private = Path(manager._make_temp_dir(folder))
+            partial = private / (encoding_temp_prefix(target) + '123.tmp')
+            partial.write_bytes(b'incomplete')
+            other = Path(folder) / partial.name
+            other.write_bytes(b'keep concurrent encode')
+            unrelated = Path(folder) / '.cec_encode_unrelated.tmp'
+            unrelated.write_bytes(b'keep')
+            manager.cancel()
+            manager._cleanup_temps()
             self.assertFalse(partial.exists())
-            self.assertTrue(unrelated.exists())
+            self.assertFalse(private.exists())
+            self.assertEqual(unrelated.read_bytes(), b'keep')
+            self.assertEqual(other.read_bytes(), b'keep concurrent encode')
 
     def test_single_job_does_not_reserve_memory_for_unused_workers(self):
         from unittest.mock import patch
@@ -372,6 +380,7 @@ class MemoryFailureCleanupTests(unittest.TestCase):
         class Handle:
             def __init__(self,index):self.worker_index=index;self._closed=False
             def execute(self,cmd,spec,cancel_event,on_progress=None):
+                Path(spec['output_path']).write_bytes(b'done')
                 return {'duration':1,'peak_db':-90,'module_results':{}}
             def close(self):self._closed=True
             def terminate(self):self._closed=True
@@ -442,10 +451,9 @@ class DestinationPreservationTests(unittest.TestCase):
                 with patch('Resources.OfflineRender._SubprocessWorkerHandle',Handle):
                     result=OfflineRenderManager(RenderSettings(accel_mode='single')).run_blocking([job])
                 self.assertEqual(result.failed,1)
-                if writes_partial:self.assertFalse(path.exists())
-                else:
-                    self.assertTrue(path.exists(),'Untouched existing destination was deleted')
-                    self.assertEqual(path.read_bytes(),b'previous completed audio')
+                # Even a partial native write must leave only the old completed audio.
+                self.assertEqual(list(Path(folder).iterdir()), [path])
+                self.assertEqual(path.read_bytes(), b'previous completed audio')
 
 
         # A later failed overwrite must also retain the previous successful job.
@@ -511,6 +519,7 @@ class SerializedAutoRenderTests(unittest.TestCase):
             def __init__(self,index):self.worker_index=index;self._closed=False
             def execute(self,cmd,spec,cancel_event,on_progress=None):
                 calls.append(cmd)
+                Path(spec['output_path']).write_bytes(b'done')
                 return {'duration':8,'frames':8*44100,'peak_db':-90,'module_results':{}}
             def close(self):self._closed=True
             def terminate(self):self._closed=True

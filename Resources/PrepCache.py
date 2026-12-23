@@ -18,8 +18,9 @@ import hashlib
 import json
 import os
 import shutil
-import tempfile
+import threading
 import uuid
+import zlib
 
 import numpy as np
 
@@ -36,54 +37,50 @@ except ImportError:  # pragma: no cover - POSIX
 
 MAX_CACHE_ENTRY_BYTES = 2 * 1024 ** 3  # 2 GiB hard cap per cached binary entry
 _UNSET = object()
-_PREP_CACHE_DIR = ContextVar("cecilia_prep_cache_dir", default=_UNSET)
-_DEFAULT_CACHE_DIR = None
-_PREP_LEADER_WORKERS = ContextVar("cecilia_prep_leader_workers", default=_UNSET)
-_DEFAULT_LEADER_WORKERS = 1
+_SCOPE = ContextVar("cecilia_prep_scope", default=None)
+_ACTIVE = {}
+_SCOPE_LOCK = threading.Lock()
+
+
+def _current_scope():
+    scope = _SCOPE.get()
+    if scope is not None:
+        return scope
+    # Executor threads do not inherit ContextVars on all Python versions.
+    # Only infer the worker's scope when there is one unambiguous owner.
+    with _SCOPE_LOCK:
+        return next(iter(_ACTIVE.values())) if len(_ACTIVE) == 1 else (None, 1)
 
 
 def get_prep_cache_dir():
-    """Return the active run-scoped preparation cache directory, or None."""
-    val = _PREP_CACHE_DIR.get()
-    if val is _UNSET:
-        return _DEFAULT_CACHE_DIR
-    return val
+    return _current_scope()[0]
 
 
 def get_prep_leader_workers():
-    """Return the helper-thread budget available to an exclusive cache leader."""
-    val = _PREP_LEADER_WORKERS.get()
-    if val is _UNSET:
-        return _DEFAULT_LEADER_WORKERS
-    return val
+    return _current_scope()[1]
 
 
 @contextmanager
 def prep_cache_scope(cache_dir, *, leader_workers=1):
-    """Bind a preparation cache directory for the current render task and helper threads."""
-    global _DEFAULT_CACHE_DIR, _DEFAULT_LEADER_WORKERS
-    normalized = cache_dir or None
-    lw = max(1, int(leader_workers or 1))
-    token = _PREP_CACHE_DIR.set(normalized)
-    lw_token = _PREP_LEADER_WORKERS.set(lw)
-    prev_default = _DEFAULT_CACHE_DIR
-    prev_lw = _DEFAULT_LEADER_WORKERS
-    _DEFAULT_CACHE_DIR = normalized
-    _DEFAULT_LEADER_WORKERS = lw
+    """Bind a preparation cache directory for the current task and helper threads."""
+    scope = (cache_dir or None, max(1, int(leader_workers or 1)))
+    token = _SCOPE.set(scope)
+    key = object()
+    with _SCOPE_LOCK:
+        _ACTIVE[key] = scope
     try:
         yield
     finally:
-        _DEFAULT_CACHE_DIR = prev_default
-        _DEFAULT_LEADER_WORKERS = prev_lw
-        _PREP_LEADER_WORKERS.reset(lw_token)
-        _PREP_CACHE_DIR.reset(token)
+        with _SCOPE_LOCK:
+            del _ACTIVE[key]
+        _SCOPE.reset(token)
 
 
 def file_signature(path):
-    """Return a canonical (realpath, size, mtime_ns) tuple for cache keying."""
+    """Return a canonical path, file identity and modification metadata for cache keying."""
     real = os.path.realpath(path)
     st = os.stat(real)
-    return (real, int(st.st_size), int(st.st_mtime_ns))
+    return (real, st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
 
 
 def make_key(*parts):
@@ -157,60 +154,73 @@ def cached_file(key_parts, suffix, *, load_fn, compute_and_save_fn, compute_only
       result; ``tmp_path`` is then published atomically via ``os.replace``.
     - Any filesystem error falls back gracefully to ``compute_only_fn()``.
     """
-    cache_dir = get_prep_cache_dir()
+    cache_dir, leader_workers = _current_scope()
     if not cache_dir or not can_cache_bytes(cache_dir, estimated_bytes):
         return (compute_only_fn or (lambda: compute_and_save_fn(None)))()
 
     key_hex = make_key(*key_parts)
     entry_path = os.path.join(cache_dir, f"{key_hex}{suffix}")
 
-    # Fast lock-free hit path: completed entries are published atomically.
-    if os.path.exists(entry_path):
+    # Raw native banks and .npy payloads lack an integrity check. Stream a
+    # checksum with bounded memory, before allocating any native tables.
+    checksum_path = entry_path + ".crc"
+    def checksum(path):
+        value = 0
+        with open(path, 'rb') as handle:
+            for block in iter(lambda: handle.read(1024 * 1024), b''):
+                value = zlib.crc32(block, value)
+        return value.to_bytes(4, 'little')
+
+    def load():
         try:
-            return load_fn(entry_path)
+            with open(checksum_path, 'rb') as handle:
+                expected = handle.read(5)
+            if checksum(entry_path) == expected:
+                return load_fn(entry_path)
+        except (InterruptedError, MemoryError):
+            raise
         except Exception:
             pass
+        return _UNSET
+
+    hit = load()
+    if hit is not _UNSET:
+        return hit
 
     lock_path = os.path.join(cache_dir, f"{key_hex}.lock")
     try:
         lock_ctx = _exclusive_lock(lock_path, on_wait=on_wait)
         lock_ctx.__enter__()
+    except InterruptedError:
+        raise
     except OSError:
         return (compute_only_fn or (lambda: compute_and_save_fn(None)))()
 
-    should_load = False
+    tmp_path = _temp_sibling(cache_dir, key_hex, suffix)
     try:
-        if os.path.exists(entry_path):
-            should_load = True
-        else:
-            tmp_path = _temp_sibling(cache_dir, key_hex, suffix)
+        hit = load()
+        if hit is not _UNSET:
+            return hit
+        from .RenderMemory import preparation_worker_scope
+        with preparation_worker_scope(leader_workers):
+            result = compute_and_save_fn(tmp_path)
+        if os.path.exists(tmp_path):
             try:
-                from .RenderMemory import preparation_workers, preparation_worker_scope
-
-                lw = max(preparation_workers(), get_prep_leader_workers())
-                with preparation_worker_scope(lw):
-                    result = compute_and_save_fn(tmp_path)
-                if os.path.exists(tmp_path):
-                    try:
-                        os.replace(tmp_path, entry_path)
-                    except OSError:
-                        pass
-                return result
-            except BaseException:
-                if os.path.exists(tmp_path):
-                    try:
-                        os.remove(tmp_path)
-                    except OSError:
-                        pass
-                raise
+                # Publish the data last. Readers missing either file retry
+                # under this same lock, including after a failed leader.
+                digest = checksum(tmp_path)
+                with open(checksum_path, 'wb') as handle:
+                    handle.write(digest)
+                os.replace(tmp_path, entry_path)
+            except OSError:
+                pass
+        return result
     finally:
-        lock_ctx.__exit__(None, None, None)
-
-    if should_load:
         try:
-            return load_fn(entry_path)
-        except Exception:
-            return (compute_only_fn or (lambda: compute_and_save_fn(None)))()
+            os.remove(tmp_path)
+        except OSError:
+            pass
+        lock_ctx.__exit__(None, None, None)
 
 
 def cached_npy(key_parts, compute_fn, *, estimated_bytes=0, on_wait=None):

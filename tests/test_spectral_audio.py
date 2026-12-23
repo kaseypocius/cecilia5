@@ -401,6 +401,42 @@ def check_synthesis_windows(folder, sources):
 
 @unittest.skipUnless(os.environ.get('CECILIA_DSP_TESTS') == '1', 'Set CECILIA_DSP_TESTS=1 for native audio')
 class SpectralNativeTests(unittest.TestCase):
+    def test_spectral_warmup_offset_and_adaptive_replay(self):
+        import numpy as np
+        from check_spectral_audio import module_snapshot, load_samples
+        from Resources import OfflineRender as engine
+        rate = 48000
+        frames = rate * 4 + 71
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            path = folder / 'drive.wav'
+            engine._write_wav_float32(np.random.default_rng(131).normal(0, .05, (2, rate)), str(path), rate)
+            snap = module_snapshot(ROOT/'Resources/modules/Spectral/SpectralWarper.c5', [path, path],
+                                   seconds=frames/rate)
+            snap['output'].update(startOffset=.0237, gainSlider=0)
+            for mode in ('single', 'auto', 'chunks'):
+                master, tap = [str(folder/(mode+s+'.wav')) for s in ('', '_tap')]
+                job = engine.RenderJob(mode, mode, master, snap, module_outputs={'a': tap})
+                manager = engine.OfflineRenderManager(engine.RenderSettings(
+                    sr=rate, nchnls=2, buffersize=256, num_threads=2, chunk_min_dur=4,
+                    accel_mode=mode, crossfade=.077, crossfade_shape='equal_power', samp_size=3))
+                if mode == 'auto':
+                    self.assertEqual(manager._render_plan(job, 1), ('single', 2))
+                self.assertEqual(manager.run_blocking([job]).completed, 1, job.error)
+                mix, stem = map(load_samples, (master, tap))
+                self.assertEqual(mix.shape, (frames, 2))
+                self.assertTrue(np.isfinite(mix).all() and np.max(np.abs(mix)) > 1e-5)
+                # The tap is pre-server. pyo applies its own 5 ms startup
+                # gain ramp after preroll, accumulating increments in float32.
+                ramp = np.zeros(frames, dtype=np.float32)
+                ramp[:240] = 1 / 240
+                np.cumsum(ramp, out=ramp)
+                np.testing.assert_array_equal(mix, stem.astype(np.float32) * ramp[:, None])
+                if mode == 'single':
+                    reference = mix
+                else:
+                    np.testing.assert_array_equal(mix, reference)
+
     def run_probe(self, mode):
         completed = subprocess.run([sys.executable, '-B', str(Path(__file__).resolve()), '--probe', mode],
                                    cwd=ROOT, capture_output=True, text=True, timeout=90)
