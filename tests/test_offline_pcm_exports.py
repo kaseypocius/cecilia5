@@ -13,6 +13,20 @@ AVAILABLE = os.environ.get('CECILIA_DSP_TESTS') == '1' and all(
 
 @unittest.skipUnless(AVAILABLE, 'Requires CECILIA_DSP_TESTS=1, pyo, wx and numpy')
 class PcmExportTests(unittest.TestCase):
+    def test_aligned_float_master_rejects_nonfinite_samples_before_publication(self):
+        master = self.folder / 'master.wav'
+        for frames in (1024, 1025):
+            with self.subTest(frames=frames):
+                master.write_bytes(b'previous master')
+                snapshot = self.snapshot(frames, "Sig([.5, .25, float('nan'), .125])")
+                job = self.engine.RenderJob('nan', 'nan', str(master), snapshot)
+                manager = self.engine.OfflineRenderManager(self.engine.RenderSettings(
+                    sr=44100, nchnls=4, buffersize=64, accel_mode='single', samp_size=3))
+                result = manager.run_blocking([job])
+                self.assertEqual(result.failed, 1)
+                self.assertIn('non-finite', job.error.lower())
+                self.assertEqual(master.read_bytes(), b'previous master')
+
     def test_normalization_uses_settings_or_explicit_job_target(self):
         snap = self.snapshot(4417, 'Sig([.1, .2, .3, .4])')
         for override, target in ((False, -6.), (True, 0.)):

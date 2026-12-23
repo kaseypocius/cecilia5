@@ -94,6 +94,53 @@ class ControlledWork:
 
 
 class WorkerActivityTests(unittest.TestCase):
+    def test_blocking_runs_do_not_retain_previous_summaries_or_replace_callbacks(self):
+        complete = Mock()
+        manager = engine.OfflineRenderManager(engine.RenderSettings(), on_complete=complete)
+        for i in range(2):
+            result = manager.run_blocking([])
+            self.assertIs(manager.on_complete, complete)
+            self.assertIs(complete.call_args.args[0], result)
+            self.assertEqual(complete.call_count, i + 1)
+
+    def test_blocking_callback_failure_releases_waiter_and_manager(self):
+        complete = Mock(side_effect=ValueError('failed callback'))
+        manager = engine.OfflineRenderManager(engine.RenderSettings(), on_complete=complete)
+        errors = []
+        def render():
+            try:
+                manager.run_blocking([])
+            except Exception as exc:
+                errors.append(exc)
+
+        thread = threading.Thread(target=render, daemon=True)
+        thread.start()
+        thread.join(timeout=5)
+        self.assertFalse(thread.is_alive(), 'run_blocking never returned')
+        self.assertEqual(len(errors), 1)
+        self.assertIsInstance(errors[0], ValueError)
+        self.assertEqual(str(errors[0]), 'failed callback')
+        self.assertFalse(manager.is_running)
+        self.assertIs(manager.on_complete, complete)
+        complete.side_effect = None
+        self.assertEqual(manager.run_blocking([]).failed, 0)
+
+    def test_duplicate_master_and_stem_aliases_are_rejected_before_dispatch(self):
+        folder = Path(self.temp.name)
+        master, tap = folder / 'master.wav', folder / 'tap.wav'
+        master.write_bytes(b'original')
+        tap.hardlink_to(master)
+        job = engine.RenderJob('aliases', 'aliases', str(master), self.snapshot(),
+                               module_outputs={'a': str(tap)})
+        manager = engine.OfflineRenderManager(engine.RenderSettings(accel_mode='single'))
+        with patch.object(engine._WorkerPool, 'submit_task') as submit:
+            result = manager.run_blocking([job])
+        submit.assert_not_called()
+        self.assertEqual(result.failed, 1)
+        self.assertIn('distinct', job.error)
+        self.assertEqual(master.read_bytes(), b'original')
+        self.assertTrue(master.samefile(tap))
+
     def test_failed_publication_or_normalization_preserves_set(self):
         folder = Path(self.temp.name)
         master, stem = folder/'master.wav', folder/'tap.wav'

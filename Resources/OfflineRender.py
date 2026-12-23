@@ -1996,7 +1996,10 @@ class _HeadlessRenderWorker:
             info = source.info
             _check_intermediate_audio(path, info, sr, nchnls, frames + discard_frames)
             if info.frames == frames and not discard_frames and not force_reencode and destination == path:
-                return None
+                # Native float WAV can bypass AudioWriter. Check every sample
+                # here too, including channels the server meter may miss.
+                from .AudioFileIO import audio_peak
+                return audio_peak(path, progress=progress)
             if progress is not None:
                 progress(0.0)
             fd, temporary = tempfile.mkstemp(prefix=encoding_temp_prefix(destination), suffix=".tmp",
@@ -2748,27 +2751,36 @@ class OfflineRenderManager:
         return self._running
 
     def start(self, jobs: List[RenderJob]):
-        if self._running:
-            raise RuntimeError("Offline render is already running.")
-        self._running = True
-        self.cancel_event.clear()
+        self._start(jobs, self._run_coordinator)
+
+    def _start(self, jobs, target):
+        with self._lock:
+            if self._running:
+                raise RuntimeError("Offline render is already running.")
+            self._running = True
+            self.cancel_event.clear()
         self._thread = threading.Thread(
-            target=self._run_coordinator, args=(jobs,), daemon=True, name="CeciliaOfflineCoordinator"
+            target=target, args=(jobs,), daemon=True, name="CeciliaOfflineCoordinator"
         )
-        self._thread.start()
+        try:
+            self._thread.start()
+        except Exception:
+            self._running = False
+            raise
 
     def run_blocking(self, jobs: List[RenderJob]) -> RenderSummary:
-        done_q: "queue.Queue[RenderSummary]" = queue.Queue()
-        prev_cb = self.on_complete
+        # A per-run future keeps callbacks intact across reuse and wakes the
+        # caller even when a notification or the coordinator raises.
+        result = concurrent.futures.Future()
 
-        def _capture(summary: RenderSummary):
-            if prev_cb:
-                prev_cb(summary)
-            done_q.put(summary)
+        def run(batch):
+            try:
+                result.set_result(self._run_coordinator(batch))
+            except BaseException as exc:
+                result.set_exception(exc)
 
-        self.on_complete = _capture
-        self.start(jobs)
-        return done_q.get()
+        self._start(jobs, run)
+        return result.result()
 
     def cancel(self):
         with self._lock:
@@ -3140,7 +3152,7 @@ class OfflineRenderManager:
 
             try:
                 outputs = ([job.output_path] if job.master_output else []) + list(job.module_outputs.values())
-                if len(set(map(os.path.abspath, outputs))) != len(outputs):
+                if not _disjoint_path_groups((path,) for path in outputs):
                     raise ValueError("Master and stem destinations must be distinct.")
                 if strategy == "single" and windows == 1:
                     protect = want_normalize or job.module_outputs or os.path.lexists(job.output_path)
@@ -3668,6 +3680,7 @@ class OfflineRenderManager:
         )
         if self.on_complete:
             self.on_complete(summary)
+        return summary
 
 
 if __name__ == "__main__":
