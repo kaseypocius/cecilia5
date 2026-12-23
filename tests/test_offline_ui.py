@@ -51,6 +51,7 @@ def main():
         _write_wav_float32(sig, in_wav, sr)
 
         # Boot Cecilia app components
+        CeciliaLib.setVar('audioHostAPI', 'manual')
         audioServer = audio.AudioServer()
         CeciliaLib.setVar("audioServer", audioServer)
         app = wx.App(redirect=False)
@@ -65,7 +66,9 @@ def main():
         CeciliaLib.setVar("mainFrame", main_frame)
         app.SetTopWindow(main_frame)
 
+        errors = []
         def mock_show_error(title, msg):
+            errors.append((title, msg))
             print(f"[ERROR DIALOG] {title}: {msg}")
         CeciliaLib.showErrorDialog = mock_show_error
 
@@ -102,6 +105,7 @@ def main():
 
         # 3. Open OfflineRenderDialog via CeciliaLib helper & verify mode switching
         dlg = CeciliaLib.openOfflineRenderDialog(mode="single")
+        dlg._show_render_error_dialog = mock_show_error
         pump_events(0.05)
         assert dlg.notebook.GetSelection() == 0
 
@@ -119,8 +123,8 @@ def main():
         dlg.select_mode("single")
         dlg.choice_format.SetStringSelection("wav")
         dlg._on_format_changed(None)
-        single_out = os.path.join(out_dir, "ui_single_bounce.wav")
-        dlg.single_path_ctrl.SetValue(single_out)
+        single_out = os.path.join(out_dir, "ui_single_bounce_Master.wav")
+        dlg.single_path_ctrl.SetValue(os.path.join(out_dir, "ui_single_bounce.wav"))
         dlg.single_dur_spin.SetValue(2.5)
         dlg.choice_threads.SetStringSelection("3")
         dlg._on_threads_changed(None)
@@ -133,7 +137,7 @@ def main():
         assert ok, "Single bounce timed out"
         assert os.path.isfile(single_out), f"Expected output file {single_out}"
         info = sndinfo(single_out)
-        assert abs(info[1] - 2.5) < 0.02, f"Expected 2.5s duration, got {info[1]}"
+        assert (info[0], info[2], info[3]) == (110250, sr, 2), info
         assert cp.outputFilename == single_out, f"ControlPanel outputFilename not synced: {cp.outputFilename}"
         peak_txt = cp.peakLabel.label
         assert "dB" in peak_txt and peak_txt != "-90.00 dB", f"Unexpected PeakLabel text: {peak_txt}"
@@ -246,7 +250,9 @@ def main():
         assert abs(info_m[1] - 1.5) < 0.05, f"Master dur {info_m[1]} != 1.5"
         assert abs(info_s1[1] - 1.5) < 0.05, f"Stem 1 dur {info_s1[1]} != 1.5"
         assert abs(info_s2[1] - 1.5) < 0.05, f"Stem 2 dur {info_s2[1]} != 1.5"
-        assert info_m[0] == info_s1[0] == info_s2[0], "Sample frame counts should match exactly across all stems"
+        assert info_m[0] == info_s1[0] == info_s2[0] == 66150, "Sample frame counts should match exactly across all stems"
+        for metadata in (info_m, info_s1, info_s2):
+            assert (metadata[2], metadata[3]) == (sr, 2), metadata
         print(f"[PASS] 5b. Multi-Module Stem Rendering (Master + StochGrains + Harmonizer) -> {info_m[0]} frames each")
 
         # 6b. Test Render with Master Output DISABLED (Module Stems Only)
@@ -265,6 +271,7 @@ def main():
         only_stem2 = os.path.join(out_dir, "stems_only_render_Harmonizer.wav")
         assert os.path.isfile(only_stem1), f"Stem 1 {only_stem1} missing in stems-only mode"
         assert os.path.isfile(only_stem2), f"Stem 2 {only_stem2} missing in stems-only mode"
+        assert sndinfo(only_stem1)[0] == sndinfo(only_stem2)[0] == 44100
         assert dlg.btn_play_last.IsEnabled(), "Play Last Render button should be enabled from stem file"
         print("[PASS] 5c. Stems-only rendering (Master disabled) verified")
 
@@ -272,8 +279,8 @@ def main():
         dlg.chk_master_output.SetValue(True)
         dlg._set_all_module_stems(False)
         dlg.chk_export_stems.SetValue(True)
-        chain_out = os.path.join(out_dir, "chain_master.wav")
-        dlg.single_path_ctrl.SetValue(chain_out)
+        chain_out = os.path.join(out_dir, "chain_Master.wav")
+        dlg.single_path_ctrl.SetValue(os.path.join(out_dir, "chain_master.wav"))
         dlg.single_dur_spin.SetValue(1.2)
 
         dlg.on_start_render(None)
@@ -281,8 +288,10 @@ def main():
         pump_events(0.1)
         assert ok, "Chain branch render timed out"
         assert os.path.isfile(chain_out), "Missing master chain output"
-        stem_files = sorted(f for f in os.listdir(out_dir) if f.startswith("chain_master_branch_"))
+        stem_files = sorted(f for f in os.listdir(out_dir) if f.startswith("chain_Master_branch_"))
         assert len(stem_files) == 2, f"Expected 2 branch stem files, got {stem_files}"
+        for path in [chain_out] + [os.path.join(out_dir, stem) for stem in stem_files]:
+            assert sndinfo(path)[0] == 52920, path
         print(f"[PASS] 5d. UI 2-Branch Chain Parallel Render + Stems -> {stem_files}")
 
         # 7. Test Batch Sound Folder tab render with Harmonizer source
@@ -306,6 +315,8 @@ def main():
         master_f = [f for f in rendered_f if "_branch_" not in f]
         assert len(master_f) == 2, f"Expected 2 master rendered sounds, got {master_f}"
         print(f"[PASS] 6. UI Batch Sound Folder -> {master_f} (+ {len(rendered_f) - len(master_f)} branch stems)")
+
+        assert not errors, errors
 
         # Clean teardown
         dlg._on_close(None)
