@@ -156,6 +156,11 @@ class ChainIntegrationTests(unittest.TestCase):
                 ['0.75', '0.3,0.7', '0.2,0.5,0.8'], [.75, [.3, .7], [.2, .5, .8]]):
             with self.subTest(control=control.name):
                 entry = control.entryUnit
+                # GTK computes the clickable rectangle on the first paint.
+                entry.Refresh()
+                entry.Update()
+                self.app.Yield()
+                self.assertGreater(entry.entryRect.width, 0)
                 click = Mock()
                 click.GetPosition.return_value = self.wx.Point(entry.entryRect.x + entry.entryRect.width // 2,
                                                               entry.entryRect.y + entry.entryRect.height // 2)
@@ -1544,8 +1549,11 @@ class ChainIntegrationTests(unittest.TestCase):
         self.ui.playback_state(self.frame, True)
         first_runtime = self.first.state['currentModule']
         self.ui.select(self.frame, second)
-        self.ui.show_view(self.frame, 'chain')
+        self.ui.show_view(self.frame, 'graph')
         self.assertTrue(second.editor.sliders.IsShown())
+        self.assertTrue(second.editor.graph.IsShown())
+        self.ui.show_view(self.frame, 'chain')
+        self.assertFalse(second.editor.sliders.IsShown())
         self.assertFalse(second.editor.graph.IsShown())
         self.ui.select(self.frame, second)
         self.first.state['userSliders'][0].sendValue(0.3)
@@ -1899,7 +1907,10 @@ class ChainIntegrationTests(unittest.TestCase):
                     for index in range(4):
                         runtime.onoff(index, state)
                         count = sum(runtime.enabled)
-                        self.assertAlmostEqual(sum(gain.value ** 2 for gain in runtime.gains),
+                        # Each enabled voice contains the same dry signal.
+                        for gain, enabled in zip(runtime.gains, runtime.enabled):
+                            self.assertAlmostEqual(gain.value, enabled / count if count else 0)
+                        self.assertAlmostEqual(sum(gain.value for gain in runtime.gains),
                                                1 if count else 0)
                         for _ in range(12):
                             self.server.server.process()
@@ -1908,7 +1919,7 @@ class ChainIntegrationTests(unittest.TestCase):
                 original = runtime.snd.get(all=True)
                 self.assertTrue(any(abs(value) > 1e-8 for value in original))
                 for dry, output in zip(original, runtime.out.get(all=True)):
-                    self.assertAlmostEqual(output, dry, delta=1e-6)
+                    self.assertAlmostEqual(output, dry * .7, delta=1e-6)
                 runtime.onoff1(1)
                 self.assertEqual(runtime.dry_gain.value, 0)
                 sliders['freq1'].setValue(20)
@@ -2066,12 +2077,13 @@ class ChainIntegrationTests(unittest.TestCase):
                     self.assertTrue(self.server.loadChain(), self.errors)
                     runtime = synth.state['currentModule']
                     self.assertEqual(runtime.number_of_voices, 3)
-                    self.assertEqual(len(runtime.osc), 3 * channels)
+                    self.assertEqual(len(runtime.osc), 3)
                     self.assertEqual(len(runtime.out), channels)
                     self.server.server.start()
                     for _ in range(12):
                         self.server.server.process()
                     values = runtime.out.get(all=True)
+                    self.assertEqual(values, [values[0]] * channels)
                     self.assertTrue(all(math.isfinite(value) for value in values))
                     self.assertTrue(any(abs(value) > 1e-8 for value in values))
                     for name, (_, maximum) in parameters.items():
@@ -2126,13 +2138,16 @@ class ChainIntegrationTests(unittest.TestCase):
                 self.assertTrue(self.server.loadChain(), self.errors)
                 runtime = synth.state['currentModule']
                 self.assertEqual(runtime.number_of_voices, 3)
-                self.assertEqual(len(runtime.lower), 3 * channels)
-                self.assertEqual(len(runtime.upper), 3 * channels)
+                self.assertEqual(len(runtime.lower), 3)
+                self.assertEqual(len(runtime.upper), 3)
                 self.assertEqual(len(runtime.out), channels)
                 self.server.server.start()
                 for _ in range(12):
                     self.server.server.process()
                 values = runtime.out.get(all=True)
+                if channels > 1:
+                    self.assertNotEqual(values[0], values[1])
+                    self.assertEqual(values, values[:2] * (channels // 2))
                 self.assertTrue(all(math.isfinite(value) for value in values))
                 self.assertTrue(any(abs(value) > 1e-8 for value in values))
                 for name, (_, maximum) in parameters.items():
@@ -2162,8 +2177,10 @@ class ChainIntegrationTests(unittest.TestCase):
         sliders = {slider.getName(): slider for slider in module.state['userSliders']}
         parameters = {'delay1': (.001, 2), 'delay2': (.001, 2),
                       'ringfreq1': (1, 5000), 'ringfreq2': (1, 5000),
-                      'feedback': (0, .999), 'crossfeed': (0, .999), 'cutoff': (20, 20000)}
-        self.assertEqual(len(sliders), 21)
+                      'feedback': (0, .999), 'crossfeed': (0, .999), 'cutoff1': (20, 20000), 'cutoff2': (20, 20000)}
+        jitter = {name if not name.startswith('cutoff') else 'cutoff' for name in parameters}
+        self.assertEqual(set(sliders), set(parameters) |
+                         {name + suffix for name in jitter for suffix in ('jitteramp', 'jitterfreq')})
         for widget in module.interface:
             if widget['type'] == 'cslider' and widget['name'].endswith('jitteramp'):
                 self.assertTrue(widget['half'])
@@ -2190,6 +2207,7 @@ class ChainIntegrationTests(unittest.TestCase):
                 self.assertTrue(audible)
                 for name, (_, maximum) in parameters.items():
                     sliders[name].entryReturn(maximum)
+                for name in jitter:
                     sliders[name + 'jitteramp'].entryReturn(1)
                     sliders[name + 'jitterfreq'].entryReturn(20)
                 for _ in range(24):

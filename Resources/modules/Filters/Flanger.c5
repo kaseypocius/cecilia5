@@ -12,9 +12,9 @@ class Module(BaseModule):
     time, from mid-delay * (1 - depth) to mid-delay * (1 + depth). Delay times
     are limited to at least one sample. Feedback is limited just below unity.
 
-    Enabled flangers each contribute with gain 1 / sqrt(enabled count).
+    Enabled flangers each contribute with gain 1 / enabled count.
     Toggle and gain changes are smoothed. With all flangers off, the original
-    input passes through.
+    input passes through the same 0.7 output gain and amplitude envelope.
 
     Sliders
 
