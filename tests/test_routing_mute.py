@@ -230,3 +230,95 @@ class RoutingMuteTests(unittest.TestCase):
         self.graph.set_muted(self.effect, True)
         self.graph.set_muted(self.tail, True)
         self.assertEqual(self.render().out.value, 1)
+
+    def test_unreachable_output_connection_preserves_sole_active_bypass(self):
+        unused = module()
+        self.graph.append(unused)
+        self.graph.output_connections.append(unused.id)
+        self.graph.set_muted(self.tail, True)
+        server = self.render()
+        self.assertEqual(server.out.value, .25)
+        server.moduleMuteSignals[self.tail.id].value = 0
+        self.assertEqual(server.out.value, .0625)
+        server.moduleMuteSignals[self.tail.id].value = 1
+        self.assertEqual(server.out.value, .25)
+
+    def test_offline_unreachable_output_connection_preserves_sole_active_bypass(self):
+        import os
+        import numpy as np
+        from Resources.OfflineRender import (
+            OfflineRenderManager,
+            RenderJob,
+            RenderSettings,
+            _read_wav_float64,
+            _write_wav_float32,
+        )
+
+        root = Path(__file__).resolve().parents[1]
+        disto_path = str(root / 'Resources/modules/Dynamics/Distortion.c5')
+        bw_path = str(root / 'Resources/modules/Filters/BrickWall.c5')
+        sr = 44100
+        dur = 0.25
+        frames = int(sr * dur)
+        t = np.arange(frames, dtype=np.float64) / sr
+        signal = np.vstack([
+            0.5 * np.sin(2 * np.pi * 220.0 * t),
+            0.5 * np.sin(2 * np.pi * 330.0 * t),
+        ])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            in_wav = os.path.join(tmp, 'input.wav')
+            _write_wav_float32(signal, in_wav, sr)
+
+            def make_snapshot(with_unused):
+                modules = [
+                    {
+                        'id': 'm1', 'module_path': disto_path, 'builtin': True, 'preset': 'init',
+                        'settings': {
+                            'userInputs': {'snd': {'path': in_wav, 'offsnd': 0, 'nchnlssnd': 2}},
+                            'userSliders': {}, 'userTogglePopups': {}, 'userGraph': {},
+                        },
+                    },
+                    {
+                        'id': 'm2', 'module_path': bw_path, 'builtin': True, 'preset': 'init',
+                        'settings': {'userInputs': {}, 'userSliders': {}, 'userTogglePopups': {}, 'userGraph': {}},
+                    },
+                ]
+                output_connections = ['m2']
+                positions = {'m1': [40, 40], 'm2': [160, 40]}
+                if with_unused:
+                    modules.append({
+                        'id': 'm3', 'module_path': bw_path, 'builtin': True, 'preset': 'init',
+                        'settings': {'userInputs': {}, 'userSliders': {}, 'userTogglePopups': {}, 'userGraph': {}},
+                    })
+                    output_connections.append('m3')
+                    positions['m3'] = [160, 160]
+                return {
+                    'source_id': 'm1', 'source_ids': ['m1'], 'connections': [['m1', 'm2']],
+                    'output_connections': output_connections, 'positions': positions,
+                    'muted_ids': ['m2'], 'selected_id': 'm2', 'view': 'graph',
+                    'modules': modules,
+                    'output': {
+                        'totalTime': dur, 'nchnls': 2, 'gainSlider': 0.0, 'audioFileType': 'wav',
+                        'sampSize': 3, 'output_path': '', 'startOffset': 0.0, 'plugins': {},
+                    },
+                }
+
+            settings = RenderSettings(sr=sr, nchnls=2, num_threads=1, accel_mode='single', global_fade=0.0)
+            ref_wav = os.path.join(tmp, 'ref.wav')
+            got_wav = os.path.join(tmp, 'got.wav')
+
+            res_ref = OfflineRenderManager(settings).run_blocking([
+                RenderJob('ref', 'Ref', ref_wav, make_snapshot(False))
+            ])
+            self.assertEqual(res_ref.failed, 0, res_ref.jobs[0].error)
+            res_got = OfflineRenderManager(settings).run_blocking([
+                RenderJob('got', 'Got', got_wav, make_snapshot(True))
+            ])
+            self.assertEqual(res_got.failed, 0, res_got.jobs[0].error)
+
+            ref = _read_wav_float64(ref_wav)
+            got = _read_wav_float64(got_wav)
+            self.assertGreater(float(np.max(np.abs(ref))), 0.05)
+            self.assertLessEqual(float(np.max(np.abs(got - ref))), 1e-6)
+
