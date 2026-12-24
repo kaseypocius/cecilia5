@@ -1576,6 +1576,7 @@ class _HeadlessRenderWorker:
             output_ids = spec.get("output_ids", chain.output_connections)
             selected_outputs = set(output_ids)
             active_ids = {instance.id for instance in instances}
+            active_output_count = sum(1 for i in chain.output_connections if i in active_ids)
             routed_sources = {source for source, destination in chain.connections if destination in active_ids}
             signals = {}
             self.srv_shell._corpus_scratch_dir = scratch_dir
@@ -1653,7 +1654,7 @@ class _HeadlessRenderWorker:
                     if instance.id in routed_sources:
                         signals[instance.id] = Interp(processed, bypass, fade)
                     if instance.id in selected_outputs:
-                        output_bypass = bypass if len(chain.output_connections) == 1 else processed * 0
+                        output_bypass = bypass if active_output_count == 1 else processed * 0
                         output_signals[instance.id] = Interp(processed, output_bypass, fade)
 
                     if instance.id in module_outputs:
