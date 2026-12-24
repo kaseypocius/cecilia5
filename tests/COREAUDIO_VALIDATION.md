@@ -11,12 +11,13 @@ Before activating any physical outputs or changing CoreAudio device settings:
 2. **Use conservative signal levels**:
    - Reference tones and channel markers: **`-24 dBFS` (`mul=0.063`)**.
    - Impulse markers for latency/clocking: **`-18 dBFS` (`0.125` peak)**, never full-scale `0 dBFS`.
-   - Harmonizer feedback sweeps: cap input at **`-24 dBFS`** and insert a protective output limiter or keep monitor hardware attenuation low (`<= -20 dB`) before arming playback.
-3. **Verify the native arm64 pyo build first** (must include `kaseypocius/pyo` commit `8d34db9` and preferably `antigravity/harmonizer-buffer-bounds`):
+   - Harmonizer feedback sweeps: cap input at **`-24 dBFS`** and insert a protective output limiter or reduce monitor gain by at least 20 dB before arming playback.
+3. **Verify the native arm64 Pyo build first.** Use [Pyo `f5a88f7a`](https://github.com/kaseypocius/pyo/commit/f5a88f7a) or a descendant containing the merged bounds fixes. Record the source revision and run each precision in its own process using Cecilia5's Python environment.
    ```bash
-   python -c "import platform, pyo; print(platform.machine(), pyo.getVersion(), pyo.__file__)"
+   python -c "import platform, pyo, pyo._pyo as ext; print(platform.machine(), pyo.getVersion(), pyo.getPrecision(), ext.__file__)"
+   python -c "import platform, pyo64, pyo._pyo64 as ext; print(platform.machine(), pyo64.getVersion(), pyo64.getPrecision(), ext.__file__)"
    ```
-   Confirm `arm64` and that both `pyo` (32-bit) and `pyo64` (64-bit) import from the intended isolated environment without loading Rosetta/x86_64 libraries.
+   Confirm both processes report `arm64`, the expected precisions (32 and 64 respectively) and extension paths in the intended environment.
 
 ---
 
