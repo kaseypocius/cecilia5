@@ -55,6 +55,29 @@ def _minimal_snapshot(duration=0.2, nchnls=16):
 
 
 class PreflightAndHeadlessTests(unittest.TestCase):
+    def test_riff_boundary_includes_float_peak_chunk_and_padding(self):
+        from Resources.AudioFileIO import validate_audio_export
+
+        for channels in (1, 2, 16, 64):
+            for subtype, width in enumerate((2, 3, 4, 4, 8)):
+                with self.subTest(channels=channels, subtype=subtype):
+                    overhead = 36 if subtype < 3 else 64 + 8 * channels
+                    last = (0xfffffffe - overhead) // (channels * width)
+                    validate_audio_export(0, subtype, channels, last)
+                    with self.assertRaisesRegex(ValueError, "RIFF"):
+                        validate_audio_export(0, subtype, channels, last + 1)
+
+    def test_normalized_pcm_preflights_larger_float_stage(self):
+        with tempfile.TemporaryDirectory() as folder:
+            settings = RenderSettings(sr=192000, nchnls=64, audio_file_type="wav",
+                                      samp_size=0, normalize=True, num_threads=1, accel_mode="single")
+            job = RenderJob("stage", "Stage", os.path.join(folder, "out.wav"),
+                            _minimal_snapshot(duration=100, nchnls=64))
+            with patch("Resources.OfflineRender._WorkerPool.submit_task") as submit:
+                OfflineRenderManager(settings).run_blocking([job])
+                submit.assert_not_called()
+            self.assertIn("staging WAV", job.error)
+
     def test_variables_import_tolerates_none_default_audio_devices(self):
         script = (
             "import pyo, sys\n"

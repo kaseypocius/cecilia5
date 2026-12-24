@@ -3597,6 +3597,14 @@ class OfflineRenderManager:
                         total_frames = max(1, int(round(total_dur * int(self.settings.sr))))
                         try:
                             validate_audio_export(fmt_code, st_code, channels, total_frames)
+                            # Normalized integer and lossy exports first need a float WAV.
+                            if (job.normalize or self.settings.normalize) and (
+                                    st_code not in (3, 4) or fmt_code not in (0, 1, 2, 6)):
+                                try:
+                                    validate_audio_export(0, 3, channels, total_frames)
+                                except ValueError as error:
+                                    raise ValueError("Normalization staging WAV exceeds 4 GiB. "
+                                                     "Reduce the render length or channel count.") from error
                         except ValueError as error:
                             memory_errors[index] = str(error)
                             memory_estimates.append(WORKER_BASE_BYTES)
