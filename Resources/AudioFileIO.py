@@ -149,6 +149,26 @@ class AudioReader:
         self.close()
 
 
+def validate_audio_export(fileformat: int, sampletype: int, channels: int, frames: int) -> None:
+    """Reject export configurations unsupported by container/codec limits before rendering."""
+    channels = int(channels)
+    frames = int(frames)
+    if fileformat == 5 and channels > 8:
+        raise ValueError(
+            f"FLAC supports at most 8 channels (requested {channels}); "
+            "use WAV, AIFF, or CAF for multichannel exports."
+        )
+    if fileformat == 0:
+        sampletype = int(sampletype)
+        bytes_per_sample = {0: 2, 1: 3, 2: 4, 3: 4, 4: 8}.get(sampletype)
+        if bytes_per_sample is not None:
+            size = frames * channels * bytes_per_sample
+            # Float WAV adds a fact chunk and a PEAK entry per channel.
+            overhead = 64 + 8 * channels if sampletype in (3, 4) else 36
+            if overhead + size + (size & 1) > 0xFFFFFFFF:
+                raise ValueError("WAV RIFF export exceeds 4 GiB; use CAF or a smaller render.")
+
+
 class AudioWriter:
     def __init__(self, path, sample_rate, channels, frames, fileformat=0, sampletype=3, native_format=None):
         self.lib = _library()
@@ -160,6 +180,10 @@ class AudioWriter:
         subtypes = {0:0x0002, 1:0x0003, 2:0x0004, 3:0x0006, 4:0x0007, 5:0x0010, 6:0x0011}
         self.format = native_format if native_format is not None else (
             majors[fileformat] | (0x0060 if fileformat == 7 else subtypes[sampletype]))
+        if native_format is None:
+            validate_audio_export(fileformat, sampletype, self.channels, self.frames)
+        elif (self.format & 0x0fff0000) == 0x010000 and (self.format & 0xffff) in (6, 7):
+            validate_audio_export(0, (self.format & 0xffff) - 3, self.channels, self.frames)
         self.bits = {2:16, 3:24, 4:32}.get(self.format & 0xffff)
         self.scale = 2**(self.bits-1) if self.bits else None
         self.clip_max = 1.0 - 2.0**(1-self.bits) if self.bits else None

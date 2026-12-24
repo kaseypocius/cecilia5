@@ -3583,6 +3583,10 @@ class OfflineRenderManager:
                     ) as ppool:
                         for chunk_res in ppool.map(_probe_batch, chunks):
                             audio_info_cache.update(chunk_res)
+            from .AudioFileIO import validate_audio_export
+            from .constants import AUDIO_FILE_FORMATS
+            fmt_code = AUDIO_FILE_FORMATS.get(self.settings.audio_file_type, 0)
+            st_code = clamp_sampletype_for_format(fmt_code, int(self.settings.samp_size))
             with preparation_worker_scope(preflight_workers), audio_info_cache_scope(audio_info_cache):
                 try:
                     for index, job in enumerate(jobs):
@@ -3590,6 +3594,22 @@ class OfflineRenderManager:
                             raise InterruptedError("Render cancelled.")
                         channels = int(self.settings.nchnls or job.snapshot["output"]["nchnls"])
                         snapshot = job.snapshot
+                        total_dur = float(job.duration_override or snapshot["output"]["totalTime"])
+                        total_frames = max(1, int(round(total_dur * int(self.settings.sr))))
+                        try:
+                            validate_audio_export(fmt_code, st_code, channels, total_frames)
+                            # Normalized integer and lossy exports first need a float WAV.
+                            if (job.normalize or self.settings.normalize) and (
+                                    st_code not in (3, 4) or fmt_code not in (0, 1, 2, 6)):
+                                try:
+                                    validate_audio_export(0, 3, channels, total_frames)
+                                except ValueError as error:
+                                    raise ValueError("Normalization staging WAV exceeds 4 GiB. "
+                                                     "Reduce the render length or channel count.") from error
+                        except ValueError as error:
+                            memory_errors[index] = str(error)
+                            memory_estimates.append(WORKER_BASE_BYTES)
+                            continue
                         try:
                             if has_corpus_modules(snapshot):
                                 output = dict(snapshot["output"], bufferSize=self.settings.buffersize)
