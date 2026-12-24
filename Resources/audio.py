@@ -1240,6 +1240,16 @@ class BaseModule:
             del self.__dict__[key]
 
 class CeciliaPlugin:
+    @staticmethod
+    def _findGraphLine(name):
+        grapher = CeciliaLib.getVar("grapher")
+        if grapher is None:
+            return None
+        for line in grapher.plotter.getData():
+            if line.name == name:
+                return line
+        return None
+
     def __init__(self, input, params=None, knobs=None):
         self.input = Sig(input)
         gliss = 0.05
@@ -1252,13 +1262,11 @@ class CeciliaPlugin:
             # TODO: merge these three chunks in a single loop.
             self.widget_p1 = knobs[0]
             name = self.widget_p1.getName()
-            for line in CeciliaLib.getVar("grapher").plotter.getData():
-                if line.name == name:
-                    break
+            line = self._findGraphLine(name)
             self.play_p1 = self.widget_p1.getPlay()
             self.rec_p1 = self.widget_p1.getRec()
             self.midi_p1 = self.widget_p1.getWithMidi()
-            curved = line.getCurved()
+            curved = line.getCurved() if line is not None else False
             if curved:
                 self.table_p1 = CosTable()
             else:
@@ -1274,8 +1282,11 @@ class CeciliaPlugin:
                 self.record_p1 = ControlRec(self._p1, filename=self.widget_p1.getPath(),
                                             rate=1000, dur=totalTime).play()
             if self.play_p1 > 0:
-                data = line.getData()
-                data = [tuple(x) for x in data]
+                if line is not None:
+                    data = [tuple(x) for x in line.getData()]
+                else:
+                    end_t = totalTime if totalTime > 0 else 1.0
+                    data = [(0.0, init), (end_t, init)]
                 self.setGraph(0, data)
                 self.reader_p1 = _analysis_control_reader(self.table_p1, totalTime)
             elif self.midi_p1:
@@ -1289,13 +1300,11 @@ class CeciliaPlugin:
 
             self.widget_p2 = knobs[1]
             name = self.widget_p2.getName()
-            for line in CeciliaLib.getVar("grapher").plotter.getData():
-                if line.name == name:
-                    break
+            line = self._findGraphLine(name)
             self.play_p2 = self.widget_p2.getPlay()
             self.rec_p2 = self.widget_p2.getRec()
             self.midi_p2 = self.widget_p2.getWithMidi()
-            curved = line.getCurved()
+            curved = line.getCurved() if line is not None else False
             if curved:
                 self.table_p2 = CosTable()
             else:
@@ -1310,8 +1319,11 @@ class CeciliaPlugin:
                 self.record_p2 = ControlRec(self._p2, filename=self.widget_p2.getPath(),
                                             rate=1000, dur=totalTime).play()
             if self.play_p2 > 0:
-                data = line.getData()
-                data = [tuple(x) for x in data]
+                if line is not None:
+                    data = [tuple(x) for x in line.getData()]
+                else:
+                    end_t = totalTime if totalTime > 0 else 1.0
+                    data = [(0.0, init), (end_t, init)]
                 self.setGraph(1, data)
                 self.reader_p2 = _analysis_control_reader(self.table_p2, totalTime)
             elif self.midi_p2:
@@ -1325,13 +1337,11 @@ class CeciliaPlugin:
 
             self.widget_p3 = knobs[2]
             name = self.widget_p3.getName()
-            for line in CeciliaLib.getVar("grapher").plotter.getData():
-                if line.name == name:
-                    break
+            line = self._findGraphLine(name)
             self.play_p3 = self.widget_p3.getPlay()
             self.rec_p3 = self.widget_p3.getRec()
             self.midi_p3 = self.widget_p3.getWithMidi()
-            curved = line.getCurved()
+            curved = line.getCurved() if line is not None else False
             if curved:
                 self.table_p3 = CosTable()
             else:
@@ -1346,8 +1356,11 @@ class CeciliaPlugin:
                 self.record_p3 = ControlRec(self._p3, filename=self.widget_p3.getPath(),
                                         rate=1000, dur=totalTime).play()
             if self.play_p3 > 0:
-                data = line.getData()
-                data = [tuple(x) for x in data]
+                if line is not None:
+                    data = [tuple(x) for x in line.getData()]
+                else:
+                    end_t = totalTime if totalTime > 0 else 1.0
+                    data = [(0.0, init), (end_t, init)]
                 self.setGraph(2, data)
                 self.reader_p3 = _analysis_control_reader(self.table_p3, totalTime)
             elif self.midi_p3:
@@ -1693,9 +1706,10 @@ class CeciliaChaosModPlugin(CeciliaPlugin):
     def __init__(self, input, params, knobs):
         CeciliaPlugin.__init__(self, input, params, knobs)
 
-        self.lfolo = Lorenz(self.sig1(), self.sig2(), stereo=True, mul=0.5, add=0.5).stop()
-        self.lforo = Rossler(self.sig1(), self.sig2(), stereo=True, mul=0.5, add=0.5).stop()
-        self.lfoch = ChenLee(self.sig1(), self.sig2(), stereo=True, mul=0.5, add=0.5).stop()
+        stereo = len(self.input) >= 2
+        self.lfolo = Lorenz(self.sig1(), self.sig2(), stereo=stereo, mul=0.5, add=0.5).stop()
+        self.lforo = Rossler(self.sig1(), self.sig2(), stereo=stereo, mul=0.5, add=0.5).stop()
+        self.lfoch = ChenLee(self.sig1(), self.sig2(), stereo=stereo, mul=0.5, add=0.5).stop()
         self.lfo = Sig(self.lfolo)
         self.iamp = 1.0 - self.sig3()
         self.modu = self.input * (self.lfo * self.sig3() + self.iamp)
