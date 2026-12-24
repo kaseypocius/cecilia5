@@ -226,6 +226,105 @@ class PcmExportTests(unittest.TestCase):
         for got, original in zip(encoded,reference):
             self.np.testing.assert_allclose(got,self.expected(original,0),atol=2/32768,rtol=0)
 
+    def test_normalization_scales_in_float_before_integer_encoding(self):
+        # +6 dBFS input normalized to -1 dBFS must not clip before 16/24-bit encoding.
+        frames = 44100 * 2 + 17
+        snap = self.snapshot(frames, 'Sine([220, 330, 440, 550], mul=2.0)')
+        for mode in ('single', 'chunks', 'auto'):
+            ref_master = str(self.folder / f'norm_ref_{mode}.wav')
+            ref_tap = str(self.folder / f'norm_ref_{mode}_tap.wav')
+            ref_job = self.engine.RenderJob(f'ref_{mode}', mode, ref_master, snap, module_outputs={'a': ref_tap})
+            ref_mgr = self.engine.OfflineRenderManager(self.engine.RenderSettings(
+                sr=44100, nchnls=4, buffersize=64, num_threads=2, accel_mode=mode,
+                audio_file_type='wav', samp_size=3, global_fade=0,
+                normalize=True, normalize_target_db=-1.0))
+            self.assertEqual(ref_mgr.run_blocking([ref_job]).completed, 1, ref_job.error)
+            ref_m = self.read(ref_master, frames)
+            ref_t = self.read(ref_tap, frames)
+
+            for fmt, bit, tol in (('wav', 0, 2/32768), ('wav', 1, 2/8388608),
+                                  ('flac', 1, 2/8388608), ('aif', 1, 2/8388608)):
+                if mode != 'single' and fmt != 'wav':
+                    continue
+                with self.subTest(mode=mode, fmt=fmt, bit=bit):
+                    out_m = str(self.folder / f'norm_{mode}_{fmt}_{bit}.{fmt}')
+                    out_t = str(self.folder / f'norm_{mode}_{fmt}_{bit}_tap.{fmt}')
+                    job = self.engine.RenderJob(f'{mode}_{fmt}_{bit}', mode, out_m, snap,
+                                                module_outputs={'a': out_t})
+                    mgr = self.engine.OfflineRenderManager(self.engine.RenderSettings(
+                        sr=44100, nchnls=4, buffersize=64, num_threads=2, accel_mode=mode,
+                        audio_file_type=fmt, samp_size=bit, global_fade=0,
+                        normalize=True, normalize_target_db=-1.0))
+                    self.assertEqual(mgr.run_blocking([job]).completed, 1, job.error)
+                    self.np.testing.assert_allclose(self.read(out_m, frames), ref_m, atol=tol, rtol=0)
+                    self.np.testing.assert_allclose(self.read(out_t, frames), ref_t, atol=tol, rtol=0)
+
+    def test_normalization_preserves_quiet_signal_precision_and_branch_headroom(self):
+        # Quiet -48 dBFS signal normalized to -1 dBFS in 16-bit PCM must retain full precision.
+        frames = 44100 // 2 + 13
+        quiet_snap = self.snapshot(frames, 'Sine([220, 330, 440, 550], mul=0.004)')
+        out_f32 = str(self.folder / 'quiet_f32.wav')
+        out_pcm = str(self.folder / 'quiet_pcm16.wav')
+        for out, bit in ((out_f32, 3), (out_pcm, 0)):
+            job = self.engine.RenderJob(f'q{bit}', 'quiet', out, quiet_snap)
+            mgr = self.engine.OfflineRenderManager(self.engine.RenderSettings(
+                sr=44100, nchnls=4, buffersize=64, num_threads=1, accel_mode='single',
+                audio_file_type='wav', samp_size=bit, global_fade=0,
+                normalize=True, normalize_target_db=-1.0))
+            self.assertEqual(mgr.run_blocking([job]).completed, 1, job.error)
+        self.np.testing.assert_allclose(self.read(out_pcm, frames), self.read(out_f32, frames),
+                                        atol=2/32768, rtol=0)
+
+        # Hot parallel branches normalized to -1 dBFS in 16-bit PCM must not clip master or stems.
+        bsnap = self.snapshot(frames, 'Sine([220, 330, 440, 550], mul=2.0)')
+        bsnap['modules'].append(dict(copy.deepcopy(bsnap['modules'][0]), id='b'))
+        bsnap['source_ids'].append('b')
+        bsnap['output_connections'].append('b')
+        ref_b = self.render(bsnap, 'wav', 3, 'branches', stems=True, normalize=True)
+        pcm_b = self.render(bsnap, 'wav', 0, 'branches', stems=True, normalize=True)
+        self.assertEqual(len(pcm_b), 3)
+        for got, expected in zip(pcm_b, ref_b):
+            self.np.testing.assert_allclose(got, expected, atol=2/32768, rtol=0)
+
+    def test_normalization_encodes_silent_render_to_target_format(self):
+        from Resources.AudioFileIO import AudioReader
+        frames = 4417
+        silent_snap = self.snapshot(frames, 'Sig([0.0, 0.0, 0.0, 0.0])')
+        for fmt, bit, expected_format in (('wav', 0, 0x010002), ('flac', 1, 0x170003)):
+            with self.subTest(fmt=fmt, bit=bit):
+                out = str(self.folder / f'silent_{fmt}.{fmt}')
+                job = self.engine.RenderJob(f'sil_{fmt}', 'silent', out, silent_snap)
+                mgr = self.engine.OfflineRenderManager(self.engine.RenderSettings(
+                    sr=44100, nchnls=4, buffersize=64, num_threads=1, accel_mode='single',
+                    audio_file_type=fmt, samp_size=bit, global_fade=0,
+                    normalize=True, normalize_target_db=-1.0))
+                self.assertEqual(mgr.run_blocking([job]).completed, 1, job.error)
+                with AudioReader(out) as reader:
+                    self.assertEqual(reader.info.frames, frames)
+                    self.assertEqual(reader.info.format, expected_format)
+                self.assertEqual(job.peak_db, -90.0)
+
+
+class EncodedNormalizationPeakTests(unittest.TestCase):
+    def test_report_matches_decoded_samples(self):
+        import numpy as np
+        from Resources import OfflineRender as engine
+        from Resources.AudioFileIO import AudioWriter, audio_peak
+
+        with tempfile.TemporaryDirectory() as folder:
+            frames = 8192
+            source = os.path.join(folder, "source.wav")
+            for fmt, code, subtype in (("wav", 0, 0), ("ogg", 7, 0), ("wav", 0, 3)):
+                with self.subTest(fmt=fmt, subtype=subtype):
+                    amplitude = 0.0001 if subtype == 0 and fmt == "wav" else 0.75
+                    signal = amplitude * np.sin(np.arange(frames) * 0.2)
+                    with AudioWriter(source, 48000, 1, frames, 0, 3) as writer:
+                        writer.write(signal[:, None])
+
+                    reported = engine.normalize_audio_file(
+                        source, target_db=engine.amp_to_db(amplitude), fileformat=code, sampletype=subtype)
+                    self.assertEqual(reported, round(engine.amp_to_db(audio_peak(source)), 2))
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -411,30 +411,41 @@ def normalize_audio_file(
         peak = float(known_peak)
     else:
         peak = audio_peak(path, progress=partial(progress, "Measuring peak") if progress else None)
-    if peak <= 1e-9:
+    silent = peak <= 1e-9
+    if silent and fileformat is None and sampletype is None:
         return -90.0
-    gain = 10.0 ** (target_db / 20.0) / peak
+    gain = 1.0 if silent else (10.0 ** (target_db / 20.0) / peak)
     fd, temporary = tempfile.mkstemp(prefix=".cec_normalize_", suffix=".tmp", dir=os.path.dirname(os.path.abspath(path)))
     os.close(fd)
     try:
         with AudioReader(path) as source:
             info = source.info
-            kwargs = {"native_format":info.format} if fileformat is None and sampletype is None else {}
+            target_ff = fileformat if fileformat is not None else 0
+            target_st = sampletype if sampletype is not None else 3
+            kwargs = {"native_format": info.format} if fileformat is None and sampletype is None else {}
             with AudioWriter(temporary, sr or info.sample_rate, info.channels, info.frames,
-                             fileformat if fileformat is not None else 0,
-                             sampletype if sampletype is not None else 3, **kwargs) as destination:
+                             target_ff, target_st, **kwargs) as destination:
+                if silent and destination.format == info.format and (sr is None or sr == info.sample_rate):
+                    destination.close(check=False)
+                    return -90.0
                 if progress is not None:
-                    progress("Applying gain", 0.0)
+                    progress("Encoding audio" if silent else "Applying gain", 0.0)
                 for block in source.blocks(reuse_buffer=True):
-                    block *= gain
+                    if not silent:
+                        block *= gain
                     destination.write(block)
                     if progress is not None:
-                        progress("Applying gain", destination.written / info.frames)
+                        progress("Encoding audio" if silent else "Applying gain",
+                                 destination.written / info.frames)
+        # PCM quantization and lossy encoding can both change the peak.
+        # Measure the closed file before replacing the original.
+        encoded_peak = destination.encoded_peak(
+            temporary, progress=partial(progress, "Measuring encoded peak") if progress else None)
         os.replace(temporary, path)
     finally:
         if os.path.exists(temporary):
             os.remove(temporary)
-    return round(amp_to_db(10.0 ** (target_db / 20.0)), 2)
+    return round(amp_to_db(encoded_peak), 2)
 
 def list_module_presets(module_name: str, include_init: bool = True) -> List[str]:
     from .constants import PRESETS_PATH
@@ -3146,6 +3157,18 @@ class OfflineRenderManager:
 
             staged = {}
             want_normalize = job.normalize or self.settings.normalize
+            from .constants import AUDIO_FILE_FORMATS
+            target_fmt_code = AUDIO_FILE_FORMATS.get(self.settings.audio_file_type, 0)
+            target_st_code = clamp_sampletype_for_format(target_fmt_code, int(self.settings.samp_size))
+            float_lossless = (
+                target_st_code in (3, 4)
+                and self.settings.audio_file_type.lower() in {"wav", "wave", "aif", "aiff", "aifc", "au", "caf"}
+            )
+            # Stage non-float normalized renders as unclipped 32-bit float WAV so
+            # normalization scales full-headroom audio before integer/lossy encoding.
+            stage_float_for_norm = want_normalize and not float_lossless
+            stage_file_type = "wav" if stage_float_for_norm else self.settings.audio_file_type
+            stage_samp_size = 3 if stage_float_for_norm else self.settings.samp_size
 
             def destination(path):
                 # Float WAV can be opened directly by pyo. Keep previous files
@@ -3153,7 +3176,10 @@ class OfflineRenderManager:
                 if path not in staged:
                     parent = os.path.dirname(os.path.abspath(path))
                     os.makedirs(parent, exist_ok=True)
-                    staged[path] = os.path.join(job_directory(parent), os.path.basename(path))
+                    base = os.path.basename(path)
+                    if stage_float_for_norm and not base.lower().endswith(".wav"):
+                        base += ".wav"
+                    staged[path] = os.path.join(job_directory(parent), base)
                 return staged[path]
 
             try:
@@ -3176,8 +3202,8 @@ class OfflineRenderManager:
                         "nchnls_override": nchnls,
                         "sr": sr,
                         "buffersize": buffersize,
-                        "audio_file_type": self.settings.audio_file_type,
-                        "samp_size": self.settings.samp_size,
+                        "audio_file_type": stage_file_type,
+                        "samp_size": stage_samp_size,
                         "global_fade": self.settings.global_fade,
                         "master_output": job.master_output,
                         "scratch_dir": job_directory(),
@@ -3225,8 +3251,8 @@ class OfflineRenderManager:
                             "audio_file_type": "wav",
                             "samp_size": 3,
                             "raw_export_path": destination(export_path) if export_path else None,
-                            "export_audio_file_type": self.settings.audio_file_type,
-                            "export_samp_size": self.settings.samp_size,
+                            "export_audio_file_type": stage_file_type,
+                            "export_samp_size": stage_samp_size,
                             "global_fade": 0.0,
                             "force_mix_voices": True,
                         }
@@ -3257,8 +3283,8 @@ class OfflineRenderManager:
                             "buffersize": buffersize,
                             "total_time": total_dur,
                             "global_fade": self.settings.global_fade,
-                            "audio_file_type": self.settings.audio_file_type,
-                            "samp_size": self.settings.samp_size,
+                            "audio_file_type": stage_file_type,
+                            "samp_size": stage_samp_size,
                         }
                         res = submit_output("mix_branches", mix_spec, "mixing", "Combining branches").result()
 
@@ -3333,8 +3359,8 @@ class OfflineRenderManager:
                         "xfade_frames": xfade_frames,
                         "crossfade_shape": self.settings.crossfade_shape,
                         "global_fade": 0.0,
-                        "audio_file_type": self.settings.audio_file_type,
-                        "samp_size": self.settings.samp_size,
+                        "audio_file_type": stage_file_type,
+                        "samp_size": stage_samp_size,
                     }
                     stitches = []
                     if job.master_output:
@@ -3408,18 +3434,15 @@ class OfflineRenderManager:
                     job.status = "Normalizing"
                     notify_job(job_idx)
                     target_db = float(job.normalize_target_db if job.normalize else self.settings.normalize_target_db)
-                    from .constants import AUDIO_FILE_FORMATS
-                    fmt_code = AUDIO_FILE_FORMATS.get(self.settings.audio_file_type, 0)
-                    st_code = clamp_sampletype_for_format(fmt_code, int(self.settings.samp_size))
-                    float_lossless = (
-                        st_code in (3, 4)
-                        and self.settings.audio_file_type.lower() in {"wav", "wave", "aif", "aiff", "aifc", "au", "caf"}
-                    )
+                    fmt_code = target_fmt_code
+                    st_code = target_st_code
+                    staged_float = float_lossless or stage_float_for_norm
+                    staged_st_code = 3 if stage_float_for_norm else st_code
 
                     def _exact_known_peak(raw_val):
-                        if not float_lossless or raw_val is None:
+                        if not staged_float or raw_val is None:
                             return None
-                        return float(np.float32(raw_val)) if st_code == 3 else float(raw_val)
+                        return float(np.float32(raw_val)) if staged_st_code == 3 else float(raw_val)
 
                     def normalize_output(path, label, known_peak=None):
                         def report(detail, fraction):
