@@ -13,6 +13,14 @@ Cecilia5 `master` at `0d7160f` includes the following changes. See [SONIC_REGRES
 
 Pyo `master` at [`f5a88f7a`](https://github.com/kaseypocius/pyo/commit/f5a88f7a) includes the Harmonizer, delay, oscillator and interpolation fixes from Pyo PRs #2, #4, #5 and #6. [Pyo #1](https://github.com/kaseypocius/pyo/pull/1) remains open for additional Harmonizer tests and CI.
 
+## Pending Draft PRs (Round 2)
+
+| Repo / PR | Branch & Commit | Behavior & Verification |
+| --- | --- | --- |
+| [cecilia5 #8](https://github.com/kaseypocius/cecilia5/pull/8) | `antigravity/chaosmod-mono-and-plugin-curve-guards` (`9d5b276`, base `c39274f`) | Keeps `CeciliaChaosModPlugin` LFOs mono when `len(self.input) < 2` (fixing +6 dB doubling and 2-ch bypass expansion on mono outputs) and adds `CeciliaPlugin._findGraphLine` fallback to `LinTable`/flat knob endpoints on missing or empty grapher curves. Adds `tests/test_master_plugins.py` (pre-fix: 3 fail, 1 error / 5; post-fix: **66/66 passed** in `77.72s` across 7 suites; stereo/quad `ChaosMod` bit-exact `max_abs_diff = 0.0`). |
+| [pyo #8](https://github.com/kaseypocius/pyo/pull/8) | `antigravity/phasevoc-bounds-and-wrap` (`08a8f3f`, base `24bf433`) | Fixes `phasevocmodule.c` bounds, infinite-loop phase wraps, and non-finite guards across 10 PV objects (310/310 ASan+UBSan, 191/191 `pyo64` UBSan, 20/20 normal cases bit-exact `0.0`). |
+| [pyo #9](https://github.com/kaseypocius/pyo/pull/9) | `antigravity/sfplayer-pan-table-waveguide-bounds` (`fa42741`, base `24bf433`) | Replaces unbounded `SfPlayer`/`SfMarkerLooper` stack VLAs with bounded zero-initialized heap buffers and adds NaN-safe/bounds guards across `Switcher`, `Selector`, `TableMorph`, and `Waveguide` (271/271 ASan+UBSan, 152/152 `pyo64` UBSan, 15/15 normal cases bit-exact `0.0`, 0 merge conflicts vs pyo #8). |
+
 ## Current Linux checks
 
 **48 of 48 passed** on Debian 13 x86-64 with Python 3.13.5, wxPython 4.2.3, NumPy 2.2.4 and Debian Pyo 1.0.6. This run used the merged Cecilia5 code and the packaged Pyo dependency. The separate Pyo source checks are recorded in [Pyo #3](https://github.com/kaseypocius/pyo/pull/3).
