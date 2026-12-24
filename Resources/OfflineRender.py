@@ -437,14 +437,15 @@ def normalize_audio_file(
                     if progress is not None:
                         progress("Encoding audio" if silent else "Applying gain",
                                  destination.written / info.frames)
+        # PCM quantization and lossy encoding can both change the peak.
+        # Measure the closed file before replacing the original.
+        encoded_peak = destination.encoded_peak(
+            temporary, progress=partial(progress, "Measuring encoded peak") if progress else None)
         os.replace(temporary, path)
     finally:
         if os.path.exists(temporary):
             os.remove(temporary)
-    if silent:
-        return -90.0
-    peak_db = round(amp_to_db(10.0 ** (target_db / 20.0)), 2)
-    return min(0.0, peak_db) if sampletype in (0, 1, 2) else peak_db
+    return round(amp_to_db(encoded_peak), 2)
 
 def list_module_presets(module_name: str, include_init: bool = True) -> List[str]:
     from .constants import PRESETS_PATH

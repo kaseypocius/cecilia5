@@ -305,5 +305,26 @@ class PcmExportTests(unittest.TestCase):
                 self.assertEqual(job.peak_db, -90.0)
 
 
+class EncodedNormalizationPeakTests(unittest.TestCase):
+    def test_report_matches_decoded_samples(self):
+        import numpy as np
+        from Resources import OfflineRender as engine
+        from Resources.AudioFileIO import AudioWriter, audio_peak
+
+        with tempfile.TemporaryDirectory() as folder:
+            frames = 8192
+            source = os.path.join(folder, "source.wav")
+            for fmt, code, subtype in (("wav", 0, 0), ("ogg", 7, 0), ("wav", 0, 3)):
+                with self.subTest(fmt=fmt, subtype=subtype):
+                    amplitude = 0.0001 if subtype == 0 and fmt == "wav" else 0.75
+                    signal = amplitude * np.sin(np.arange(frames) * 0.2)
+                    with AudioWriter(source, 48000, 1, frames, 0, 3) as writer:
+                        writer.write(signal[:, None])
+
+                    reported = engine.normalize_audio_file(
+                        source, target_db=engine.amp_to_db(amplitude), fileformat=code, sampletype=subtype)
+                    self.assertEqual(reported, round(engine.amp_to_db(audio_peak(source)), 2))
+
+
 if __name__ == '__main__':
     unittest.main()
