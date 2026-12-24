@@ -1866,15 +1866,9 @@ class _HeadlessRenderWorker:
                     stem_peaks[mid_key] = peak_val
 
         branch_export_peak = None
-        branch_export_sampletype = None
-        branch_export_lossless = True
         if has_raw_export:
             public_format = AUDIO_FILE_FORMATS.get(spec["export_audio_file_type"], 0)
             public_sampletype = clamp_sampletype_for_format(public_format, spec["export_samp_size"])
-            branch_export_sampletype = public_sampletype
-            branch_export_lossless = spec["export_audio_file_type"].lower() in {
-                "wav", "wave", "aif", "aiff", "aifc", "au", "sd2", "caf", "flac"
-            }
             if master_output:
                 # Single-pass read writing both the warmup-preserving intermediate
                 # and the trimmed branch stem simultaneously.
@@ -1891,54 +1885,24 @@ class _HeadlessRenderWorker:
                     force_reencode=True, output_path=spec["raw_export_path"], keep_source=True,
                     progress=partial(reporter.stage, "finalizing", "Writing branch stem"),
                 )
-            if not branch_export_lossless and os.path.isfile(spec["raw_export_path"]):
-                from .AudioFileIO import audio_peak
-                branch_export_peak = audio_peak(spec["raw_export_path"])
 
         output_path = public_output_path
         module_outputs = public_module_outputs
-        lossless_format = file_type.lower() in {"wav", "wave", "aif", "aiff", "aifc", "au", "sd2", "caf", "flac"}
-        need_peak_scan = []
-        existing_stems = []
-        for mid, mpath in module_outputs.items():
-            if os.path.isfile(mpath):
-                existing_stems.append((mid, mpath))
-                if not (lossless_format and stem_peaks.get(mid) is not None):
-                    need_peak_scan.append((mid, mpath))
-
-        scanned_peaks = {}
-        if len(need_peak_scan) >= 2 and cpu_count > 1:
-            from .AudioFileIO import audio_peak
-            p_workers = min(len(need_peak_scan), 4, cpu_count)
-            with concurrent.futures.ThreadPoolExecutor(max_workers=p_workers,
-                                                       thread_name_prefix="Cecilia stem peak") as ppool:
-                pfuts = [(mid, ppool.submit(audio_peak, mpath)) for mid, mpath in need_peak_scan]
-                for mid, fut in pfuts:
-                    scanned_peaks[mid] = fut.result()
-        elif need_peak_scan:
-            from .AudioFileIO import audio_peak
-            for mid, mpath in need_peak_scan:
-                scanned_peaks[mid] = audio_peak(
-                    mpath, progress=partial(reporter.stage, "finalizing", "Measuring stem peak"))
-
         module_results = {}
-        for mid, mpath in existing_stems:
+        for mid, mpath in module_outputs.items():
+            if not os.path.isfile(mpath):
+                continue
             minfo = sndinfo(mpath)
             mframes = minfo[0] if minfo else 0
             mdur = minfo[1] if minfo else total_time
-            inline_peak = stem_peaks.get(mid) if lossless_format else None
-            if inline_peak is not None:
-                m_peak = round(amp_to_db(inline_peak), 2)
-                if sampletype in (0, 1, 2):
-                    m_peak = min(m_peak, 0.0)
-            else:
-                m_peak = round(amp_to_db(scanned_peaks[mid]), 2)
+            inline_peak = stem_peaks[mid]
+            m_peak = round(amp_to_db(inline_peak), 2)
             module_results[mid] = {
                 "path": mpath,
                 "frames": mframes,
                 "duration": mdur,
                 "peak_db": m_peak,
-                "raw_peak_amp": inline_peak if inline_peak is not None else scanned_peaks.get(mid),
+                "raw_peak_amp": inline_peak,
             }
 
         info = sndinfo(output_path) if master_output else None
@@ -1946,18 +1910,12 @@ class _HeadlessRenderWorker:
         actual_dur = info[1] if info else total_time
         if raw_output and has_raw_export and branch_export_peak is not None:
             master_peak = round(amp_to_db(branch_export_peak), 2)
-            if branch_export_sampletype in (0, 1, 2):
-                master_peak = min(master_peak, 0.0)
+            master_raw_peak = branch_export_peak
         elif master_output:
-            if not lossless_format and os.path.isfile(output_path):
-                from .AudioFileIO import audio_peak
-                master_raw_peak = audio_peak(output_path)
             if master_raw_peak is not None:
                 master_peak = round(amp_to_db(master_raw_peak), 2)
             else:
                 master_peak = round(amp_to_db(math.sqrt(max(0.0, reporter.max_peak_amp))), 2)
-            if sampletype in (0, 1, 2):
-                master_peak = min(master_peak, 0.0)
         else:
             master_peak = max((res["peak_db"] for res in module_results.values()), default=-90.0)
         elapsed = time.perf_counter() - t0
@@ -1984,7 +1942,6 @@ class _HeadlessRenderWorker:
         from .AudioFileIO import AudioReader, AudioWriter, encoding_temp_prefix
 
         total_master = expected_frames + warmup_frames
-        stem_peak = 0.0
         with AudioReader(path) as source:
             info = source.info
             if info.frames < total_master:
@@ -2008,14 +1965,11 @@ class _HeadlessRenderWorker:
                         if end > warmup_frames:
                             lo = max(0, warmup_frames - pos)
                             stem_block = block[lo:]
-                            if stem_block.size:
-                                blk_peak = max(abs(float(stem_block.min())), abs(float(stem_block.max())))
-                                if blk_peak > stem_peak:
-                                    stem_peak = blk_peak
                             s_out.write(stem_block)
                         pos = end
                         if progress is not None:
                             progress(pos / total_master)
+                stem_peak = s_out.encoded_peak(s_tmp)
                 os.replace(m_tmp, master_destination)
                 os.replace(s_tmp, stem_destination)
             finally:
@@ -2047,17 +2001,13 @@ class _HeadlessRenderWorker:
             fd, temporary = tempfile.mkstemp(prefix=encoding_temp_prefix(destination), suffix=".tmp",
                                              dir=os.path.dirname(os.path.abspath(destination)))
             os.close(fd)
-            peak_amp = 0.0
             try:
                 with AudioWriter(temporary, sr, info.channels, frames, fileformat, sampletype) as target:
                     for block in source.blocks(discard_frames, frames, reuse_buffer=True):
-                        if block.size:
-                            blk_peak = max(abs(float(block.min())), abs(float(block.max())))
-                            if blk_peak > peak_amp:
-                                peak_amp = blk_peak
                         target.write(block)
                         if progress is not None:
                             progress(target.written / frames)
+                peak_amp = target.encoded_peak(temporary)
                 os.replace(temporary, destination)
             finally:
                 if os.path.exists(temporary):
@@ -2091,7 +2041,6 @@ class _HeadlessRenderWorker:
         reporter = _WorkerProgressReporter(job_id, total_frames / sr, nchnls, self.emit_fn)
         detail = spec.get("progress_detail", "Stitching chunks")
         reporter.stage("stitching", detail, 0.0)
-        peak_amp = 0.0
         fade_samps = min(total_frames // 2, int(round(global_fade * sr)))
         if xfade_frames > 0:
             u = np.arange(xfade_frames, dtype=np.float64) / max(1, xfade_frames - 1)
@@ -2153,12 +2102,9 @@ class _HeadlessRenderWorker:
                         positions = np.arange(start, stop)
                         weights = np.minimum(1.0, np.minimum(positions, total_frames-1-positions)/(fade_samps-1))
                         accum *= weights[:, None]
-                    if accum.size:
-                        blk_peak = max(abs(float(accum.min())), abs(float(accum.max())))
-                        if blk_peak > peak_amp:
-                            peak_amp = blk_peak
                     writer.write(accum)
                     reporter.stage("stitching", detail, writer.written / total_frames)
+            peak_amp = writer.encoded_peak(temporary)
             if not defer_replace:
                 os.replace(temporary, output_path)
             committed = True
@@ -2171,8 +2117,6 @@ class _HeadlessRenderWorker:
 
         elapsed = time.perf_counter() - t0
         peak_db = round(amp_to_db(peak_amp), 2)
-        if sampletype in (0, 1, 2):
-            peak_db = min(peak_db, 0.0)
         result = {
             "type": "done",
             "job_id": job_id,
@@ -2334,13 +2278,7 @@ class _HeadlessRenderWorker:
             force_reencode=(fileformat != 0 or sampletype != 3), output_path=output_path,
             progress=partial(reporter.stage, "finalizing", f"Writing master {file_type.upper()}"),
         )
-        lossless_format = file_type.lower() in {"wav", "wave", "aif", "aiff", "aifc", "au", "sd2", "caf", "flac"}
-        if not lossless_format and os.path.isfile(output_path):
-            from .AudioFileIO import audio_peak
-            raw_peak_amp = audio_peak(output_path)
         peak_db = round(amp_to_db(raw_peak_amp), 2)
-        if sampletype in (0, 1, 2):
-            peak_db = min(peak_db, 0.0)
         info = sndinfo(output_path)
         frames = info[0] if info else total_frames
         elapsed = time.perf_counter() - t0

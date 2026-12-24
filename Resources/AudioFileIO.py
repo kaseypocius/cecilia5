@@ -167,6 +167,7 @@ class AudioWriter:
         self._pcm_buf = None
         self._pcm_int = None
         self._pcm_pack = None
+        self._peak = 0.0
         if (self.format & 0x0fff0000) == 0x010000 and self.bits:
             self.handle = None
             size = self.frames * self.channels * (self.bits // 8)
@@ -184,6 +185,15 @@ class AudioWriter:
         if not self.handle:
             raise OSError(self.lib.sf_strerror(None).decode(errors='replace'))
 
+    def encoded_peak(self, path, *, progress=None):
+        """Return the sample peak after close, decoding only when the codec requires it."""
+        subtype = self.format & 0xffff
+        if subtype == 6:  # FLOAT
+            return float(np.float32(self._peak))
+        if subtype == 7 or (self.bits and (self.format & 0x0fff0000) == 0x010000):
+            return self._peak  # DOUBLE or our own PCM WAV encoder
+        return audio_peak(path, progress=progress)
+
     def write(self, samples):
         data = np.ascontiguousarray(samples, dtype=np.float64)
         if data.ndim != 2 or data.shape[1] != self.channels:
@@ -200,6 +210,10 @@ class AudioWriter:
             if not n:
                 return
             scale = self.scale
+            # Rounding and saturation are monotone. Only the extrema matter.
+            negative = round(min(1.0, max(0.0, -lo)) * scale)
+            positive = round(min(self.clip_max, max(0.0, hi)) * scale)
+            self._peak = max(self._peak, max(negative, positive) / scale)
             if self._pcm_buf is None or len(self._pcm_buf) < n:
                 self._pcm_buf = np.empty((n, self.channels), dtype=np.float64)
             buf = self._pcm_buf[:n]
@@ -229,6 +243,7 @@ class AudioWriter:
                 self.wav.write(memoryview(ints).cast('B'))
             self.written += n
             return
+        self._peak = max(self._peak, -lo, hi)
         if self.bits and data.size and (lo < -1.0 or hi > self.clip_max):
             data = np.clip(data, -1.0, self.clip_max)
         count = self.lib.sf_writef_double(self.handle, data.ctypes.data_as(ctypes.POINTER(ctypes.c_double)), len(data))

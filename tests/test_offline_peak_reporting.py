@@ -126,5 +126,35 @@ class OfflineTruePeakReportingTests(unittest.TestCase):
         self.assertAlmostEqual(events[-1]['peak_db'], round(self.engine.amp_to_db(math.sqrt(0.25)), 2), places=2)
 
 
+class EncodedChunkPeakTests(unittest.TestCase):
+    def test_report_matches_decoded_samples(self):
+        import numpy as np
+        from Resources import OfflineRender as engine
+        from Resources.AudioFileIO import AudioWriter, audio_peak
+
+        with tempfile.TemporaryDirectory() as folder:
+            frames = 8192
+            source = os.path.join(folder, "source.wav")
+            for fmt, code, subtype in (("wav", 0, 0), ("ogg", 7, 0), ("wav", 0, 3)):
+                with self.subTest(fmt=fmt, subtype=subtype):
+                    amplitude = 0.0001 if subtype == 0 and fmt == "wav" else 0.75
+                    signal = amplitude * np.sin(np.arange(frames) * 0.2)
+                    with AudioWriter(source, 48000, 1, frames, 0, 3) as writer:
+                        writer.write(signal[:, None])
+
+                    worker = engine._HeadlessRenderWorker.__new__(engine._HeadlessRenderWorker)
+                    worker.emit_fn = lambda event: None
+                    output = os.path.join(folder, "output." + fmt)
+                    for defer in (False, True):
+                        result = worker.stitch_time_chunks(dict(
+                            job_id="chunk", sr=48000, nchnls=1, total_frames=frames,
+                            chunks=[dict(path=source, a_frame=0, b_frame=frames, discard_frames=0)],
+                            xfade_frames=0, global_fade=0, audio_file_type=fmt, samp_size=subtype,
+                            output_path=output, defer_replace=defer))
+                        peak = audio_peak(result.get("staged_path", output))
+                        self.assertEqual(result["raw_peak_amp"], peak)
+                        self.assertEqual(result["peak_db"], round(engine.amp_to_db(peak), 2))
+
+
 if __name__ == '__main__':
     unittest.main()
