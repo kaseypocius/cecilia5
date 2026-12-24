@@ -411,30 +411,41 @@ def normalize_audio_file(
         peak = float(known_peak)
     else:
         peak = audio_peak(path, progress=partial(progress, "Measuring peak") if progress else None)
-    if peak <= 1e-9:
+    silent = peak <= 1e-9
+    if silent and fileformat is None and sampletype is None:
         return -90.0
-    gain = 10.0 ** (target_db / 20.0) / peak
+    gain = 1.0 if silent else (10.0 ** (target_db / 20.0) / peak)
     fd, temporary = tempfile.mkstemp(prefix=".cec_normalize_", suffix=".tmp", dir=os.path.dirname(os.path.abspath(path)))
     os.close(fd)
     try:
         with AudioReader(path) as source:
             info = source.info
-            kwargs = {"native_format":info.format} if fileformat is None and sampletype is None else {}
+            target_ff = fileformat if fileformat is not None else 0
+            target_st = sampletype if sampletype is not None else 3
+            kwargs = {"native_format": info.format} if fileformat is None and sampletype is None else {}
             with AudioWriter(temporary, sr or info.sample_rate, info.channels, info.frames,
-                             fileformat if fileformat is not None else 0,
-                             sampletype if sampletype is not None else 3, **kwargs) as destination:
+                             target_ff, target_st, **kwargs) as destination:
+                if silent and destination.format == info.format and (sr is None or sr == info.sample_rate):
+                    destination.close(check=False)
+                    return -90.0
                 if progress is not None:
-                    progress("Applying gain", 0.0)
+                    progress("Encoding audio" if silent else "Applying gain", 0.0)
                 for block in source.blocks(reuse_buffer=True):
-                    block *= gain
+                    if not silent:
+                        block *= gain
                     destination.write(block)
                     if progress is not None:
-                        progress("Applying gain", destination.written / info.frames)
+                        progress("Encoding audio" if silent else "Applying gain",
+                                 destination.written / info.frames)
+        # PCM quantization and lossy encoding can both change the peak.
+        # Measure the closed file before replacing the original.
+        encoded_peak = destination.encoded_peak(
+            temporary, progress=partial(progress, "Measuring encoded peak") if progress else None)
         os.replace(temporary, path)
     finally:
         if os.path.exists(temporary):
             os.remove(temporary)
-    return round(amp_to_db(10.0 ** (target_db / 20.0)), 2)
+    return round(amp_to_db(encoded_peak), 2)
 
 def list_module_presets(module_name: str, include_init: bool = True) -> List[str]:
     from .constants import PRESETS_PATH
@@ -1166,7 +1177,7 @@ class _WorkerProgressReporter:
                     "time": round(self.current_time, 4),
                     "fraction": round(frac, 4),
                     "rms": self.last_rms[:self.nchnls],
-                    "peak_db": round(amp_to_db(self.max_peak_amp), 2),
+                    "peak_db": round(amp_to_db(math.sqrt(max(0.0, self.max_peak_amp))), 2),
                 }
                 if 0 < self.replay_seconds < self.total_time:
                     if self.current_time < self.replay_seconds:
@@ -1576,6 +1587,7 @@ class _HeadlessRenderWorker:
             output_ids = spec.get("output_ids", chain.output_connections)
             selected_outputs = set(output_ids)
             active_ids = {instance.id for instance in instances}
+            active_output_count = sum(1 for i in chain.output_connections if i in active_ids)
             routed_sources = {source for source, destination in chain.connections if destination in active_ids}
             signals = {}
             self.srv_shell._corpus_scratch_dir = scratch_dir
@@ -1653,7 +1665,7 @@ class _HeadlessRenderWorker:
                     if instance.id in routed_sources:
                         signals[instance.id] = Interp(processed, bypass, fade)
                     if instance.id in selected_outputs:
-                        output_bypass = bypass if len(chain.output_connections) == 1 else processed * 0
+                        output_bypass = bypass if active_output_count == 1 else processed * 0
                         output_signals[instance.id] = Interp(processed, output_bypass, fade)
 
                     if instance.id in module_outputs:
@@ -1865,78 +1877,59 @@ class _HeadlessRenderWorker:
                 else:
                     stem_peaks[mid_key] = peak_val
 
+        branch_export_peak = None
         if has_raw_export:
             public_format = AUDIO_FILE_FORMATS.get(spec["export_audio_file_type"], 0)
             public_sampletype = clamp_sampletype_for_format(public_format, spec["export_samp_size"])
             if master_output:
                 # Single-pass read writing both the warmup-preserving intermediate
                 # and the trimmed branch stem simultaneously.
-                self._trim_and_export_branch(
+                branch_export_peak = self._trim_and_export_branch(
                     output_path, sr, expected_frames, warmup_frames,
                     fileformat, sampletype, public_output_path,
                     public_format, public_sampletype, spec["raw_export_path"],
                     progress=partial(reporter.stage, "finalizing", "Writing branch stem"),
                 )
             else:
-                self._trim_audio_file(output_path, sr, nchnls, expected_frames, public_format,
-                                      public_sampletype, discard_frames=warmup_frames,
-                                      force_reencode=True, output_path=spec["raw_export_path"], keep_source=True,
-                                      progress=partial(reporter.stage, "finalizing", "Writing branch stem"))
+                branch_export_peak = self._trim_audio_file(
+                    output_path, sr, nchnls, expected_frames, public_format,
+                    public_sampletype, discard_frames=warmup_frames,
+                    force_reencode=True, output_path=spec["raw_export_path"], keep_source=True,
+                    progress=partial(reporter.stage, "finalizing", "Writing branch stem"),
+                )
 
         output_path = public_output_path
         module_outputs = public_module_outputs
-        lossless_format = file_type.lower() in {"wav", "wave", "aif", "aiff", "aifc", "au", "sd2", "caf", "flac"}
-        need_peak_scan = []
-        existing_stems = []
-        for mid, mpath in module_outputs.items():
-            if os.path.isfile(mpath):
-                existing_stems.append((mid, mpath))
-                if not (lossless_format and stem_peaks.get(mid) is not None):
-                    need_peak_scan.append((mid, mpath))
-
-        scanned_peaks = {}
-        if len(need_peak_scan) >= 2 and cpu_count > 1:
-            from .AudioFileIO import audio_peak
-            p_workers = min(len(need_peak_scan), 4, cpu_count)
-            with concurrent.futures.ThreadPoolExecutor(max_workers=p_workers,
-                                                       thread_name_prefix="Cecilia stem peak") as ppool:
-                pfuts = [(mid, ppool.submit(audio_peak, mpath)) for mid, mpath in need_peak_scan]
-                for mid, fut in pfuts:
-                    scanned_peaks[mid] = fut.result()
-        elif need_peak_scan:
-            from .AudioFileIO import audio_peak
-            for mid, mpath in need_peak_scan:
-                scanned_peaks[mid] = audio_peak(
-                    mpath, progress=partial(reporter.stage, "finalizing", "Measuring stem peak"))
-
         module_results = {}
-        for mid, mpath in existing_stems:
+        for mid, mpath in module_outputs.items():
+            if not os.path.isfile(mpath):
+                continue
             minfo = sndinfo(mpath)
             mframes = minfo[0] if minfo else 0
             mdur = minfo[1] if minfo else total_time
-            inline_peak = stem_peaks.get(mid) if lossless_format else None
-            if inline_peak is not None:
-                m_peak = round(amp_to_db(inline_peak), 2)
-                if sampletype in (0, 1, 2):
-                    m_peak = min(m_peak, 0.0)
-            else:
-                m_peak = round(amp_to_db(scanned_peaks[mid]), 2)
+            inline_peak = stem_peaks[mid]
+            m_peak = round(amp_to_db(inline_peak), 2)
             module_results[mid] = {
                 "path": mpath,
                 "frames": mframes,
                 "duration": mdur,
                 "peak_db": m_peak,
-                "raw_peak_amp": inline_peak if inline_peak is not None else scanned_peaks.get(mid),
+                "raw_peak_amp": inline_peak,
             }
 
         info = sndinfo(output_path) if master_output else None
         frames = info[0] if info else 0
         actual_dur = info[1] if info else total_time
-        master_peak = round(amp_to_db(reporter.max_peak_amp), 2) if master_output else (
-            max((res["peak_db"] for res in module_results.values()), default=-90.0)
-        )
-        if master_output and sampletype in (0, 1, 2):
-            master_peak = min(master_peak, 0.0)
+        if raw_output and has_raw_export and branch_export_peak is not None:
+            master_peak = round(amp_to_db(branch_export_peak), 2)
+            master_raw_peak = branch_export_peak
+        elif master_output:
+            if master_raw_peak is not None:
+                master_peak = round(amp_to_db(master_raw_peak), 2)
+            else:
+                master_peak = round(amp_to_db(math.sqrt(max(0.0, reporter.max_peak_amp))), 2)
+        else:
+            master_peak = max((res["peak_db"] for res in module_results.values()), default=-90.0)
         elapsed = time.perf_counter() - t0
         return {
             "type": "done",
@@ -1983,10 +1976,12 @@ class _HeadlessRenderWorker:
                         end = pos + n
                         if end > warmup_frames:
                             lo = max(0, warmup_frames - pos)
-                            s_out.write(block[lo:])
+                            stem_block = block[lo:]
+                            s_out.write(stem_block)
                         pos = end
                         if progress is not None:
                             progress(pos / total_master)
+                stem_peak = s_out.encoded_peak(s_tmp)
                 os.replace(m_tmp, master_destination)
                 os.replace(s_tmp, stem_destination)
             finally:
@@ -1998,6 +1993,7 @@ class _HeadlessRenderWorker:
                             pass
         if os.path.abspath(master_destination) != os.path.abspath(path) and os.path.exists(path):
             os.remove(path)
+        return stem_peak
 
     def _trim_audio_file(self, path, sr, nchnls, frames, fileformat, sampletype,
                          discard_frames=0, force_reencode=False, output_path=None, keep_source=False, progress=None):
@@ -2017,17 +2013,13 @@ class _HeadlessRenderWorker:
             fd, temporary = tempfile.mkstemp(prefix=encoding_temp_prefix(destination), suffix=".tmp",
                                              dir=os.path.dirname(os.path.abspath(destination)))
             os.close(fd)
-            peak_amp = 0.0
             try:
                 with AudioWriter(temporary, sr, info.channels, frames, fileformat, sampletype) as target:
                     for block in source.blocks(discard_frames, frames, reuse_buffer=True):
-                        if block.size:
-                            blk_peak = max(abs(float(block.min())), abs(float(block.max())))
-                            if blk_peak > peak_amp:
-                                peak_amp = blk_peak
                         target.write(block)
                         if progress is not None:
                             progress(target.written / frames)
+                peak_amp = target.encoded_peak(temporary)
                 os.replace(temporary, destination)
             finally:
                 if os.path.exists(temporary):
@@ -2061,7 +2053,6 @@ class _HeadlessRenderWorker:
         reporter = _WorkerProgressReporter(job_id, total_frames / sr, nchnls, self.emit_fn)
         detail = spec.get("progress_detail", "Stitching chunks")
         reporter.stage("stitching", detail, 0.0)
-        peak_amp = 0.0
         fade_samps = min(total_frames // 2, int(round(global_fade * sr)))
         if xfade_frames > 0:
             u = np.arange(xfade_frames, dtype=np.float64) / max(1, xfade_frames - 1)
@@ -2123,12 +2114,9 @@ class _HeadlessRenderWorker:
                         positions = np.arange(start, stop)
                         weights = np.minimum(1.0, np.minimum(positions, total_frames-1-positions)/(fade_samps-1))
                         accum *= weights[:, None]
-                    if accum.size:
-                        blk_peak = max(abs(float(accum.min())), abs(float(accum.max())))
-                        if blk_peak > peak_amp:
-                            peak_amp = blk_peak
                     writer.write(accum)
                     reporter.stage("stitching", detail, writer.written / total_frames)
+            peak_amp = writer.encoded_peak(temporary)
             if not defer_replace:
                 os.replace(temporary, output_path)
             committed = True
@@ -2140,13 +2128,14 @@ class _HeadlessRenderWorker:
                     pass
 
         elapsed = time.perf_counter() - t0
+        peak_db = round(amp_to_db(peak_amp), 2)
         result = {
             "type": "done",
             "job_id": job_id,
             "output_path": output_path,
             "frames": total_frames,
             "duration": total_frames / float(sr),
-            "peak_db": round(amp_to_db(peak_amp), 2),
+            "peak_db": peak_db,
             "raw_peak_amp": peak_amp,
             "elapsed": round(elapsed, 4),
         }
@@ -2296,9 +2285,12 @@ class _HeadlessRenderWorker:
                 except OSError:
                     pass
 
-        self._trim_audio_file(rendered_path, sr, nchnls, total_frames, fileformat, sampletype,
-                              force_reencode=(fileformat != 0 or sampletype != 3), output_path=output_path,
-                              progress=partial(reporter.stage, "finalizing", f"Writing master {file_type.upper()}"))
+        raw_peak_amp = self._trim_audio_file(
+            rendered_path, sr, nchnls, total_frames, fileformat, sampletype,
+            force_reencode=(fileformat != 0 or sampletype != 3), output_path=output_path,
+            progress=partial(reporter.stage, "finalizing", f"Writing master {file_type.upper()}"),
+        )
+        peak_db = round(amp_to_db(raw_peak_amp), 2)
         info = sndinfo(output_path)
         frames = info[0] if info else total_frames
         elapsed = time.perf_counter() - t0
@@ -2308,8 +2300,8 @@ class _HeadlessRenderWorker:
             "output_path": output_path,
             "frames": frames,
             "duration": frames / float(sr),
-            "peak_db": min(0.0, round(amp_to_db(peak_amp), 2)) if sampletype in (0, 1, 2)
-                       else round(amp_to_db(peak_amp), 2),
+            "peak_db": peak_db,
+            "raw_peak_amp": raw_peak_amp,
             "elapsed": round(elapsed, 4),
         }
 
@@ -3145,6 +3137,18 @@ class OfflineRenderManager:
 
             staged = {}
             want_normalize = job.normalize or self.settings.normalize
+            from .constants import AUDIO_FILE_FORMATS
+            target_fmt_code = AUDIO_FILE_FORMATS.get(self.settings.audio_file_type, 0)
+            target_st_code = clamp_sampletype_for_format(target_fmt_code, int(self.settings.samp_size))
+            float_lossless = (
+                target_st_code in (3, 4)
+                and self.settings.audio_file_type.lower() in {"wav", "wave", "aif", "aiff", "aifc", "au", "caf"}
+            )
+            # Stage non-float normalized renders as unclipped 32-bit float WAV so
+            # normalization scales full-headroom audio before integer/lossy encoding.
+            stage_float_for_norm = want_normalize and not float_lossless
+            stage_file_type = "wav" if stage_float_for_norm else self.settings.audio_file_type
+            stage_samp_size = 3 if stage_float_for_norm else self.settings.samp_size
 
             def destination(path):
                 # Float WAV can be opened directly by pyo. Keep previous files
@@ -3152,7 +3156,10 @@ class OfflineRenderManager:
                 if path not in staged:
                     parent = os.path.dirname(os.path.abspath(path))
                     os.makedirs(parent, exist_ok=True)
-                    staged[path] = os.path.join(job_directory(parent), os.path.basename(path))
+                    base = os.path.basename(path)
+                    if stage_float_for_norm and not base.lower().endswith(".wav"):
+                        base += ".wav"
+                    staged[path] = os.path.join(job_directory(parent), base)
                 return staged[path]
 
             try:
@@ -3175,8 +3182,8 @@ class OfflineRenderManager:
                         "nchnls_override": nchnls,
                         "sr": sr,
                         "buffersize": buffersize,
-                        "audio_file_type": self.settings.audio_file_type,
-                        "samp_size": self.settings.samp_size,
+                        "audio_file_type": stage_file_type,
+                        "samp_size": stage_samp_size,
                         "global_fade": self.settings.global_fade,
                         "master_output": job.master_output,
                         "scratch_dir": job_directory(),
@@ -3224,8 +3231,8 @@ class OfflineRenderManager:
                             "audio_file_type": "wav",
                             "samp_size": 3,
                             "raw_export_path": destination(export_path) if export_path else None,
-                            "export_audio_file_type": self.settings.audio_file_type,
-                            "export_samp_size": self.settings.samp_size,
+                            "export_audio_file_type": stage_file_type,
+                            "export_samp_size": stage_samp_size,
                             "global_fade": 0.0,
                             "force_mix_voices": True,
                         }
@@ -3256,8 +3263,8 @@ class OfflineRenderManager:
                             "buffersize": buffersize,
                             "total_time": total_dur,
                             "global_fade": self.settings.global_fade,
-                            "audio_file_type": self.settings.audio_file_type,
-                            "samp_size": self.settings.samp_size,
+                            "audio_file_type": stage_file_type,
+                            "samp_size": stage_samp_size,
                         }
                         res = submit_output("mix_branches", mix_spec, "mixing", "Combining branches").result()
 
@@ -3332,8 +3339,8 @@ class OfflineRenderManager:
                         "xfade_frames": xfade_frames,
                         "crossfade_shape": self.settings.crossfade_shape,
                         "global_fade": 0.0,
-                        "audio_file_type": self.settings.audio_file_type,
-                        "samp_size": self.settings.samp_size,
+                        "audio_file_type": stage_file_type,
+                        "samp_size": stage_samp_size,
                     }
                     stitches = []
                     if job.master_output:
@@ -3407,18 +3414,15 @@ class OfflineRenderManager:
                     job.status = "Normalizing"
                     notify_job(job_idx)
                     target_db = float(job.normalize_target_db if job.normalize else self.settings.normalize_target_db)
-                    from .constants import AUDIO_FILE_FORMATS
-                    fmt_code = AUDIO_FILE_FORMATS.get(self.settings.audio_file_type, 0)
-                    st_code = clamp_sampletype_for_format(fmt_code, int(self.settings.samp_size))
-                    float_lossless = (
-                        st_code in (3, 4)
-                        and self.settings.audio_file_type.lower() in {"wav", "wave", "aif", "aiff", "aifc", "au", "caf"}
-                    )
+                    fmt_code = target_fmt_code
+                    st_code = target_st_code
+                    staged_float = float_lossless or stage_float_for_norm
+                    staged_st_code = 3 if stage_float_for_norm else st_code
 
                     def _exact_known_peak(raw_val):
-                        if not float_lossless or raw_val is None:
+                        if not staged_float or raw_val is None:
                             return None
-                        return float(np.float32(raw_val)) if st_code == 3 else float(raw_val)
+                        return float(np.float32(raw_val)) if staged_st_code == 3 else float(raw_val)
 
                     def normalize_output(path, label, known_peak=None):
                         def report(detail, fraction):
@@ -3582,6 +3586,10 @@ class OfflineRenderManager:
                     ) as ppool:
                         for chunk_res in ppool.map(_probe_batch, chunks):
                             audio_info_cache.update(chunk_res)
+            from .AudioFileIO import validate_audio_export
+            from .constants import AUDIO_FILE_FORMATS
+            fmt_code = AUDIO_FILE_FORMATS.get(self.settings.audio_file_type, 0)
+            st_code = clamp_sampletype_for_format(fmt_code, int(self.settings.samp_size))
             with preparation_worker_scope(preflight_workers), audio_info_cache_scope(audio_info_cache):
                 try:
                     for index, job in enumerate(jobs):
@@ -3589,6 +3597,22 @@ class OfflineRenderManager:
                             raise InterruptedError("Render cancelled.")
                         channels = int(self.settings.nchnls or job.snapshot["output"]["nchnls"])
                         snapshot = job.snapshot
+                        total_dur = float(job.duration_override or snapshot["output"]["totalTime"])
+                        total_frames = max(1, int(round(total_dur * int(self.settings.sr))))
+                        try:
+                            validate_audio_export(fmt_code, st_code, channels, total_frames)
+                            # Normalized integer and lossy exports first need a float WAV.
+                            if (job.normalize or self.settings.normalize) and (
+                                    st_code not in (3, 4) or fmt_code not in (0, 1, 2, 6)):
+                                try:
+                                    validate_audio_export(0, 3, channels, total_frames)
+                                except ValueError as error:
+                                    raise ValueError("Normalization staging WAV exceeds 4 GiB. "
+                                                     "Reduce the render length or channel count.") from error
+                        except ValueError as error:
+                            memory_errors[index] = str(error)
+                            memory_estimates.append(WORKER_BASE_BYTES)
+                            continue
                         try:
                             if has_corpus_modules(snapshot):
                                 output = dict(snapshot["output"], bufferSize=self.settings.buffersize)

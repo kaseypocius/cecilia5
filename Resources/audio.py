@@ -2235,6 +2235,8 @@ class AudioServer():
                 dur=CeciliaLib.getVar('totalTime')).play(delay=self.analysis_warmup)
             signals = {}
             output_signals = {}
+            active_ids = {instance.id for instance in instances}
+            active_output_count = sum(1 for i in graph.output_connections if i in active_ids)
             for instance in instances:
                 upstream = [signals[a] for a, b in graph.connections if b == instance.id and a in signals]
                 instance.upstream = mix_signals(upstream) if upstream else None
@@ -2259,9 +2261,9 @@ class AudioServer():
                     fade = SigTo(value=muted, time=.02, init=muted)
                     self.moduleMuteSignals[instance.id] = fade
                     signals[instance.id] = Interp(processed, bypass, fade)
-                    # Preserve the dry signal when this is the sole Output cable.
-                    # With multiple Output cables, mute this branch to silence.
-                    output_bypass = bypass if len(graph.output_connections) == 1 else processed * 0
+                    # Preserve the dry signal when this is the sole active Output cable.
+                    # With multiple active Output cables, mute this branch to silence.
+                    output_bypass = bypass if active_output_count == 1 else processed * 0
                     output_signals[instance.id] = Interp(processed, output_bypass, fade)
             self.out = Sig(mix_signals([output_signals[i] for i in graph.output_connections if i in output_signals]))
             self.analysis_control_start = self.analysis_warmup

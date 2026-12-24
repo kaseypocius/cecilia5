@@ -149,6 +149,26 @@ class AudioReader:
         self.close()
 
 
+def validate_audio_export(fileformat: int, sampletype: int, channels: int, frames: int) -> None:
+    """Reject export configurations unsupported by container/codec limits before rendering."""
+    channels = int(channels)
+    frames = int(frames)
+    if fileformat == 5 and channels > 8:
+        raise ValueError(
+            f"FLAC supports at most 8 channels (requested {channels}); "
+            "use WAV, AIFF, or CAF for multichannel exports."
+        )
+    if fileformat == 0:
+        sampletype = int(sampletype)
+        bytes_per_sample = {0: 2, 1: 3, 2: 4, 3: 4, 4: 8}.get(sampletype)
+        if bytes_per_sample is not None:
+            size = frames * channels * bytes_per_sample
+            # Float WAV adds a fact chunk and a PEAK entry per channel.
+            overhead = 64 + 8 * channels if sampletype in (3, 4) else 36
+            if overhead + size + (size & 1) > 0xFFFFFFFF:
+                raise ValueError("WAV RIFF export exceeds 4 GiB; use CAF or a smaller render.")
+
+
 class AudioWriter:
     def __init__(self, path, sample_rate, channels, frames, fileformat=0, sampletype=3, native_format=None):
         self.lib = _library()
@@ -160,6 +180,10 @@ class AudioWriter:
         subtypes = {0:0x0002, 1:0x0003, 2:0x0004, 3:0x0006, 4:0x0007, 5:0x0010, 6:0x0011}
         self.format = native_format if native_format is not None else (
             majors[fileformat] | (0x0060 if fileformat == 7 else subtypes[sampletype]))
+        if native_format is None:
+            validate_audio_export(fileformat, sampletype, self.channels, self.frames)
+        elif (self.format & 0x0fff0000) == 0x010000 and (self.format & 0xffff) in (6, 7):
+            validate_audio_export(0, (self.format & 0xffff) - 3, self.channels, self.frames)
         self.bits = {2:16, 3:24, 4:32}.get(self.format & 0xffff)
         self.scale = 2**(self.bits-1) if self.bits else None
         self.clip_max = 1.0 - 2.0**(1-self.bits) if self.bits else None
@@ -167,6 +191,7 @@ class AudioWriter:
         self._pcm_buf = None
         self._pcm_int = None
         self._pcm_pack = None
+        self._peak = 0.0
         if (self.format & 0x0fff0000) == 0x010000 and self.bits:
             self.handle = None
             size = self.frames * self.channels * (self.bits // 8)
@@ -184,6 +209,15 @@ class AudioWriter:
         if not self.handle:
             raise OSError(self.lib.sf_strerror(None).decode(errors='replace'))
 
+    def encoded_peak(self, path, *, progress=None):
+        """Return the sample peak after close, decoding only when the codec requires it."""
+        subtype = self.format & 0xffff
+        if subtype == 6:  # FLOAT
+            return float(np.float32(self._peak))
+        if subtype == 7 or (self.bits and (self.format & 0x0fff0000) == 0x010000):
+            return self._peak  # DOUBLE or our own PCM WAV encoder
+        return audio_peak(path, progress=progress)
+
     def write(self, samples):
         data = np.ascontiguousarray(samples, dtype=np.float64)
         if data.ndim != 2 or data.shape[1] != self.channels:
@@ -200,6 +234,10 @@ class AudioWriter:
             if not n:
                 return
             scale = self.scale
+            # Rounding and saturation are monotone. Only the extrema matter.
+            negative = round(min(1.0, max(0.0, -lo)) * scale)
+            positive = round(min(self.clip_max, max(0.0, hi)) * scale)
+            self._peak = max(self._peak, max(negative, positive) / scale)
             if self._pcm_buf is None or len(self._pcm_buf) < n:
                 self._pcm_buf = np.empty((n, self.channels), dtype=np.float64)
             buf = self._pcm_buf[:n]
@@ -229,6 +267,7 @@ class AudioWriter:
                 self.wav.write(memoryview(ints).cast('B'))
             self.written += n
             return
+        self._peak = max(self._peak, -lo, hi)
         if self.bits and data.size and (lo < -1.0 or hi > self.clip_max):
             data = np.clip(data, -1.0, self.clip_max)
         count = self.lib.sf_writef_double(self.handle, data.ctypes.data_as(ctypes.POINTER(ctypes.c_double)), len(data))
