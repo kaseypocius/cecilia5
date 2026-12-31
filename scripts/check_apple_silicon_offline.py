@@ -622,6 +622,7 @@ def build_base_env(brew_prefix: str) -> dict:
     env = os.environ.copy()
     env["BREW_OPT_ROOT"] = os.path.join(brew_prefix, "opt")
     env.setdefault("MACOSX_DEPLOYMENT_TARGET", "14.0")
+    env["ARCHFLAGS"] = "-arch arm64"
     fallback_dirs = [os.path.join(brew_prefix, "lib"), "/usr/local/lib"]
     existing_dyld = env.get("DYLD_FALLBACK_LIBRARY_PATH", "")
     if existing_dyld:
@@ -718,7 +719,7 @@ def checkout_and_build_pyo(workdir: Path, base_env: dict) -> dict:
 
     build_start = time.monotonic()
     build_proc = run_cmd(
-        [sys.executable, "setup.py", "build_ext", "--inplace", "--use-double", "-j", "4"],
+        [sys.executable, "setup.py", "build_ext", "--inplace", "--use-double", "--force"],
         cwd=pyo_src,
         env=base_env,
         timeout=900,
@@ -738,7 +739,7 @@ def checkout_and_build_pyo(workdir: Path, base_env: dict) -> dict:
         "phasevocmodule_c_sha256": phasevoc_actual,
         "sfplayermodule_c_sha256": sfplayer_actual,
         "git_log": git_log_oneline,
-        "build_command": f"{sys.executable} setup.py build_ext --inplace --use-double -j 4",
+        "build_command": f"ARCHFLAGS='-arch arm64' {sys.executable} setup.py build_ext --inplace --use-double --force",
         "build_elapsed_seconds": build_elapsed,
     }
 
