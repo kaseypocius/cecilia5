@@ -2,6 +2,16 @@ name: "Apple Silicon offline review (PR #8 + pyo #8/#9)"
 
 on:
   workflow_dispatch:
+    inputs:
+      runner:
+        description: "macOS ARM64 runner label"
+        required: false
+        type: choice
+        default: macos-15
+        options:
+          - macos-15
+          - macos-latest
+          - macos-26
   push:
     branches:
       - 'antigravity/apple-silicon-*'
@@ -11,7 +21,7 @@ permissions:
 
 jobs:
   apple-silicon-offline:
-    runs-on: macos-latest
+    runs-on: ${{ inputs.runner || 'macos-15' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -34,7 +44,7 @@ jobs:
           "$RUNNER_TEMP/review-venv/bin/python" -m pip install numpy pytest
           "$RUNNER_TEMP/review-venv/bin/python" -m pip install --only-binary=:all: wxPython==4.2.3
 
-      - name: Build pinned pyo (PR #8 + #9, excluding #11) and run Cecilia5 PR #8 offline checks
+      - name: "Build pinned pyo (PR #8 + #9, excluding #11) and run Cecilia5 PR #8 offline checks"
         run: |
           "$RUNNER_TEMP/review-venv/bin/python" scripts/check_apple_silicon_offline.py \
             --workdir "$RUNNER_TEMP/apple-silicon-work" \
