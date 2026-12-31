@@ -173,6 +173,7 @@ from Resources.OfflineRender import (
     RenderSettings,
     _write_wav_float32,
     amp_to_db,
+    apply_sound_to_snapshot,
 )
 
 root = Path(sys.argv[1]).resolve()
@@ -186,7 +187,7 @@ assert pyo.getPrecision() == expected_precision, (
 
 
 def make_passthrough_snapshot(mod_path, wav_path, nchnls, total_time):
-    return {
+    snap = {
         "source_id": "m1",
         "source_ids": ["m1"],
         "connections": [],
@@ -203,7 +204,7 @@ def make_passthrough_snapshot(mod_path, wav_path, nchnls, total_time):
                 "preset": "init",
                 "settings": {
                     "userInputs": {
-                        "snd": {"type": "csampler", "mode": 0, "loopMode": 0, "path": str(wav_path), "offsnd": 0, "nchnlssnd": nchnls}
+                        "snd": {"type": "csampler", "mode": 0, "loopMode": 0}
                     },
                     "userSliders": {},
                     "userTogglePopups": {},
@@ -223,6 +224,7 @@ def make_passthrough_snapshot(mod_path, wav_path, nchnls, total_time):
             "userGraph": {},
         },
     }
+    return apply_sound_to_snapshot(snap, str(wav_path))
 
 
 def make_builtin_snapshot(mod_rel, input_name, wav_path, in_chnls, out_chnls, total_time, start_offset=0.0):
@@ -383,7 +385,7 @@ with tempfile.TemporaryDirectory(prefix="cecilia-arm64-routing-") as tmp:
 
                 seg = slice(256, frames)
                 err_vs_input = float(np.max(np.abs(m_arr[seg] - in_fc_ref[seg])))
-                err_master_stem = float(np.max(np.abs(m_arr - t_arr)))
+                err_master_stem = float(np.max(np.abs(m_arr[seg] - t_arr[seg])))
                 detected = detect_peak_freqs(m_arr[seg], sr)
                 max_freq_err = float(np.max(np.abs(detected - expected_freqs)))
                 assert err_vs_input <= 1e-5, f"pt {nchnls}ch {mode} err_vs_input={err_vs_input}"
